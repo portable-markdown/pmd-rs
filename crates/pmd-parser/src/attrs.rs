@@ -14,24 +14,36 @@ fn is_key(s: &str) -> bool {
 
 /// Parses a whole `{#id .class key=value key="quoted value"}` block.
 pub(crate) fn parse_attrs(s: &str) -> Option<Attrs> {
-    let inner = s.strip_prefix('{')?.strip_suffix('}')?;
-    let b = inner.as_bytes();
+    let (attrs, end) = parse_attrs_at(s)?;
+    (end == s.len()).then_some(attrs)
+}
+
+/// Parses the attribute block that `s` starts with, and returns it with the
+/// offset after its closing brace. The block is on one line.
+///
+/// Parsing stops at the first thing that is not attribute syntax, so a failed
+/// attempt costs no more than the valid text before it.
+pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'{') {
+        return None;
+    }
     let mut attrs = Attrs::default();
-    let mut i = 0;
+    let mut i = 1;
     loop {
-        while i < b.len() && b[i] == b' ' {
+        while b.get(i) == Some(&b' ') {
             i += 1;
         }
-        if i == b.len() {
-            return Some(attrs);
+        if *b.get(i)? == b'}' {
+            break;
         }
         let start = i;
-        while i < b.len() && b[i] != b' ' && b[i] != b'=' {
+        while !matches!(*b.get(i)?, b' ' | b'=' | b'}' | b'\n') {
             i += 1;
         }
-        let word = &inner[start..i];
-        if b.get(i) == Some(&b'=') {
-            if !is_key(word) || attrs.pairs.iter().any(|(k, _)| k == word) {
+        let word = &s[start..i];
+        if b[i] == b'=' {
+            if !is_key(word) {
                 return None;
             }
             i += 1;
@@ -44,31 +56,34 @@ pub(crate) fn parse_attrs(s: &str) -> Option<Attrs> {
                             i += 1;
                             break;
                         }
+                        b'\n' => return None,
                         b'\\' if matches!(b.get(i + 1), Some(b'"' | b'\\')) => {
                             value.push(b[i + 1] as char);
                             i += 2;
                         }
                         _ => {
-                            let c = inner[i..].chars().next()?;
+                            let c = s[i..].chars().next()?;
                             value.push(c);
                             i += c.len_utf8();
                         }
                     }
                 }
-                if i < b.len() && b[i] != b' ' {
+                if !matches!(*b.get(i)?, b' ' | b'}') {
                     return None;
                 }
                 value
             } else {
                 let from = i;
-                while i < b.len() && b[i] != b' ' {
+                while !matches!(*b.get(i)?, b' ' | b'}') {
+                    if matches!(b[i], b'"' | b'{' | b'\n') {
+                        return None;
+                    }
                     i += 1;
                 }
-                let value = &inner[from..i];
-                if value.is_empty() || value.contains('"') {
+                if i == from {
                     return None;
                 }
-                value.to_string()
+                s[from..i].to_string()
             };
             attrs.pairs.push((word.to_string(), value));
         } else if let Some(id) = word.strip_prefix('#') {
@@ -84,6 +99,13 @@ pub(crate) fn parse_attrs(s: &str) -> Option<Attrs> {
             attrs.classes.push(class.to_string());
         }
     }
+    // Keys are unique. Sorting finds a repeat without comparing every pair.
+    let mut keys: Vec<&str> = attrs.pairs.iter().map(|(key, _)| key.as_str()).collect();
+    keys.sort_unstable();
+    if keys.windows(2).any(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    Some((attrs, i + 1))
 }
 
 /// Splits `Title {#id}` into its text and attributes. Text without a valid
@@ -117,6 +139,24 @@ mod tests {
             ]
         );
         assert_eq!(parse_attrs("{}"), Some(Attrs::default()));
+        assert_eq!(
+            parse_attrs(r#"{k="a } b"}"#).unwrap().pairs,
+            [("k".to_string(), "a } b".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_block_ends_at_its_closing_brace() {
+        let (attrs, end) = parse_attrs_at("{.a k=v} and more}").unwrap();
+        assert_eq!((attrs.classes.len(), attrs.pairs.len(), end), (1, 1, 8));
+        assert_eq!(parse_attrs_at("x{.a}"), None);
+    }
+
+    #[test]
+    fn many_keys_are_checked_quickly() {
+        let keys: String = (0..50_000).map(|n| format!("k{n}=1 ")).collect();
+        assert!(parse_attrs(&format!("{{{keys}}}")).is_some());
+        assert!(parse_attrs(&format!("{{{keys}k7=2}}")).is_none());
     }
 
     #[test]
@@ -129,6 +169,11 @@ mod tests {
             "{k=1 k=2}",
             "{#}",
             "#a",
+            "{k=a{b}",
+            "{k=a}b}",
+            "{.a}{.b}",
+            "{.a",
+            "{k=\"a\nb\"}",
         ] {
             assert_eq!(parse_attrs(bad), None, "{bad}");
         }

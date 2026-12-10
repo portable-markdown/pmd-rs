@@ -100,7 +100,7 @@ Directive names match `[a-z][a-z0-9-]*`. The set is open, and 0.1 assigns no mea
 
 ### 3.2 Attributes
 
-`{#id .class key=value key="quoted value"}`. At most one id. Keys are unique. In a quoted value, `\"` and `\\` are escapes. A heading's trailing block that is not valid attribute syntax is part of the heading's text.
+`{#id .class key=value key="quoted value"}`, on one line. At most one id. Keys are unique. A value with no quotes around it has no spaces, quotes or braces. In a quoted value, `\"` and `\\` are escapes. The block ends at the first closing brace outside a quoted value. A heading's trailing block that is not valid attribute syntax is part of the heading's text.
 
 ### 3.3 Inlines
 
