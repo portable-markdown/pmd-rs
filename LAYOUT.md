@@ -81,6 +81,8 @@ Style applies to a tree of elements built from the body.
 | Emphasis, strong, code span, link, image | `em`, `strong`, `code`, `a`, `img` |
 | Inline directive | An element named after the directive |
 
+Three inline directives are form fields, and their elements are `field`, `check` and `choice` (section 5.1).
+
 An element takes its id and classes from its attribute block. A directive of any kind may not use the name of another element in this table (`reserved-name`).
 
 Every element has a fixed role: `em`, `strong`, `code`, `a`, `img` and the element of an inline directive are inline, and every other element is a block. There is no `display` property. One name may serve a directive and an inline directive. A selector with that name matches both, and each takes from the rule the properties that apply to its role.
@@ -123,7 +125,7 @@ A colour is in the sRGB colour space, with two hexadecimal digits each for red, 
 
 `margin` and `padding` are accepted as shorthands, with one value for all four sides, or two values: the first for top and bottom, the second for start and end. `border` sets all four sides.
 
-`direction`, margins, padding, borders, `width`, the break properties and `page-label` apply to blocks only, except that `width` and `height` apply to `img`. Table rows and cells have no margins and no `width`. On a table row, `background-color` is the only one of these properties that applies.
+`direction`, margins, padding, borders, `width`, the break properties and `page-label` apply to blocks only, except that `width` and `height` apply to `img`, and `width`, borders and start and end padding apply to form fields (section 5.1). Table rows and cells have no margins and no `width`. On a table row, `background-color` is the only one of these properties that applies.
 
 A `line-height` given as a number is inherited as that number, so each element multiplies its own font size.
 
@@ -223,6 +225,25 @@ A PNG decodes to the same pixels everywhere. A JPEG may differ by a small amount
 
 Which SVG features a renderer must support is not yet specified.
 
+### 5.1 Form fields
+
+A form field is an inline box of a fixed size, like an image. Its size comes from the style and never from its value, so filling in a form moves nothing: every line and every page stays where it was.
+
+| Element | Width | Height | Position |
+|:--|:--|:--|:--|
+| `field` | `width`, or 12em if it is `auto` | Its `line-height` | Its top is above the baseline by as much as the baseline of a line in the field's own style is below that line's top (section 6.8). |
+| `check`, `choice` | `width`, or 0.8em if it is `auto` | The same as its width | It sits on the baseline. |
+
+- **Width:** the width is the whole box, borders and padding included. A percentage is a share of the available width, which is found as for an image, and a box wider than the available width is made as wide as it. An em is the field's own font size, and 0.8em rounds half up.
+- **Box:** the borders are drawn inside the box, and the background fills it inside them, as for a block.
+- **Value of a field:** the value from the form section is one line of left-to-right text in the field's style, with its spaces kept and no line breaking. It starts at the box's left edge, after the border and the padding there, and it stands on the baseline of the line the field is in. A value wider than the room between the box's borders and padding is reported as a warning (`overfull-field`) and is painted whole.
+- **Value of a check or choice:** a check whose value is `yes`, and the choice whose `value` is its group's value, hold a square in the element's `color`. The square is in from each edge of the box by a quarter of the box's width, rounded half up.
+- **Empty fields:** a field with no value shows its box only.
+
+A value is text like any other: a character that no face of the field's `font-family` has is an error (`missing-glyph`). A document with fields should therefore embed whole fonts for them, not fonts cut down to the characters of its own text.
+
+The layout gives the box of every field, with its name, so a viewer can put a control over it.
+
 ## 6. Text
 
 Text layout applies to the inline content of `p`, `h1` to `h6`, `th`, `td` and `pre`. A list item holds blocks, not text of its own.
@@ -244,7 +265,7 @@ Scripts that need contextual shaping, such as Arabic and Devanagari, and scripts
 A block's text can mix left-to-right and right-to-left runs. Each character gets an embedding level from the Unicode bidirectional algorithm (UAX #9). An even level reads from left to right, and an odd level from right to left.
 
 - **Base level:** the block's `direction` sets the paragraph level: 0 for `ltr` and 1 for `rtl`. It is never guessed from the text.
-- **Scope:** the whole block is one paragraph. A hard break is treated as a line separator, and an inline image as an object replacement character (U+FFFC).
+- **Scope:** the whole block is one paragraph. A hard break is treated as a line separator, and an inline image or a form field as an object replacement character (U+FFFC).
 - **Controls:** the Unicode directional marks, embeddings, overrides and isolates in the text are honoured, and take no width.
 - **Elements:** inline elements such as `em`, `a` and `code` have no effect on direction.
 - **Mirroring:** a character at an odd level that has a mirrored counterpart, such as a bracket, is replaced by it before shaping.
@@ -301,7 +322,7 @@ Every line of a block has the block's computed `line-height` as its height. The 
 
 The spare height is the line height minus the ascent and the descent. The baseline is below the top of the line by half the spare height, rounded down, plus the ascent. Text in other faces or sizes sits on the same baseline and does not change the line's height.
 
-An inline image taller than the space above the baseline makes its line taller by the difference.
+An inline image or a form field that reaches further above the baseline than the line does makes the line taller by the difference, and the baseline moves down by as much. One that reaches further below the baseline than the line does makes the line taller by that difference, below the baseline.
 
 An underline is drawn at the position and thickness given by the face's `post` table, scaled to the font size.
 
@@ -434,6 +455,9 @@ li, li p, li ul, li ol { margin-top: 0.25em; margin-bottom: 0.25em; }
 
 th, td { padding: 0.25em 0.5em; }
 hr { border-top: 0.5pt solid #000; margin-top: 1.2em; margin-bottom: 1.2em; }
+
+field { border-bottom: 0.5pt solid #000; }
+check, choice { border: 0.5pt solid #000; }
 
 figure { break-inside: avoid; }
 page-break { break-before: page; }

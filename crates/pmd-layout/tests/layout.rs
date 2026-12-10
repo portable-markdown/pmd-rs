@@ -56,7 +56,7 @@ fn runs(layout: &Layout) -> Vec<&TextRun> {
         .flatten()
         .filter_map(|item| match item {
             Item::Text(run) => Some(run),
-            Item::Rect { .. } | Item::Image { .. } | Item::Anchor { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -965,4 +965,161 @@ fn a_repeated_table_header_keeps_its_id_in_one_place() {
     );
     assert_eq!(anchors(&layout).len(), 1);
     assert_eq!(anchors(&layout)[0].0, 0);
+}
+
+/// A test document with a form section holding `form`.
+fn filled(body: &str, style: &str, form: &str) -> Layout {
+    let src = document(body, style);
+    let src = src
+        .strip_suffix("%PMD:end\n")
+        .expect("the document ends with the end marker");
+    try_layout(&format!("{src}%PMD:form\n{form}%PMD:end\n")).expect("the form lays out")
+}
+
+/// The box of each field, with its name and the value it stands for.
+fn fields(layout: &Layout) -> Vec<(i64, i64, i64, i64, &str, Option<&str>)> {
+    let items = layout.pages.iter().flatten();
+    items
+        .filter_map(|item| match item {
+            Item::Field {
+                x,
+                y,
+                width,
+                height,
+                name,
+                value,
+            } => Some((*x, *y, *width, *height, name.as_str(), value.as_deref())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_field_is_a_box_on_its_line() {
+    let layout = lay("Name: :field{name=full-name} end", "");
+    let page = layout.page;
+    let name = run(&layout, "Name:");
+    let &[(x, y, width, height, field, value)] = fields(&layout).as_slice() else {
+        panic!("one field");
+    };
+    assert_eq!((field, value), ("full-name", None));
+    // Twelve ems of 10.5pt wide, and as tall as a line of 1.45 times 10.5pt.
+    assert_eq!((width, height), (126_000, 15_225));
+    assert_eq!(y, page.margin_top);
+    assert!(x > name.x && run(&layout, "end").x > x + width);
+    assert_eq!(run(&layout, "end").baseline, name.baseline);
+    // The default style draws a line under it.
+    assert_eq!(rects(&layout), [(x, y + height - 500, width, 500)]);
+    assert!(
+        layout
+            .dump(false)
+            .contains(&format!("field {x} {y} 126000 15225 \"full-name\"\n"))
+    );
+}
+
+#[test]
+fn filling_a_form_moves_nothing() {
+    let body = "Name: :field{name=who} and :check{name=ok} yes\n\n:choice{name=size value=s} S :choice{name=size value=l} L\n\nafter";
+    let blank = lay(body, "");
+    let done = filled(body, "", "who: Ada Lovelace\nok: yes\nsize: l\n");
+    assert!(done.warnings.is_empty());
+    assert_eq!(fields(&blank), fields(&done));
+    for run in runs(&blank) {
+        assert!(runs(&done).contains(&run), "`{}` moved", run.text);
+    }
+    assert_eq!(rects(&done).len(), rects(&blank).len() + 2);
+
+    // The value starts where the field does, on the baseline of the line.
+    let (x, ..) = fields(&done)[0];
+    let value = run(&done, "Ada");
+    assert_eq!((value.x, value.baseline), (x, run(&done, "Name:").baseline));
+    assert_eq!(
+        texts(&done)
+            .iter()
+            .filter(|text| **text == "Lovelace")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_check_and_a_choice_are_squares_on_the_baseline() {
+    let body =
+        ":check{name=a} a :check{name=b} b :choice{name=c value=x} x :choice{name=c value=y} y";
+    let layout = filled(body, "", "a: yes\nb: no\nc: y\n");
+    let baseline = run(&layout, "a").baseline;
+    let boxes = fields(&layout);
+    assert_eq!(boxes.len(), 4);
+    for (_, y, width, height, _, _) in &boxes {
+        // Four fifths of 10.5pt.
+        assert_eq!((*width, *height), (8_400, 8_400));
+        assert_eq!(y + height, baseline);
+    }
+    assert_eq!(boxes[2].5, Some("x"));
+    assert_eq!(boxes[3].5, Some("y"));
+    // A box that is ticked or chosen holds a square, a quarter of its side in.
+    let marks: Vec<_> = rects(&layout)
+        .into_iter()
+        .filter(|(_, _, width, height)| (*width, *height) == (4_200, 4_200))
+        .collect();
+    let inside = |index: usize| (boxes[index].0 + 2_100, boxes[index].1 + 2_100, 4_200, 4_200);
+    assert_eq!(marks, [inside(0), inside(3)]);
+    // Each box has four borders.
+    assert_eq!(rects(&layout).len(), 4 * 4 + 2);
+}
+
+#[test]
+fn the_style_sizes_and_draws_a_field() {
+    let style = "field { width: 50%; border: none; background-color: #eeeeee; padding-inline-start: 4pt; }\n\
+        .short { width: 30pt; }\ncheck { width: 20pt; }\nfield.tall { line-height: 40pt; }";
+    let body =
+        ":field{name=a}\n\n:field{name=b .short} :check{name=c}\n\nx :field{name=d .tall} y\n\nz";
+    let layout = filled(body, style, "a: Ada\n");
+    let page = layout.page;
+    let content = page.width - page.margin_left - page.margin_right;
+    let boxes = fields(&layout);
+    assert_eq!(boxes[0].2, content / 2);
+    assert_eq!(boxes[1].2, 30_000);
+    assert_eq!((boxes[2].2, boxes[2].3), (20_000, 20_000));
+    // The value starts after the padding.
+    assert_eq!(run(&layout, "Ada").x, boxes[0].0 + 4_000);
+    // The background fills the box.
+    assert!(rects(&layout).contains(&(boxes[0].0, boxes[0].1, boxes[0].2, boxes[0].3)));
+    // A field taller than its line makes the line as tall as it needs.
+    assert_eq!(boxes[3].3, 40_000);
+    let (x, z) = (run(&layout, "x"), run(&layout, "z"));
+    assert!(boxes[3].1 < x.baseline && boxes[3].1 + 40_000 > x.baseline);
+    let plain = filled(&body.replace(" .tall", ""), style, "a: Ada\n");
+    assert_eq!(z.baseline - run(&plain, "z").baseline, 40_000 - 15_225);
+    assert!(z.baseline > boxes[3].1 + 40_000);
+}
+
+#[test]
+fn a_field_is_never_wider_than_its_block() {
+    let layout = lay("::: narrow\n:field{name=a}\n:::", "narrow { width: 50pt; }");
+    assert_eq!(fields(&layout)[0].2, 50_000);
+}
+
+#[test]
+fn a_value_too_wide_for_its_field_is_reported() {
+    let layout = filled(
+        "a\n\n:field{name=a}",
+        "field { width: 20pt; }",
+        "a: a long value for a short field\n",
+    );
+    let codes: Vec<_> = layout.warnings.iter().map(|w| (w.code, w.line)).collect();
+    assert_eq!(codes, [("overfull-field", 7)]);
+}
+
+#[test]
+fn a_field_needs_a_name_and_fonts_for_its_value() {
+    assert_eq!(code_of(":field{.wide}", ""), "bad-field");
+    assert_eq!(code_of(":check[x]{name=a}", ""), "bad-field");
+    assert_eq!(code_of(":choice{name=a}", ""), "bad-field");
+    let src = document(":field{name=a}", "");
+    let src = src.strip_suffix("%PMD:end\n").unwrap();
+    let error = try_layout(&format!("{src}%PMD:form\na: 漢字\n%PMD:end\n"))
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "missing-glyph");
 }

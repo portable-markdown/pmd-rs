@@ -15,7 +15,7 @@ use crate::{Glyph, Item, TextRun};
 pub(crate) type Problem = (&'static str, String);
 
 const SOFT_HYPHEN: char = '\u{ad}';
-/// Stands for an inline image in the prepared text, as section 6.3 says.
+/// Stands for an inline box in the prepared text, as section 6.3 says.
 const OBJECT: char = '\u{fffc}';
 /// A width no line reaches, for laying text out on one line.
 const UNBOUNDED: Units = Units::MAX / 4;
@@ -28,12 +28,24 @@ pub(crate) struct Span {
     candidates: Vec<usize>,
 }
 
-/// An inline image with the size it takes on the line.
-#[derive(Clone, Copy)]
+/// An inline box that is never broken, with the room it takes on its line:
+/// an image or a form field.
+#[derive(Clone)]
 pub(crate) struct Placed {
-    pub image: usize,
     pub width: Units,
-    pub height: Units,
+    /// How far the box reaches above the baseline, and below it.
+    pub above: Units,
+    pub below: Units,
+    pub paint: Paint,
+}
+
+/// What an inline box shows.
+#[derive(Clone)]
+pub(crate) enum Paint {
+    /// The image with this index, stretched over the box.
+    Image(usize),
+    /// Items placed from the box's left end on the baseline.
+    Items(Rc<[Item]>),
 }
 
 /// The prepared text of one block.
@@ -42,8 +54,8 @@ pub(crate) struct Para {
     pub spans: Vec<Span>,
     /// Byte offsets where the span changes, with the span that starts there.
     changes: Vec<(usize, usize)>,
-    /// Byte offsets of the placeholders of inline images, in order.
-    images: Vec<(usize, Placed)>,
+    /// Byte offsets of the placeholders of inline boxes, in order.
+    objects: Vec<(usize, Placed)>,
     /// The ids of inline elements, each with the byte offset where the
     /// element starts, in order.
     anchors: Vec<(usize, String)>,
@@ -61,7 +73,7 @@ impl ParaBuilder {
             text: String::new(),
             spans: Vec::new(),
             changes: Vec::new(),
-            images: Vec::new(),
+            objects: Vec::new(),
             anchors: Vec::new(),
         };
         Self { para, preformatted }
@@ -100,8 +112,9 @@ impl ParaBuilder {
         self.append(span, '\n');
     }
 
-    pub fn image(&mut self, span: usize, placed: Placed) {
-        self.para.images.push((self.para.text.len(), placed));
+    /// Adds an inline box.
+    pub fn object(&mut self, span: usize, placed: Placed) {
+        self.para.objects.push((self.para.text.len(), placed));
         self.append(span, OBJECT);
     }
 
@@ -141,9 +154,9 @@ impl Para {
         self.changes[i.saturating_sub(1)].1
     }
 
-    fn image_at(&self, offset: usize) -> Option<Placed> {
-        let i = self.images.binary_search_by_key(&offset, |&(at, _)| at);
-        i.ok().map(|i| self.images[i].1)
+    fn object_at(&self, offset: usize) -> Option<&Placed> {
+        let i = self.objects.binary_search_by_key(&offset, |&(at, _)| at);
+        i.ok().map(|i| &self.objects[i].1)
     }
 }
 
@@ -264,10 +277,10 @@ impl Shaper {
 
 enum Content {
     Glyphs(Rc<Shaped>),
-    Image(Placed),
+    Object(Placed),
 }
 
-/// A shaping unit: text in one span, one face and one script. An inline image
+/// A shaping unit: text in one span, one face and one script. An inline box
 /// is a unit of its own.
 struct Unit {
     span: usize,
@@ -361,14 +374,14 @@ fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segme
         for (at, ch) in content.char_indices() {
             let span = para.span_at(start + at);
             if ch == OBJECT
-                && let Some(placed) = para.image_at(start + at)
+                && let Some(placed) = para.object_at(start + at)
             {
                 close(&mut current, at, &mut units, shaper)?;
                 units.push(Unit {
                     span,
                     face: 0,
                     text: start + at..start + at + ch.len_utf8(),
-                    content: Content::Image(placed),
+                    content: Content::Object(placed.clone()),
                     width: placed.width,
                 });
                 continue;
@@ -591,17 +604,14 @@ impl Prepared {
             // Section 6.7: free space is shared among the spaces, the leftmost taking the remainder.
             let stretch = justify.then(|| (free / gaps as Units, free % gaps as Units));
 
-            // Section 6.8: an image taller than the space above the baseline makes the line taller.
-            let tallest = inner
-                .iter()
-                .flat_map(|segment| &segment.units)
-                .filter_map(|unit| match unit.content {
-                    Content::Image(placed) => Some(placed.height),
-                    Content::Glyphs(_) => None,
-                })
-                .max()
-                .unwrap_or(0);
-            let extra = (tallest - base).max(0);
+            // Section 6.8: an inline box that reaches past the line makes the line taller.
+            let (mut extra, mut extra_below) = (0, 0);
+            for unit in inner.iter().flat_map(|segment| &segment.units) {
+                if let Content::Object(placed) = &unit.content {
+                    extra = extra.max(placed.above - base);
+                    extra_below = extra_below.max(placed.below - (line_height - base));
+                }
+            }
             marks.extend(self.place(
                 inner,
                 line.hyphen,
@@ -611,7 +621,7 @@ impl Prepared {
                 fonts,
             ));
             block.lines.push(LineBox {
-                height: line_height + extra,
+                height: line_height + extra + extra_below,
                 baseline: base + extra,
                 items: marks,
             });
@@ -651,14 +661,21 @@ impl Prepared {
         let emit = |unit: &Unit, text: &str, pen: Units, items: &mut Vec<Item>| {
             let shaped = match &unit.content {
                 Content::Glyphs(shaped) => shaped,
-                Content::Image(placed) => {
-                    items.push(Item::Image {
-                        x: pen,
-                        y: baseline - placed.height,
-                        width: placed.width,
-                        height: placed.height,
-                        image: placed.image,
-                    });
+                Content::Object(placed) => {
+                    match &placed.paint {
+                        Paint::Image(image) => items.push(Item::Image {
+                            x: pen,
+                            y: baseline - placed.above,
+                            width: placed.width,
+                            height: placed.above + placed.below,
+                            image: *image,
+                        }),
+                        Paint::Items(painted) => items.extend(painted.iter().map(|item| {
+                            let mut item = item.clone();
+                            item.offset(pen, baseline);
+                            item
+                        })),
+                    }
                     return;
                 }
             };

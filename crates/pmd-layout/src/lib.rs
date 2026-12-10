@@ -1,8 +1,9 @@
 //! Layout engine of the Portable Markdown.
 //!
 //! This implements `LAYOUT.md` for left-to-right text: every block and inline
-//! construct of the body, embedded fonts and images, pagination and page
-//! margin boxes. Right-to-left text reports `not-implemented`.
+//! construct of the body, embedded fonts and images, form fields, pagination,
+//! page labels, page references and page margin boxes. Right-to-left text
+//! reports `not-implemented`.
 #![forbid(unsafe_code)]
 
 mod flow;
@@ -76,13 +77,37 @@ pub enum Item {
         y: Units,
         id: String,
     },
+    /// The box of a form field. What the box shows is in the items after it.
+    Field {
+        x: Units,
+        y: Units,
+        width: Units,
+        height: Units,
+        name: String,
+        /// For a choice, the value it stands for.
+        value: Option<String>,
+    },
 }
 
 impl Item {
     pub(crate) fn shift_down(&mut self, by: Units) {
+        self.offset(0, by);
+    }
+
+    /// Moves the item right and down.
+    pub(crate) fn offset(&mut self, right: Units, down: Units) {
         match self {
-            Item::Rect { y, .. } | Item::Image { y, .. } | Item::Anchor { y, .. } => *y += by,
-            Item::Text(run) => run.baseline += by,
+            Item::Rect { x, y, .. }
+            | Item::Image { x, y, .. }
+            | Item::Anchor { x, y, .. }
+            | Item::Field { x, y, .. } => {
+                *x += right;
+                *y += down;
+            }
+            Item::Text(run) => {
+                run.x += right;
+                run.baseline += down;
+            }
         }
     }
 }
@@ -455,6 +480,20 @@ impl Layout {
                     }
                     Item::Anchor { x, y, id } => {
                         let _ = writeln!(out, "anchor {x} {y} {id:?}");
+                    }
+                    Item::Field {
+                        x,
+                        y,
+                        width,
+                        height,
+                        name,
+                        value,
+                    } => {
+                        let _ = write!(out, "field {x} {y} {width} {height} {name:?}");
+                        if let Some(value) = value {
+                            let _ = write!(out, " {value:?}");
+                        }
+                        out.push('\n');
                     }
                 }
             }

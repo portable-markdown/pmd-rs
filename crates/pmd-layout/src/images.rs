@@ -3,7 +3,7 @@
 use pmd_parser::Document;
 use pmd_style::{Style, Units, div_round};
 
-use crate::text::{Placed, Problem};
+use crate::text::{Paint, Placed, Problem};
 
 /// Units in one image pixel, which is one CSS `px`.
 const PX: i64 = 750;
@@ -71,9 +71,10 @@ impl Images {
             width = available;
         }
         Ok(Placed {
-            image,
             width,
-            height,
+            above: height,
+            below: 0,
+            paint: Paint::Image(image),
         })
     }
 }

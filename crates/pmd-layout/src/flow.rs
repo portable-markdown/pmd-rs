@@ -10,13 +10,13 @@ use std::ops::Range;
 use pmd_parser::{Align, Attrs, Block, BlockKind, Document, Error, Inline};
 use pmd_style::{
     Border, Break, Cascade, Direction, Element, ListStyle, PageLabel, Rgb, Size, Style, TextAlign,
-    Units,
+    Units, div_round,
 };
 
 use crate::Item;
 use crate::fonts::Fonts;
 use crate::images::Images;
-use crate::text::{self, ParaBuilder, Prepared, Problem, Shaper};
+use crate::text::{self, Paint, ParaBuilder, Placed, Prepared, Problem, Shaper};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cut {
@@ -567,7 +567,25 @@ impl<'a> Flow<'a> {
                     let style = self.cascade.enter(plain("img"));
                     self.cascade.leave();
                     let placed = self.images.place(self.doc, target, &style, available)?;
-                    builder.image(span, placed);
+                    builder.object(span, placed);
+                    continue;
+                }
+                Inline::Directive {
+                    name,
+                    attrs,
+                    content,
+                } if matches!(name.as_str(), "field" | "check" | "choice") => {
+                    let style = self.cascade.enter(Element {
+                        name,
+                        id: attrs.id.as_deref(),
+                        classes: &attrs.classes,
+                    });
+                    self.cascade.leave();
+                    if let Some(id) = &attrs.id {
+                        builder.anchor(id);
+                    }
+                    let placed = self.field(name, attrs, content, &style, available)?;
+                    builder.object(span, placed);
                     continue;
                 }
                 Inline::Code(_) => ("code", NO_ATTRS, &[]),
@@ -600,6 +618,99 @@ impl<'a> Flow<'a> {
             self.cascade.leave();
         }
         Ok(())
+    }
+
+    /// Section 5.1: the box of a form field, with its value if it has one.
+    fn field(
+        &mut self,
+        kind: &str,
+        attrs: &Attrs,
+        content: &[Inline],
+        style: &Style,
+        available: Units,
+    ) -> Result<Placed, Problem> {
+        let pair = |key: &str| {
+            let found = attrs.pairs.iter().find(|(k, _)| k == key);
+            found.map(|(_, value)| value.as_str())
+        };
+        let bad = |what: &str| ("bad-field", format!("a `{kind}` {what}"));
+        let name = pair("name").ok_or_else(|| bad("needs a `name`"))?;
+        if !content.is_empty() {
+            return Err(bad("has no content"));
+        }
+        let option = match kind {
+            "choice" => Some(pair("value").ok_or_else(|| bad("needs a `value`"))?),
+            _ => None,
+        };
+        let filled = self.doc.form_value(name);
+
+        let em = style.font_size;
+        let line_of_text = kind == "field";
+        let auto = if line_of_text {
+            12 * em
+        } else {
+            div_round(i128::from(em) * 4, 5)
+        };
+        let width = style.width.resolve(available).unwrap_or(auto);
+        let width = width.min(available).max(0);
+        let (above, below) = if line_of_text {
+            let base = text::baseline(style, self.fonts)?;
+            (base, style.line_height() - base)
+        } else {
+            (width, 0)
+        };
+
+        let mut items = vec![Item::Field {
+            x: 0,
+            y: -above,
+            width,
+            height: above + below,
+            name: name.to_string(),
+            value: option.map(str::to_string),
+        }];
+        let borders = Borders::of(style);
+        paint_box(
+            &mut items,
+            (0, width),
+            (-above, below),
+            style.background,
+            borders,
+        );
+        if line_of_text {
+            if let Some(value) = filled {
+                // One line of text, with its spaces kept, from the start of the box.
+                let mut builder = ParaBuilder::new(true);
+                let span = builder.span(style.clone(), false, self.fonts);
+                value.chars().for_each(|ch| builder.push(span, ch));
+                let prepared = text::prepare(builder.finish(), self.fonts, &mut self.shaper)?;
+                let (start, end) = edges(style);
+                if prepared.width() > width - start - end {
+                    self.warnings.push(Error::new(
+                        self.line,
+                        "overfull-field",
+                        format!("the value of `{name}` is wider than its field"),
+                    ));
+                }
+                items.extend(prepared.place_at(start, 0, self.fonts));
+            }
+        } else if filled.is_some_and(|value| value == option.unwrap_or("yes")) {
+            // A filled square, a quarter of the side in from each edge.
+            let inset = div_round(i128::from(width), 4);
+            let side = width - 2 * inset;
+            items.push(Item::Rect {
+                x: inset,
+                y: inset - above,
+                width: side,
+                height: side,
+                color: style.color,
+            });
+        }
+        Ok(Placed {
+            width,
+            above,
+            below,
+            paint: Paint::Items(items.into()),
+        })
     }
 
     /// Section 8.4: the text of a page reference, which is the label that the
