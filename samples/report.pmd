@@ -34,7 +34,7 @@ Three things drove the change:
 3. A weaker yen, which held Asia back.
 
 ::: note
-Figures are unaudited. See the [methodology](https://example.com/methodology) for details.
+Figures are :mark[unaudited]. See the [methodology](https://example.com/methodology) for details.
 :::
 
 :: page-break
@@ -1829,4 +1829,18 @@ AAEABAAAAAIAdgABAE0AAQAAAAEABAAAAAEACAABABIAAQAIAAEABADAAAIAdgABAAEATQAEAAAA
 AQAIAAEAEgABAAgAAQAEAL8AAgB2AAEAAQAtAAEAAAABAAgAAQAoAMkAAQAAAAEACAABAAYAvwAB
 AAEAEAABAAAAAQAIAAEABgDTAAIAAQARABoAAAAGAAAAAgAKACIAAwABABIAAQBCAAAAAQAAAAgA
 AQABAM8AAwABABIAAQAqAAAAAQAAAAgAAgABANoA4wAAAAEAAAABAAgAAQAG//YAAgABAOQA7QAA
+%PMD:comments
+::: comment {#c1 at=3 quote="grew 12%" by="Sam Lee" date=2026-10-06}
+Is this before or after returns?
+:::
+
+::: comment {re=c1 by="Jane Doe" date=2026-10-07}
+After returns, as the [appendix](#appendix) says.
+:::
+
+:: comment {at=8 quote="+9%" by="Sam Lee" date=2026-10-06}
+
+::: comment {at=28 by="Jane Doe" date=2026-10-07}
+To be replaced by the audited figures in November.
+:::
 %PMD:end
