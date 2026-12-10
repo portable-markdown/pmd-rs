@@ -40,11 +40,128 @@ pub struct Page {
     pub margin_left: Units,
 }
 
+/// How a page counter is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CounterStyle {
+    Decimal,
+    LowerRoman,
+    UpperRoman,
+}
+
+impl CounterStyle {
+    /// Writes `number` in this style. A roman numeral stops at 3999, and
+    /// larger numbers are written in decimal.
+    pub fn format(self, number: u64) -> String {
+        if self == CounterStyle::Decimal || !(1..=3999).contains(&number) {
+            return number.to_string();
+        }
+        const PARTS: [(u64, &str); 13] = [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ];
+        let mut left = number;
+        let mut out = String::new();
+        for (value, letters) in PARTS {
+            while left >= value {
+                out.push_str(letters);
+                left -= value;
+            }
+        }
+        if self == CounterStyle::UpperRoman {
+            out.make_ascii_uppercase();
+        }
+        out
+    }
+}
+
+/// One part of a margin box's content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContentPart {
+    Text(String),
+    /// The number of the page.
+    Page(CounterStyle),
+    /// The number of pages in the document.
+    Pages(CounterStyle),
+    /// The first value of a key in the meta section.
+    Meta(String),
+}
+
+/// Where a margin box sits on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarginPosition {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl MarginPosition {
+    pub const ALL: [MarginPosition; 6] = [
+        MarginPosition::TopLeft,
+        MarginPosition::TopCenter,
+        MarginPosition::TopRight,
+        MarginPosition::BottomLeft,
+        MarginPosition::BottomCenter,
+        MarginPosition::BottomRight,
+    ];
+
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let names = [
+            "top-left",
+            "top-center",
+            "top-right",
+            "bottom-left",
+            "bottom-center",
+            "bottom-right",
+        ];
+        let index = names.iter().position(|known| *known == name)?;
+        Some(Self::ALL[index])
+    }
+
+    /// Whether the box is in the top margin, not the bottom one.
+    pub fn is_top(self) -> bool {
+        (self as usize) < 3
+    }
+
+    /// The side the box is on: its line starts at the left edge of the
+    /// content area, is centred on it, or ends at its right edge.
+    pub fn align(self) -> TextAlign {
+        [TextAlign::Start, TextAlign::Center, TextAlign::End][self as usize % 3]
+    }
+}
+
+/// One line of text in a page margin, as declared inside `@page`.
+#[derive(Clone, Debug)]
+pub struct MarginBox {
+    /// File line of the box's rule.
+    pub line: usize,
+    /// The parts of its text, in order. Empty for `content: none`.
+    pub content: Vec<ContentPart>,
+    pub(crate) decls: std::rc::Rc<[parse::Decl]>,
+}
+
 /// The default stylesheet followed by a document's own style.
 #[derive(Default)]
 pub struct Stylesheet {
     pub fonts: Vec<FontFace>,
     pub page: Page,
+    /// The margin boxes of every page, by [`MarginPosition`].
+    margin_boxes: [Option<MarginBox>; 6],
+    /// The margin boxes that `@page :first` declares.
+    first_page_boxes: [Option<MarginBox>; 6],
     rules: Vec<parse::Rule>,
 }
 
@@ -57,6 +174,14 @@ impl Stylesheet {
             parse::parse_into(&mut sheet, raw.text, raw.line + 1)?;
         }
         Ok(sheet)
+    }
+
+    /// The margin box at `position` on a page. On the first page, a box that
+    /// `@page :first` declares is used in place of the general one.
+    pub fn margin_box(&self, position: MarginPosition, first_page: bool) -> Option<&MarginBox> {
+        let index = position as usize;
+        let first = self.first_page_boxes[index].as_ref().filter(|_| first_page);
+        first.or(self.margin_boxes[index].as_ref())
     }
 }
 
@@ -236,8 +361,114 @@ mod tests {
             ("bad-style", 10)
         );
         assert_eq!(
-            error("@page { @top-left { content: \"x\"; } }"),
-            ("not-implemented", 10)
+            error("p { @top-left { content: \"x\"; } }"),
+            ("bad-style", 10)
         );
+    }
+
+    #[test]
+    fn margin_boxes_hold_content_and_text_style() {
+        let css = "body { font-size: 10pt; color: #333; }\n\
+                   @page {\n  margin: 20mm;\n  @top-right { content: meta(title); font-size: 0.8em; }\n\
+                   @bottom-center { content: \"Page \" counter(page) \" of \" counter(pages, upper-roman); color: #777; }\n}";
+        let s = sheet(css);
+        assert_eq!(s.page.margin_top, 56_693);
+
+        let title = s.margin_box(MarginPosition::TopRight, false).unwrap();
+        assert_eq!(title.line, 13);
+        assert_eq!(title.content, [ContentPart::Meta("title".into())]);
+        // The rest of its style is the body's, and its em is the body's font size.
+        let style = s.margin_box_style(title);
+        assert_eq!((style.font_size, style.color), (8_000, [0x33; 3]));
+
+        let footer = s.margin_box(MarginPosition::BottomCenter, false).unwrap();
+        assert_eq!(
+            footer.content,
+            [
+                ContentPart::Text("Page ".into()),
+                ContentPart::Page(CounterStyle::Decimal),
+                ContentPart::Text(" of ".into()),
+                ContentPart::Pages(CounterStyle::UpperRoman),
+            ]
+        );
+        assert_eq!(s.margin_box_style(footer).color, [0x77; 3]);
+        assert!(s.margin_box(MarginPosition::TopLeft, false).is_none());
+    }
+
+    #[test]
+    fn the_first_page_and_later_rules_replace_margin_boxes() {
+        let s = sheet(
+            "@page { @top-left { content: \"a\"; } @top-right { content: \"b\"; } }\n\
+             @page { @top-left { content: \"c\"; } }\n\
+             @page :first { @top-right { content: none; } }",
+        );
+        let text = |position, first| s.margin_box(position, first).unwrap().content.clone();
+        assert_eq!(
+            text(MarginPosition::TopLeft, false),
+            [ContentPart::Text("c".into())]
+        );
+        assert_eq!(
+            text(MarginPosition::TopLeft, true),
+            [ContentPart::Text("c".into())]
+        );
+        assert_eq!(
+            text(MarginPosition::TopRight, false),
+            [ContentPart::Text("b".into())]
+        );
+        assert_eq!(text(MarginPosition::TopRight, true), []);
+    }
+
+    #[test]
+    fn margin_boxes_are_checked() {
+        let in_page = |inner: &str| error(&format!("@page {{ {inner} }}")).0;
+        assert_eq!(in_page("@top-middle { content: \"x\"; }"), "bad-style");
+        assert_eq!(in_page("@top-left { color: #000; }"), "bad-style");
+        assert_eq!(
+            in_page("@top-left { content: \"x\"; margin-top: 1pt; }"),
+            "bad-style"
+        );
+        assert_eq!(
+            in_page("@top-left { content: \"x\"; text-align: end; }"),
+            "bad-style"
+        );
+        assert_eq!(
+            in_page("@top-left { content: counter(chapter); }"),
+            "bad-style"
+        );
+        assert_eq!(
+            in_page("@top-left { content: counter(page, greek); }"),
+            "bad-style"
+        );
+        assert_eq!(
+            in_page("@top-left { content: \"a\"counter(page); }"),
+            "bad-style"
+        );
+        assert_eq!(in_page("@top-left { content: \"a\\\\b\"; }"), "bad-style");
+        assert_eq!(in_page("@top-left { content: meta(); }"), "bad-style");
+        assert_eq!(in_page("@top-left { content: page; }"), "bad-style");
+        assert_eq!(
+            in_page("@top-left { @top-right { content: \"x\"; } }"),
+            "bad-style"
+        );
+        assert_eq!(error("@page :first { size: A5; }").0, "bad-style");
+        assert_eq!(
+            error("@page :left { @top-left { content: \"x\"; } }").0,
+            "bad-style"
+        );
+    }
+
+    #[test]
+    fn counters_are_written_in_their_style() {
+        let roman = |n| CounterStyle::LowerRoman.format(n);
+        assert_eq!(CounterStyle::Decimal.format(12), "12");
+        assert_eq!(
+            [roman(1), roman(4), roman(9), roman(14)],
+            ["i", "iv", "ix", "xiv"]
+        );
+        assert_eq!(roman(1994), "mcmxciv");
+        assert_eq!(CounterStyle::UpperRoman.format(3999), "MMMCMXCIX");
+        // Roman numerals stop at 3999.
+        assert_eq!(roman(4000), "4000");
+        assert_eq!(roman(0), "0");
     }
 }

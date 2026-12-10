@@ -5,7 +5,7 @@ use pmd_parser::Error;
 use crate::value::{
     Break, Direction, Features, Length, ListStyle, Rgb, SCALE, Side, TextAlign, Unit, Units,
 };
-use crate::{FontFace, Page, Stylesheet};
+use crate::{ContentPart, CounterStyle, FontFace, MarginBox, MarginPosition, Page, Stylesheet};
 
 /// One declaration, validated but not yet resolved against an element.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +64,12 @@ struct Parser<'a> {
 }
 
 type Fail = (usize, &'static str, String);
+
+/// Declarations as written: property, value and where the declaration starts.
+type Decls<'a> = Vec<(&'a str, &'a str, usize)>;
+
+/// A rule inside another rule: its name, where it starts and its declarations.
+type Nested<'a> = (&'a str, usize, Decls<'a>);
 
 fn bad(at: usize, message: impl Into<String>) -> Fail {
     (at, "bad-style", message.into())
@@ -135,21 +141,38 @@ impl<'a> Parser<'a> {
                 return Err(bad(start, "expected a rule: `selector { ... }`"));
             }
             self.pos += open + 1;
-            let decls = self.block()?;
-            if let Some(at_rule) = prelude.strip_prefix('@') {
-                match at_rule.trim() {
-                    "font-face" => sheet
-                        .fonts
-                        .push(font_face(&decls, self.line_at(start), start)?),
-                    "page" => page(&mut sheet.page, &decls)?,
-                    "page :first" | "page:first" => {
-                        return Err((
-                            start,
-                            "not-implemented",
-                            "`@page :first` is not implemented yet".into(),
-                        ));
+            let at_rule: Option<Vec<&str>> = prelude
+                .strip_prefix('@')
+                .map(|rule| rule.split_ascii_whitespace().collect());
+            // Only `@page` may hold other rules: its margin boxes.
+            let mut boxes: Vec<Nested<'a>> = Vec::new();
+            let is_page = matches!(at_rule.as_deref(), Some(["page", ..] | ["page:first"]));
+            let decls = self.block(is_page.then_some(&mut boxes))?;
+            if let Some(at_rule) = at_rule {
+                let into = match at_rule.as_slice() {
+                    ["font-face"] => {
+                        sheet
+                            .fonts
+                            .push(font_face(&decls, self.line_at(start), start)?);
+                        continue;
                     }
-                    other => return Err(bad(start, format!("unknown rule `@{other}`"))),
+                    ["page"] => {
+                        page(&mut sheet.page, &decls)?;
+                        &mut sheet.margin_boxes
+                    }
+                    ["page", ":first"] | ["page:first"] => {
+                        if let Some((property, _, at)) = decls.first() {
+                            let message =
+                                format!("`@page :first` holds margin boxes only, not `{property}`");
+                            return Err(bad(*at, message));
+                        }
+                        &mut sheet.first_page_boxes
+                    }
+                    _ => return Err(bad(start, format!("unknown rule `{prelude}`"))),
+                };
+                for (name, at, decls) in &boxes {
+                    let (position, parsed) = margin_box(name, *at, decls, self.line_at(*at))?;
+                    into[position as usize] = Some(parsed);
                 }
                 continue;
             }
@@ -176,8 +199,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parses the declarations after `{`, up to and including `}`.
-    fn block(&mut self) -> Result<Vec<(&'a str, &'a str, usize)>, Fail> {
+    /// Parses the declarations after `{`, up to and including `}`. Rules
+    /// found among them go to `nested`, if the block may hold any.
+    fn block(&mut self, mut nested: Option<&mut Vec<Nested<'a>>>) -> Result<Decls<'a>, Fail> {
         let mut decls = Vec::new();
         loop {
             self.skip()?;
@@ -191,11 +215,17 @@ impl<'a> Parser<'a> {
                 return Ok(decls);
             }
             if rest.starts_with('@') {
-                return Err((
-                    at,
-                    "not-implemented",
-                    "page margin boxes are not implemented yet".into(),
-                ));
+                let Some(nested) = nested.as_deref_mut() else {
+                    return Err(bad(at, "only `@page` may hold another rule"));
+                };
+                let open = rest
+                    .find(['{', ';', '}'])
+                    .filter(|&i| rest.as_bytes()[i] == b'{');
+                let open = open.ok_or_else(|| bad(at, "expected `@name { ... }`"))?;
+                self.pos += open + 1;
+                let inner = self.block(None)?;
+                nested.push((rest[1..open].trim(), at, inner));
+                continue;
             }
             let colon = rest
                 .find([':', ';', '{', '}'])
@@ -580,6 +610,99 @@ fn declaration(property: &str, value: &str) -> Result<Vec<Decl>, String> {
             }
         }
     }
+}
+
+/// The parts of a margin box's `content`.
+fn content(value: &str) -> Result<Vec<ContentPart>, String> {
+    if value == "none" {
+        return Ok(Vec::new());
+    }
+    let counter_style = |name: &str| {
+        let styles = [
+            ("decimal", CounterStyle::Decimal),
+            ("lower-roman", CounterStyle::LowerRoman),
+            ("upper-roman", CounterStyle::UpperRoman),
+        ];
+        keyword(name, "counter", &styles)
+    };
+    let mut parts = Vec::new();
+    let mut rest = value;
+    while !rest.is_empty() {
+        let after = if let Some(text) = rest.strip_prefix('"') {
+            let (text, after) = text
+                .split_once('"')
+                .ok_or("a string in `content` is never closed")?;
+            if text.contains(['\\', '\n']) {
+                return Err("a string in `content` may not hold a backslash or a line end".into());
+            }
+            parts.push(ContentPart::Text(text.to_string()));
+            after
+        } else if let Some(call) = rest.strip_prefix("counter(") {
+            let (arguments, after) = call.split_once(')').ok_or("`counter(` is never closed")?;
+            let (name, style) = match arguments.split_once(',') {
+                Some((name, style)) => (name.trim(), counter_style(style.trim())?),
+                None => (arguments.trim(), CounterStyle::Decimal),
+            };
+            parts.push(match name {
+                "page" => ContentPart::Page(style),
+                "pages" => ContentPart::Pages(style),
+                other => return Err(format!("unknown counter `{other}`: use `page` or `pages`")),
+            });
+            after
+        } else if let Some(call) = rest.strip_prefix("meta(") {
+            let (key, after) = call.split_once(')').ok_or("`meta(` is never closed")?;
+            let key = key.trim();
+            if key.is_empty() || key.contains(|c: char| c.is_whitespace() || c == ':') {
+                return Err(format!("`{key}` is not a meta key"));
+            }
+            parts.push(ContentPart::Meta(key.to_string()));
+            after
+        } else {
+            return Err(format!(
+                "`content` is `none`, or strings, `counter(...)` and `meta(...)`, not `{rest}`"
+            ));
+        };
+        if !after.is_empty() && !after.starts_with(|c: char| c.is_ascii_whitespace()) {
+            return Err("the parts of `content` are separated by spaces".into());
+        }
+        rest = after.trim_start();
+    }
+    Ok(parts)
+}
+
+/// One margin box of `@page`, such as `@bottom-center { content: counter(page); }`.
+fn margin_box(
+    name: &str,
+    at: usize,
+    decls: &[(&str, &str, usize)],
+    line: usize,
+) -> Result<(MarginPosition, MarginBox), Fail> {
+    let position = MarginPosition::named(name)
+        .ok_or_else(|| bad(at, format!("unknown margin box `@{name}`")))?;
+    let mut parts = None;
+    let mut parsed = Vec::new();
+    for (property, value, at) in decls {
+        let fail = |message: String| bad(*at, message);
+        match *property {
+            "content" => parts = Some(content(value).map_err(fail)?),
+            "font-family"
+            | "font-size"
+            | "font-weight"
+            | "font-style"
+            | "font-feature-settings"
+            | "line-height"
+            | "color"
+            | "text-decoration" => parsed.extend(declaration(property, value).map_err(fail)?),
+            other => return Err(fail(format!("`{other}` may not be set on a margin box"))),
+        }
+    }
+    let content = parts.ok_or_else(|| bad(at, format!("`@{name}` needs `content`")))?;
+    let margin_box = MarginBox {
+        line,
+        content,
+        decls: parsed.into(),
+    };
+    Ok((position, margin_box))
 }
 
 fn font_face(decls: &[(&str, &str, usize)], line: usize, at: usize) -> Result<FontFace, Fail> {

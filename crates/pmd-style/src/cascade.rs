@@ -1,6 +1,6 @@
-use crate::Stylesheet;
 use crate::parse::{Compound, Decl};
-use crate::value::{Border, LineHeight, Size, Style, TextAlign, Unit};
+use crate::value::{Border, LineHeight, Size, Style, TextAlign, Unit, Units};
+use crate::{MarginBox, Stylesheet};
 
 /// What the cascade needs to know about an element.
 #[derive(Clone, Copy, Debug)]
@@ -94,25 +94,16 @@ impl<'s> Cascade<'s> {
             .filter(|&i| matches(&self.sheet.rules[i].selector, &self.stack))
             .collect();
         matched.sort_by_key(|&i| (self.sheet.rules[i].specificity, i));
-        let decls = || {
-            matched
-                .iter()
-                .flat_map(|&i| self.sheet.rules[i].decls.iter())
-        };
+        let decls: Vec<&Decl> = matched
+            .iter()
+            .flat_map(|&i| self.sheet.rules[i].decls.iter())
+            .collect();
 
-        // Font size first, because `em` in every other property refers to it.
         let mut style = parent.inherit();
         if let Some(align) = align {
             style.text_align = align;
         }
-        for decl in decls() {
-            if let Decl::FontSize(length) = decl {
-                style.font_size = length.resolve(parent.font_size, parent.font_size);
-            }
-        }
-        for decl in decls() {
-            apply(&mut style, decl);
-        }
+        apply_all(&mut style, parent.font_size, &decls);
         if let Some(frame) = self.stack.last_mut() {
             frame.style = style.clone();
         }
@@ -121,6 +112,35 @@ impl<'s> Cascade<'s> {
 
     pub fn leave(&mut self) {
         self.stack.pop();
+    }
+}
+
+impl Stylesheet {
+    /// The text style of a margin box: the style of `body`, with the box's
+    /// own declarations applied.
+    pub fn margin_box_style(&self, margin_box: &MarginBox) -> Style {
+        let body = Cascade::new(self).enter(Element {
+            name: "body",
+            id: None,
+            classes: &[],
+        });
+        let mut style = body.inherit();
+        let decls: Vec<&Decl> = margin_box.decls.iter().collect();
+        apply_all(&mut style, body.font_size, &decls);
+        style
+    }
+}
+
+/// Applies declarations in order, later ones winning.
+fn apply_all(style: &mut Style, parent_font_size: Units, decls: &[&Decl]) {
+    // Font size first, because `em` in every other property refers to it.
+    for decl in decls {
+        if let Decl::FontSize(length) = decl {
+            style.font_size = length.resolve(parent_font_size, parent_font_size);
+        }
+    }
+    for decl in decls {
+        apply(style, decl);
     }
 }
 
