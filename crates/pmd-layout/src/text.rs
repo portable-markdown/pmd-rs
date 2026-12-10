@@ -586,15 +586,20 @@ impl Prepared {
         Ok(block)
     }
 
-    /// Places all the text on one line that ends at `end`, for a list marker.
-    pub fn marker(&self, end: Units, baseline: Units, fonts: &Fonts) -> Vec<Item> {
-        let width: Units = self
+    /// The width of all the text on one line, without the spaces that end it.
+    pub fn width(&self) -> Units {
+        let spaced: Units = self
             .segments
             .iter()
             .map(|segment| segment.width + segment.space_width)
-            .sum::<Units>()
-            - self.segments.last().map_or(0, |s| s.space_width);
-        self.place(&self.segments, false, end - width, baseline, None, fonts)
+            .sum();
+        spaced - self.segments.last().map_or(0, |s| s.space_width)
+    }
+
+    /// Places all the text on one line that starts at `start`, with no line
+    /// breaking: for a list marker or a page margin box.
+    pub fn place_at(&self, start: Units, baseline: Units, fonts: &Fonts) -> Vec<Item> {
+        self.place(&self.segments, false, start, baseline, None, fonts)
     }
 
     /// Places the segments of one line from `pen` rightward.

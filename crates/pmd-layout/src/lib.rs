@@ -1,13 +1,14 @@
 //! Layout engine of the Portable Markdown.
 //!
 //! This implements `LAYOUT.md` for left-to-right text: every block and inline
-//! construct of the body, embedded fonts and images, and pagination. Page
-//! margin boxes and right-to-left text report `not-implemented`.
+//! construct of the body, embedded fonts and images, pagination and page
+//! margin boxes. Right-to-left text reports `not-implemented`.
 #![forbid(unsafe_code)]
 
 mod flow;
 mod fonts;
 mod images;
+mod margins;
 mod svg;
 mod text;
 
@@ -105,6 +106,7 @@ pub fn layout(doc: &Document<'_>) -> Result<Layout, Error> {
         mut decos,
         mut warnings,
         images,
+        mut shaper,
         ..
     } = flow;
 
@@ -202,6 +204,15 @@ pub fn layout(doc: &Document<'_>) -> Result<Layout, Error> {
     if pages.is_empty() {
         pages.push(Vec::new());
     }
+    margins::paint(
+        doc,
+        &sheet,
+        &fonts,
+        &mut shaper,
+        page,
+        &mut pages,
+        &mut warnings,
+    )?;
     Ok(Layout {
         page,
         pages,

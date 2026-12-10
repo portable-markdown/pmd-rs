@@ -161,7 +161,7 @@ pub(crate) struct Flow<'a> {
     doc: &'a Document<'a>,
     fonts: &'a Fonts,
     cascade: Cascade<'a>,
-    shaper: Shaper,
+    pub shaper: Shaper,
     pub images: Images,
     pub rows: Vec<Row>,
     pub decos: Vec<Deco>,
@@ -564,7 +564,7 @@ impl<'a> Flow<'a> {
             None => text::baseline(style, self.fonts).map_err(fail)?,
         };
         let end = content_x - style.font_size.div_euclid(2);
-        let items = prepared.marker(end, baseline, self.fonts);
+        let items = prepared.place_at(end - prepared.width(), baseline, self.fonts);
         // The marker comes first, so the row's items stay in reading order.
         self.rows[row].items.splice(0..0, items);
         Ok(())

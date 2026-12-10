@@ -620,3 +620,108 @@ fn an_image_must_be_an_embedded_image() {
     );
     assert_eq!(code_of("![x](asset:serif-regular)", ""), "bad-image");
 }
+
+fn page_texts(layout: &Layout, index: usize) -> Vec<&str> {
+    layout.pages[index]
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text(run) => Some(run.text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn margin_boxes_number_the_pages() {
+    let body = "one\n\n:: page-break\n\ntwo";
+    let style = "@page { @bottom-center { content: counter(page) \" / \" counter(pages); } }";
+    let layout = lay(body, style);
+    assert!(layout.warnings.is_empty());
+    // Line breaking allows no break before a slash, so "1 /" is one piece.
+    assert_eq!(page_texts(&layout, 0), ["one", "1 /", "2"]);
+    assert_eq!(page_texts(&layout, 1), ["two", "2 /", "2"]);
+
+    // The footer sits in the bottom margin, and the body has not moved.
+    let page = layout.page;
+    let footer = run(&layout, "1 /");
+    assert!(footer.baseline > page.height - page.margin_bottom && footer.baseline < page.height);
+    assert_eq!(
+        run(&layout, "one").baseline,
+        run(&lay(body, ""), "one").baseline
+    );
+    // Its line of 15.225pt is centred in the margin of 70.866pt: 27.82pt above it.
+    let unmoved = run(&lay("/", "p { margin: 0; }"), "/").baseline - page.margin_top;
+    let line_top = page.height - page.margin_bottom + (page.margin_bottom - 15_225) / 2;
+    assert_eq!(footer.baseline, line_top + unmoved);
+}
+
+#[test]
+fn margin_boxes_sit_at_the_left_the_centre_and_the_right() {
+    let style = "@page { @top-left { content: \"left\"; } @top-center { content: \"centre\"; } \
+                 @top-right { content: \"right\"; } @bottom-right { content: \"end\"; } }";
+    let layout = lay("body", style);
+    let page = layout.page;
+    let (left, centre, right) = (
+        run(&layout, "left"),
+        run(&layout, "centre"),
+        run(&layout, "right"),
+    );
+    assert_eq!(left.x, page.margin_left);
+    assert!(centre.x > left.x && centre.x < page.width / 2);
+    assert!(right.x > page.width / 2 && right.x < page.width - page.margin_right);
+    assert_eq!(
+        (left.baseline, centre.baseline),
+        (centre.baseline, right.baseline)
+    );
+    assert!(left.baseline < page.margin_top);
+    // The same text ends at the same place in the top margin and in the bottom one.
+    let layout = lay(
+        "body",
+        "@page { @top-right { content: \"end\"; } @bottom-right { content: \"end\"; } }",
+    );
+    let ends: Vec<i64> = runs(&layout)
+        .iter()
+        .filter(|run| run.text == "end")
+        .map(|run| run.x)
+        .collect();
+    assert_eq!(ends.len(), 2);
+    assert_eq!(ends[0], ends[1]);
+}
+
+#[test]
+fn margin_boxes_take_text_from_the_meta_section_and_their_own_style() {
+    let style = "@page { @top-right { content: meta(title) \" \" counter(page, lower-roman); \
+                 font-size: 8pt; font-style: italic; color: #777777; } }";
+    let layout = lay("one\n\n:: page-break\n\ntwo", style);
+    assert_eq!(page_texts(&layout, 1), ["two", "Test", "ii"]);
+    let title = run(&layout, "Test");
+    assert_eq!((title.size, title.color), (8_000, [0x77; 3]));
+    assert_ne!(title.face, run(&layout, "one").face);
+
+    assert_eq!(
+        code_of("x", "@page { @top-left { content: meta(subtitle); } }"),
+        "unknown-meta"
+    );
+    assert_eq!(
+        code_of("x", "@page { @top-left { content: \"漢\"; } }"),
+        "missing-glyph"
+    );
+}
+
+#[test]
+fn the_first_page_can_have_its_own_margin_boxes() {
+    let style = "@page { @top-left { content: \"running\"; } @bottom-left { content: \"foot\"; } }\n\
+                 @page :first { @top-left { content: none; } }";
+    let layout = lay("one\n\n:: page-break\n\ntwo", style);
+    assert_eq!(page_texts(&layout, 0), ["one", "foot"]);
+    assert_eq!(page_texts(&layout, 1), ["two", "running", "foot"]);
+}
+
+#[test]
+fn a_margin_box_wider_than_the_page_is_reported_once() {
+    let long = "word ".repeat(40);
+    let style = format!("@page {{ @top-left {{ content: \"{long}\"; }} }}");
+    let layout = lay("one\n\n:: page-break\n\ntwo", &style);
+    assert_eq!(layout.warnings.len(), 1);
+    assert_eq!(layout.warnings[0].code, "overfull-line");
+}
