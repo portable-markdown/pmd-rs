@@ -117,6 +117,8 @@ Specificity is counted as in CSS: ids, then classes, then types. Between rules o
 | `break-before`, `break-after` | `auto`, `page`, `avoid` | no |
 | `break-inside` | `auto`, `avoid` | no |
 
+A colour is in the sRGB colour space, with two hexadecimal digits each for red, green and blue. `#rgb` is short for `#rrggbb` with each digit doubled.
+
 `margin` and `padding` are accepted as shorthands, with one value for all four sides, or two values: the first for top and bottom, the second for start and end. `border` sets all four sides.
 
 `direction`, margins, padding, borders, `width` and the break properties apply to blocks only, except that `width` and `height` apply to `img`. Table rows and cells have no margins and no `width`. On a table row, `background-color` is the only one of these properties that applies.
@@ -184,6 +186,7 @@ Borders are drawn inside the box's border area. Backgrounds cover the content an
 An image is an embedded asset with the media type `image/png`, `image/jpeg` or `image/svg+xml`. An image whose size cannot be read, or whose width or height is zero, is an error (`bad-image`).
 
 - **Intrinsic size:** one image pixel is 1 `px`. Resolution metadata in the file is ignored.
+- **Colour:** pixel values are taken as sRGB. A colour profile in the file is ignored.
 - **SVG:** the size comes from the `width` and `height` attributes of the root element, if both are lengths: a number, optionally followed by `px`, `pt`, `in`, `mm` or `cm`. Otherwise it is the width and height of the `viewBox`, in `px`. Numbers are read to six decimal places. An SVG with neither is an error (`bad-image`).
 - **Sizing:** with `width` and `height` both `auto`, the image has its intrinsic size. With one of them set, the other keeps the aspect ratio. With both set, the image is stretched to them. A percentage `width` is a share of the available width.
 - **Available width:** the content width of the image's block. In a table cell, whose width is not yet known when the image is sized, it is the table's available width less the cell's horizontal padding and borders.
