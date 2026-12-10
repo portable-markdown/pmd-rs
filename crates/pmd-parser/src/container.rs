@@ -1,11 +1,11 @@
-use crate::ast::{Asset, Document, Encoding, Form, Raw, Signature};
+use crate::ast::{Asset, Comments, Document, Encoding, Form, Raw, Signature};
 use crate::block;
 use crate::error::Error;
 
 const MAGIC: &str = "%PMD-";
 const MARKER: &str = "%PMD:";
 const SUPPORTED: (u32, u32) = (0, 1);
-const ORDER: &str = "meta, body, style, asset…, layout, form, signature, end";
+const ORDER: &str = "meta, body, style, asset…, layout, form, comments, signature, end";
 
 struct Section<'a> {
     /// Line of the section's marker.
@@ -53,8 +53,8 @@ impl<'a> Sections<'a> {
         let (name, args) = spec
             .split_once(' ')
             .map_or((spec, ""), |(n, a)| (n, a.trim()));
-        if matches!(name, "meta" | "body" | "style" | "layout" | "form" | "end") && !args.is_empty()
-        {
+        let bare = ["meta", "body", "style", "layout", "form", "comments", "end"];
+        if bare.contains(&name) && !args.is_empty() {
             return Err(Error::new(
                 line,
                 "bad-marker",
@@ -165,6 +165,7 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
         assets: Vec::new(),
         layout: None,
         form: None,
+        comments: None,
         signature: None,
     };
 
@@ -178,7 +179,8 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
             "asset" => 3,
             "layout" => 4,
             "form" => 5,
-            "signature" => 6,
+            "comments" => 6,
+            "signature" => 7,
             "end" => return Ok(doc),
             other => {
                 return Err(Error::new(
@@ -227,6 +229,12 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
                 doc.form = Some(Form {
                     line: section.line,
                     entries: parse_entries(&section, "bad-form")?,
+                })
+            }
+            6 => {
+                doc.comments = Some(Comments {
+                    line: section.line,
+                    blocks: block::parse_body(section.content, section.line + 1)?,
                 })
             }
             _ => {
@@ -416,6 +424,35 @@ mod tests {
         assert_eq!(code("%PMD:form x\n"), ("bad-marker", 4));
         assert_eq!(code("%PMD:form\n%PMD:layout\n"), ("section-order", 5));
         assert_eq!(code("%PMD:form\n%PMD:form\n"), ("section-order", 5));
+    }
+
+    #[test]
+    fn the_comments_section_is_parsed_as_the_body_is() {
+        let src = "%PMD-0.1\n%PMD:meta\ntitle: T\n%PMD:body\ntext\n%PMD:form\n%PMD:comments\n::: comment {#c1 at=1 quote=\"te\" by=\"A B\" date=2026-10-05}\nWhy *this*?\n:::\n\n:: comment {re=c1 by=C}\n%PMD:signature x\n%PMD:end\n";
+        let doc = parse(src).unwrap();
+        assert_eq!(doc.comments.as_ref().unwrap().line, 7);
+        let list = doc.comment_list();
+        assert_eq!(list.len(), 2);
+        let first = list[0];
+        assert_eq!(
+            (first.line, first.id, first.by),
+            (8, Some("c1"), Some("A B"))
+        );
+        assert_eq!((first.at_line(), first.quote), (Some(1), Some("te")));
+        assert_eq!(first.date, Some("2026-10-05"));
+        assert_eq!(first.content.len(), 1);
+        assert_eq!((list[1].re, list[1].at_line()), (Some("c1"), None));
+        assert!(list[1].content.is_empty());
+        assert_eq!(doc.body_line(1), 5);
+
+        let head = "%PMD-0.1\n%PMD:meta\n%PMD:body\n";
+        let code = |tail: &str| code_of(&format!("{head}{tail}%PMD:end\n"));
+        assert_eq!(
+            code("%PMD:comments\n::: comment\nopen\n"),
+            ("unclosed-directive", 5)
+        );
+        assert_eq!(code("%PMD:comments\n%PMD:form\n"), ("section-order", 5));
+        assert_eq!(code("%PMD:comments x\n"), ("bad-marker", 4));
     }
 
     #[test]

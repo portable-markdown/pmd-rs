@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Attrs, Block, BlockKind, Document, Inline};
 use crate::error::Error;
+use crate::text::text_of;
 
 /// Checks the rules that need the whole document: ids are unique, links and
 /// images point at something inside the file, assets decode, the meta keys
@@ -11,15 +12,20 @@ pub fn check(doc: &Document<'_>) -> Vec<Error> {
     let mut errors = Vec::new();
     let mut ids = HashSet::new();
     collect_ids(&doc.body, &mut ids, &mut errors);
+    if let Some(comments) = &doc.comments {
+        collect_ids(&comments.blocks, &mut ids, &mut errors);
+    }
     let mut checker = Checker {
         doc,
         ids,
         fields: HashMap::new(),
+        in_comments: false,
         errors,
     };
     checker.meta();
     checker.blocks(&doc.body);
     checker.form();
+    checker.comments();
     for asset in &doc.assets {
         if let Err(e) = asset.bytes() {
             checker.errors.push(e);
@@ -105,7 +111,26 @@ struct Checker<'d, 'a> {
     ids: HashSet<&'d str>,
     /// The form fields of the body, by name.
     fields: HashMap<&'d str, Field<'d>>,
+    /// The blocks being checked are those of the comments section.
+    in_comments: bool,
     errors: Vec<Error>,
+}
+
+/// Gathers every block by the line it starts on. Where several start on one
+/// line, the innermost is kept, since it is visited last.
+fn blocks_by_line<'d>(blocks: &'d [Block], found: &mut HashMap<usize, &'d Block>) {
+    for block in blocks {
+        found.insert(block.line, block);
+        match &block.kind {
+            BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+                blocks_by_line(children, found)
+            }
+            BlockKind::List { items, .. } => {
+                items.iter().for_each(|item| blocks_by_line(item, found))
+            }
+            _ => {}
+        }
+    }
 }
 
 impl<'d> Checker<'d, '_> {
@@ -183,6 +208,10 @@ impl<'d> Checker<'d, '_> {
                 } => {
                     self.attrs(attrs, line);
                     match name.as_str() {
+                        "page" | "field" | "check" | "choice" if self.in_comments => {
+                            let message = format!("a comment cannot hold a `{name}`");
+                            self.errors.push(Error::new(line, "bad-comment", message));
+                        }
                         "page" => self.page_reference(attrs, content, line),
                         "field" | "check" | "choice" => self.field(name, attrs, content, line),
                         _ => {}
@@ -271,6 +300,90 @@ impl<'d> Checker<'d, '_> {
                 self.errors.push(Error::new(line, "bad-form", message));
             }
         }
+    }
+
+    /// Section 2.4: the comments.
+    fn comments(&mut self) {
+        let doc = self.doc;
+        let Some(section) = &doc.comments else { return };
+        let mut by_line = HashMap::new();
+        blocks_by_line(&doc.body, &mut by_line);
+        let list = doc.comment_list();
+        let ids: HashSet<&str> = list.iter().filter_map(|comment| comment.id).collect();
+
+        for block in &section.blocks {
+            if !matches!(&block.kind, BlockKind::Directive { name, .. } if name == "comment") {
+                self.errors.push(Error::new(
+                    block.line,
+                    "bad-comment",
+                    "the comments section holds `comment` directives and nothing else",
+                ));
+            }
+        }
+        for comment in &list {
+            let mut problems: Vec<String> = Vec::new();
+            if comment.by.is_none_or(str::is_empty) {
+                problems.push("a comment needs `by`, the name of who wrote it".into());
+            }
+            if let Some(date) = comment.date.filter(|date| !is_date(date)) {
+                problems.push(format!("`{date}` is not a date such as `2026-10-05`"));
+            }
+            let block = match (comment.at, comment.at_line()) {
+                (None, _) => None,
+                (Some(at), None) => {
+                    problems.push(format!("`{at}` is not a line of the body"));
+                    None
+                }
+                (Some(_), Some(line)) => {
+                    let block = by_line.get(&doc.body_line(line)).copied();
+                    if block.is_none() {
+                        problems.push(format!("no block starts on line {line} of the body"));
+                    }
+                    block
+                }
+            };
+            match (comment.quote, block) {
+                (None, _) => {}
+                (Some(_), None) if comment.at.is_none() => {
+                    problems.push("a `quote` needs `at`, the line of its block".into())
+                }
+                (Some(_), None) => {}
+                (Some(quote), Some(block)) => {
+                    let found = match &block.kind {
+                        BlockKind::Paragraph(content) | BlockKind::Heading { content, .. } => {
+                            Some(text_of(content).contains(quote))
+                        }
+                        BlockKind::Table { head, rows, .. } => {
+                            let mut cells = head.iter().chain(rows.iter().flatten());
+                            Some(cells.any(|cell| text_of(cell).contains(quote)))
+                        }
+                        _ => None,
+                    };
+                    if quote.is_empty() || quote.contains('\u{fffc}') {
+                        problems.push("a `quote` is text, and not empty".into());
+                    } else if found.is_none() {
+                        problems.push("a `quote` needs a paragraph, a heading or a table".into());
+                    } else if found == Some(false) {
+                        problems.push(format!("the block does not have the text `{quote}`"));
+                    }
+                }
+            }
+            if let Some(re) = comment.re {
+                if comment.at.is_some() || comment.quote.is_some() {
+                    problems.push("a reply has no `at` and no `quote`".into());
+                }
+                if !ids.contains(re) || comment.id == Some(re) {
+                    problems.push(format!("no other comment has the id `{re}`"));
+                }
+            }
+            for message in problems {
+                self.errors
+                    .push(Error::new(comment.line, "bad-comment", message));
+            }
+        }
+        self.in_comments = true;
+        self.blocks(&section.blocks);
+        self.in_comments = false;
     }
 
     /// Section 3.4: `:page{of=<id>}`.
@@ -541,6 +654,54 @@ mod tests {
             assert_eq!(found.len(), count, "{bad}");
             assert!(found.iter().all(|(code, _)| *code == "bad-field"), "{bad}");
         }
+    }
+
+    /// The codes for a body of `text`, a list and a table, with these comments.
+    fn comment_codes(comments: &str) -> Vec<(&'static str, usize)> {
+        let body = "# Head {#head}\n\nSome *plain* text\nhere.\n\n- one\n- two\n\n| a | b |\n|--|--|\n| c d | e |\n\n```\ncode\n```";
+        codes(body, &format!("%PMD:comments\n{comments}\n"))
+    }
+
+    #[test]
+    fn comments_point_at_blocks_and_at_their_text() {
+        let good = ":: comment {by=A}\n\n::: comment {#c1 at=3 quote=\"plain text here\" by=\"A B\" date=2026-10-05}\nWhy? See [the head](#head).\n:::\n\n:: comment {re=c1 by=C}\n\n:: comment {at=1 quote=Head by=A}\n\n:: comment {at=6 quote=one by=A}\n\n:: comment {at=9 quote=\"c d\" by=A}\n\n:: comment {at=13 by=A}";
+        assert_eq!(comment_codes(good), []);
+
+        for bad in [
+            "text",
+            "::: note\ntext\n:::",
+            ":: comment",
+            ":: comment {by=\"\"}",
+            ":: comment {by=A date=yesterday}",
+            ":: comment {by=A at=0}",
+            ":: comment {by=A at=x}",
+            ":: comment {by=A at=2}",
+            ":: comment {by=A at=99}",
+            ":: comment {by=A quote=text}",
+            ":: comment {by=A at=3 quote=\"\"}",
+            ":: comment {by=A at=3 quote=missing}",
+            ":: comment {by=A at=3 quote=\"*plain*\"}",
+            ":: comment {by=A at=13 quote=code}",
+            ":: comment {by=A at=9 quote=\"d e\"}",
+            ":: comment {by=A re=nobody}",
+            ":: comment {#me by=A re=me}",
+            ":: comment {#c1 by=A}\n\n:: comment {by=A re=c1 at=3}",
+            "::: comment {by=A}\nsee :page{of=head}\n:::",
+            "::: comment {by=A}\n:field{name=n}\n:::",
+        ] {
+            let found = comment_codes(bad);
+            assert_eq!(found.len(), 1, "{bad}: {found:?}");
+            assert_eq!(found[0].0, "bad-comment", "{bad}");
+        }
+        // Comments share their ids with the body, and their links are checked.
+        assert_eq!(
+            comment_codes(":: comment {#head by=A}"),
+            [("duplicate-id", 20)]
+        );
+        assert_eq!(
+            comment_codes("::: comment {by=A}\n[x](#nowhere)\n:::"),
+            [("unknown-id", 21)]
+        );
     }
 
     #[test]

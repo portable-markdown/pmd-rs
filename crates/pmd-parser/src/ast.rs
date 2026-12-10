@@ -15,6 +15,8 @@ pub struct Document<'a> {
     pub layout: Option<Raw<'a>>,
     /// The values of the form fields, if the file has a form section.
     pub form: Option<Form<'a>>,
+    /// What readers wrote about the document, if the file has a comments section.
+    pub comments: Option<Comments>,
     /// Reserved in 0.1: kept as written, not verified.
     pub signature: Option<Signature<'a>>,
 }
@@ -33,6 +35,80 @@ impl<'a> Document<'a> {
     pub fn form_value(&self, name: &str) -> Option<&'a str> {
         let entries = &self.form.as_ref()?.entries;
         entries.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+    }
+}
+
+impl Document<'_> {
+    /// The line in the file of line `n` of the body, counting from 1. The
+    /// meta marker is line 2, and every line after it is one entry.
+    pub fn body_line(&self, n: usize) -> usize {
+        self.meta.len() + 3 + n
+    }
+
+    /// The comments of the comments section, in order. A block of the
+    /// section that is not a `comment` directive is left out.
+    pub fn comment_list(&self) -> Vec<Comment<'_>> {
+        let blocks = self.comments.iter().flat_map(|section| &section.blocks);
+        blocks
+            .filter_map(|block| match &block.kind {
+                BlockKind::Directive {
+                    name,
+                    attrs,
+                    children,
+                } if name == "comment" => {
+                    let pair = |key: &str| {
+                        let found = attrs.pairs.iter().find(|(k, _)| k == key);
+                        found.map(|(_, value)| value.as_str())
+                    };
+                    Some(Comment {
+                        line: block.line,
+                        id: attrs.id.as_deref(),
+                        by: pair("by"),
+                        date: pair("date"),
+                        at: pair("at"),
+                        quote: pair("quote"),
+                        re: pair("re"),
+                        content: children,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The comments section, parsed as the body is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comments {
+    /// Line of the section's marker.
+    pub line: usize,
+    pub blocks: Vec<Block>,
+}
+
+/// One comment, as its attributes give it. Nothing here is checked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Comment<'d> {
+    /// Line of the comment's directive.
+    pub line: usize,
+    pub id: Option<&'d str>,
+    /// Who wrote it.
+    pub by: Option<&'d str>,
+    pub date: Option<&'d str>,
+    /// The line of the body where the block it is about starts.
+    pub at: Option<&'d str>,
+    /// The passage of that block it is about.
+    pub quote: Option<&'d str>,
+    /// The id of the comment it replies to.
+    pub re: Option<&'d str>,
+    pub content: &'d [Block],
+}
+
+impl Comment<'_> {
+    /// `at` as a number: a line of the body, counting from 1.
+    pub fn at_line(&self) -> Option<usize> {
+        let at = self.at?;
+        let digits = !at.is_empty() && at.len() <= 9 && at.bytes().all(|b| b.is_ascii_digit());
+        at.parse().ok().filter(|line| digits && *line >= 1)
     }
 }
 

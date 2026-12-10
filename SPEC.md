@@ -37,6 +37,7 @@ Sections appear in this order:
 | `%PMD:asset <id> <media-type> <encoding>` | no, repeatable | One embedded file |
 | `%PMD:layout` | no | Reserved |
 | `%PMD:form` | no | The values of the form fields |
+| `%PMD:comments` | no | What readers wrote about the document |
 | `%PMD:signature <arguments>` | no | Reserved |
 | `%PMD:end` | yes | Nothing. It is the last line, followed by a newline |
 
@@ -92,6 +93,44 @@ size: l
 ```
 
 Filling in a form changes the form section and nothing else. The body, the style and the assets stay the same bytes, so the pages do not move, and a program reads the answers without looking for them in the text.
+
+### 2.4 Comments
+
+The comments section holds what readers have to say about the document: notes, questions, replies and highlighted passages. It is written in the syntax of the body (section 3) and holds `comment` directives and nothing else, one for each comment. The content of the directive is the comment's text.
+
+```
+%PMD:comments
+::: comment {#c1 at=12 quote="up 12%" by="Sam Lee" date=2026-10-06}
+Is this before or after returns?
+:::
+
+::: comment {re=c1 by="Jane Doe" date=2026-10-07}
+After returns. See [the method](#method).
+:::
+
+:: comment {at=3 quote="every region" by="Sam Lee"}
+```
+
+| Attribute | Meaning |
+|:--|:--|
+| `by` | Who wrote the comment. Every comment has one. |
+| `date` | When it was written, as the `date` meta key is written. |
+| `at` | The comment is about the block that starts on this line of the body. Line 1 is the line after `%PMD:body`. Where several blocks start on one line, as a list and the first paragraph of its first item do, it is the innermost of them. |
+| `quote` | The comment is about this passage of the block named by `at`: the first place where the block's text has exactly these characters. A viewer highlights the passage. |
+| `re` | The comment is a reply to the comment with this id. A reply has no `at` and no `quote`. |
+
+A comment with neither `at` nor `re` is about the whole document. A comment with no content, written as a leaf directive, is a highlight when it has a `quote`.
+
+A `quote` needs a block that is a paragraph, a heading or a table. In a table, the cells are searched one after another, the header row first, and the passage is in the first cell that has it. The text of a paragraph, a heading or a cell is:
+
+- the characters of its text and of its code spans, without any markup;
+- with every run of spaces, tabs and line ends as one space, and no space at the start, at the end, or on either side of a hard break;
+- with a hard break as a line feed (U+000A);
+- with each image, form field and page reference as one object replacement character (U+FFFC).
+
+A quote holds neither of those two characters, so a passage never runs across a hard break, an image, a field or a page reference.
+
+Comments are a layer over the document. Adding, changing or removing one changes the comments section and nothing else, and no comment moves a line or a page. A comment cannot hold a form field or a page reference.
 
 ## 3. Body
 
@@ -178,7 +217,7 @@ Raw HTML, setext headings, `~~~` fences, `_` emphasis, link titles, reference li
 
 A file that parses is valid when all of these also hold:
 
-- **Ids:** no two headings or directives, inline ones included, share an id (`duplicate-id`).
+- **Ids:** no two headings or directives, inline ones included, share an id (`duplicate-id`). The ids of comments count with those of the body.
 - **Images:** every image target is `asset:<id>` (`external-image`).
 - **Assets:** every `asset:<id>` target names an asset in the file (`unknown-asset`), and every base64 asset decodes (`bad-base64`).
 - **Meta:** a key that allows one entry has at most one, a `date` is a date, and a `lang` is a language tag (`bad-meta`).
@@ -186,6 +225,7 @@ A file that parses is valid when all of these also hold:
 - **Internal links:** every `#id` target names an id in the body (`unknown-id`).
 - **Fields:** every `field`, `check` and `choice` inline directive has a `name` and no content, and a `choice` has a `value`. A name belongs to one `field`, to one `check`, or to the `choice`s of one group, whose values all differ (`bad-field`).
 - **Form:** every entry of the form section names a field of the body, and no name has two entries. The value of a check is `yes` or `no`, and the value of a group of choices is the `value` of one of them (`bad-form`).
+- **Comments:** the comments section follows the rules of section 2.4: only `comment` directives, each with a `by`, a `date` that is a date, an `at` that names a line where a block starts, a `quote` that is in that block's text, and a `re` that names another comment (`bad-comment`). Links and images in a comment are checked as those of the body are.
 - **Page references:** every `page` inline directive has an `of` attribute and no content (`bad-directive`), and its `of` names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).
 
@@ -200,5 +240,6 @@ A file that parses is valid when all of these also hold:
 - **Binary assets:** base64 adds a third to their size. A binary tail after the text would be smaller, but the file would no longer be plain text.
 - **Canonical form:** the exact bytes a signature covers. A form is often filled in after its author signed it, so a signature must be able to cover the document without the form section, and a second one the document with it.
 - **More fields:** text of several lines, dates, lists to pick from, and fields that must be filled in.
+- **Comments and edits:** a comment finds its block by the line it starts on, so editing the body can leave comments pointing at the wrong block or at none. The checker reports those whose line or quote no longer matches. Whether a comment should also be able to name an id, which survives edits, is open.
 - **Style and layout:** `LAYOUT.md` is a draft of the style language and layout rules, proposed for 0.2.
 - **Layout lock:** how recorded line and page breaks are encoded.

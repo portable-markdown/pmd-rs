@@ -41,6 +41,10 @@ pub fn to_json(doc: &Document<'_>) -> String {
             s.push(']');
         });
     }
+    if let Some(comments) = &doc.comments {
+        s.push_str(",\"comments\":");
+        list(&mut s, &comments.blocks, block);
+    }
     let _ = write!(
         s,
         ",\"hasStyle\":{},\"hasLayout\":{},\"hasSignature\":{}}}",

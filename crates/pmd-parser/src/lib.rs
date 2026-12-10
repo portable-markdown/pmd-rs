@@ -19,11 +19,14 @@ mod container;
 mod error;
 mod inline;
 mod json;
+mod text;
 
 pub use ast::{
-    Align, Asset, Attrs, Block, BlockKind, Document, Encoding, Form, Inline, Raw, Signature,
+    Align, Asset, Attrs, Block, BlockKind, Comment, Comments, Document, Encoding, Form, Inline,
+    Raw, Signature,
 };
 pub use check::check;
 pub use container::parse;
 pub use error::Error;
 pub use json::to_json;
+pub use text::text_of;
