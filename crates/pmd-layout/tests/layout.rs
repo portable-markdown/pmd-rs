@@ -981,8 +981,11 @@ fn filled(body: &str, style: &str, form: &str) -> Layout {
     try_layout(&format!("{src}%PMD:form\n{form}%PMD:end\n")).expect("the form lays out")
 }
 
-/// The box of each field, with its name and the value it stands for.
-fn fields(layout: &Layout) -> Vec<(i64, i64, i64, i64, &str, Option<&str>)> {
+/// The box of a field, then its name and the value it stands for.
+type FieldBox<'a> = (i64, i64, i64, i64, &'a str, Option<&'a str>);
+
+/// Every field of the layout, in order.
+fn fields(layout: &Layout) -> Vec<FieldBox<'_>> {
     let items = layout.pages.iter().flatten();
     items
         .filter_map(|item| match item {
