@@ -216,6 +216,42 @@ fn plain(name: &str) -> Element<'_> {
     }
 }
 
+/// Section 3.1: a directive may not take the name of a built-in element.
+fn own_name(name: &str) -> Result<&str, Problem> {
+    const BUILT_IN: [&str; 23] = [
+        "body",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "pre",
+        "blockquote",
+        "ul",
+        "ol",
+        "li",
+        "table",
+        "tr",
+        "th",
+        "td",
+        "hr",
+        "em",
+        "strong",
+        "code",
+        "a",
+        "img",
+    ];
+    if BUILT_IN.contains(&name) {
+        return Err((
+            "reserved-name",
+            format!("a directive may not be named `{name}`, which is an element of its own"),
+        ));
+    }
+    Ok(name)
+}
+
 const NO_ATTRS: &Attrs = &Attrs {
     id: None,
     classes: Vec::new(),
@@ -373,7 +409,10 @@ impl<'a> Flow<'a> {
                 BlockKind::List { start: Some(_), .. } => ("ol", NO_ATTRS),
                 BlockKind::Table { .. } => ("table", NO_ATTRS),
                 BlockKind::Rule => ("hr", NO_ATTRS),
-                BlockKind::Directive { name, attrs, .. } => (name, attrs),
+                BlockKind::Directive { name, attrs, .. } => {
+                    let name = own_name(name).map_err(|(code, why)| Error::new(line, code, why))?;
+                    (name, attrs)
+                }
             };
             let style = self.cascade.enter(Element {
                 name,
@@ -473,7 +512,7 @@ impl<'a> Flow<'a> {
         available: Units,
     ) -> Result<(), Problem> {
         for inline in inlines {
-            let (name, content): (&str, &[Inline]) = match inline {
+            let (name, attrs, content): (&str, &Attrs, &[Inline]) = match inline {
                 Inline::Text(text) => {
                     text.chars().for_each(|ch| builder.push(span, ch));
                     continue;
@@ -493,16 +532,21 @@ impl<'a> Flow<'a> {
                     builder.image(span, placed);
                     continue;
                 }
-                Inline::Directive { content, .. } => {
-                    self.inlines(content, span, builder, available)?;
-                    continue;
-                }
-                Inline::Code(_) => ("code", &[]),
-                Inline::Emph(content) => ("em", content),
-                Inline::Strong(content) => ("strong", content),
-                Inline::Link { content, .. } => ("a", content),
+                Inline::Code(_) => ("code", NO_ATTRS, &[]),
+                Inline::Emph(content) => ("em", NO_ATTRS, content),
+                Inline::Strong(content) => ("strong", NO_ATTRS, content),
+                Inline::Link { content, .. } => ("a", NO_ATTRS, content),
+                Inline::Directive {
+                    name,
+                    attrs,
+                    content,
+                } => (own_name(name)?, attrs, content),
             };
-            let style = self.cascade.enter(plain(name));
+            let style = self.cascade.enter(Element {
+                name,
+                id: attrs.id.as_deref(),
+                classes: &attrs.classes,
+            });
             let inner = builder.span(style, name == "code", self.fonts);
             match inline {
                 Inline::Code(text) => text.chars().for_each(|ch| builder.push(inner, ch)),

@@ -79,10 +79,11 @@ Style applies to a tree of elements built from the body.
 | Rule | `hr` |
 | Directive, leaf directive | An element named after the directive |
 | Emphasis, strong, code span, link, image | `em`, `strong`, `code`, `a`, `img` |
+| Inline directive | An element named after the directive |
 
-An element takes its id and classes from its attribute block. A directive may not use the name of another element in this table.
+An element takes its id and classes from its attribute block. A directive of any kind may not use the name of another element in this table (`reserved-name`).
 
-Every element has a fixed role: `em`, `strong`, `code`, `a` and `img` are inline, and every other element is a block. There is no `display` property.
+Every element has a fixed role: `em`, `strong`, `code`, `a`, `img` and the element of an inline directive are inline, and every other element is a block. There is no `display` property. One name may serve a directive and an inline directive. A selector with that name matches both, and each takes from the rule the properties that apply to its role.
 
 ### 3.2 Selectors
 

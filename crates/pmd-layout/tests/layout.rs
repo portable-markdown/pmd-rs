@@ -738,3 +738,31 @@ fn a_margin_box_wider_than_the_page_is_reported_once() {
     assert_eq!(layout.warnings.len(), 1);
     assert_eq!(layout.warnings[0].code, "overfull-line");
 }
+
+#[test]
+fn an_inline_directive_is_an_element_of_its_own_name() {
+    let style =
+        "term { font-style: italic; }\nterm.big { font-size: 20pt; }\n#one { color: #ff0000; }";
+    let layout = lay(
+        "a :term[b :term[c]{.big}]{#one} d :term{.big} *i*\n\n::: term\ne\n:::",
+        style,
+    );
+    let (upright, italic) = (run(&layout, "a").face, run(&layout, "i").face);
+    let face = |text: &str| run(&layout, text).face;
+    assert_eq!(
+        [face("b"), face("c"), face("d"), face("e")],
+        [italic, italic, upright, italic]
+    );
+    let size = |text: &str| run(&layout, text).size;
+    assert_eq!([size("b"), size("c"), size("d")], [10_500, 20_000, 10_500]);
+    assert_eq!(run(&layout, "b").color, run(&layout, "c").color);
+    assert_ne!(run(&layout, "a").color, run(&layout, "b").color);
+    // An inline directive with no content adds nothing to the line.
+    assert_eq!(texts(&layout), ["a", "b", "c", "d", "i", "e"]);
+}
+
+#[test]
+fn a_directive_may_not_take_the_name_of_an_element() {
+    assert_eq!(code_of("a :em[b]", ""), "reserved-name");
+    assert_eq!(code_of("::: table\na\n:::", ""), "reserved-name");
+}
