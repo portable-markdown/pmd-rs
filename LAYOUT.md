@@ -1,6 +1,6 @@
 # PMD style and layout
 
-Status: draft, proposed for PMD 0.2. The `pmd-layout` crate implements it for left-to-right text, without page margin boxes.
+Status: draft, proposed for PMD 0.2. The `pmd-layout` crate implements it for left-to-right text.
 
 This document specifies the `%PMD:style` section and the rules that turn a body and its style into pages. `SPEC.md` specifies the container and the body.
 
@@ -144,11 +144,28 @@ A font is an embedded asset with the media type `font/ttf` or `font/otf`. An `@f
 
 - **Physical sides:** page margins and margin boxes use left and right, because paper does not change with the text's direction. `margin` takes one to four lengths, as in CSS.
 - **Size:** `A4`, `A5`, `letter` or `legal`, optionally followed by `landscape`, or two lengths for width and height.
-- **Margin boxes:** `@top-left`, `@top-center`, `@top-right`, `@bottom-left`, `@bottom-center` and `@bottom-right` each hold one line of text. They accept `content` and the inherited text properties.
-- **Content:** a sequence of quoted strings, `counter(page)`, `counter(pages)` and `meta(<key>)`, which gives the first value of that key in the meta section.
-- **First page:** `@page :first` may replace the margin boxes of the first page. It may not change the size or margins.
+- **Margin boxes:** `@top-left`, `@top-center`, `@top-right`, `@bottom-left`, `@bottom-center` and `@bottom-right` each hold one line of text. A margin box is written inside `@page`.
+- **First page:** `@page :first` holds margin boxes only. On the first page, a box it declares is used in place of the general box in the same position.
+- **Later rules:** a margin box declared again replaces the earlier one whole. A later `size` or `margin` replaces the earlier value.
 
-A margin box's line is centred vertically in its margin. Left boxes start at the content area's left edge, right boxes end at its right edge, and centre boxes are centred on it. Margin boxes never affect the flow of the body.
+A margin box has a `content` and may set these text properties: `font-family`, `font-size`, `font-weight`, `font-style`, `font-feature-settings`, `line-height`, `color` and `text-decoration`. Any other property is an error. A margin box takes the rest of its text style from `body`, and its `em` is the font size of `body`.
+
+`content` is `none`, or one or more of these parts, separated by spaces and joined with nothing between them:
+
+| Part | Gives |
+|:--|:--|
+| `"text"` | The text between the quotes. It may not contain a double quote, a backslash or a line end. Its spaces are kept. |
+| `counter(page)` | The number of the page, counting from 1. |
+| `counter(pages)` | The number of pages in the document. |
+| `meta(<key>)` | The first value of that key in the meta section. A key the document does not have is an error (`unknown-meta`). |
+
+A counter may name a style: `counter(page, lower-roman)`. The styles are `decimal`, which is the default, `lower-roman` and `upper-roman`. A number above 3999 is written in decimal in every style.
+
+The content is laid out as one line of left-to-right text by the rules of section 6, with no line breaking. The line is as tall as the box's `line-height`, and it is centred vertically in its margin: the top margin for the `top` boxes, the bottom margin for the others. Halving the spare height rounds down.
+
+Left boxes start at the content area's left edge, right boxes end at its right edge, and centre boxes are centred on it, with halving rounded down. A line wider than the content area is reported as a warning (`overfull-line`). Boxes on the same side are not kept from overlapping.
+
+Margin boxes are painted after the body and never affect its flow, so the number of pages is known before any of them is laid out.
 
 ## 4. Boxes
 
