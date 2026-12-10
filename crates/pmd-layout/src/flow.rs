@@ -1,0 +1,978 @@
+//! Block layout and pagination: sections 4, 7 and 8 of `LAYOUT.md`.
+//!
+//! An error ends layout, so the code returns early with `?` without restoring
+//! the cascade or the other state it was in the middle of changing.
+
+use std::mem::take;
+use std::ops::Range;
+
+use pmd_parser::{Align, Attrs, Block, BlockKind, Document, Error, Inline};
+use pmd_style::{
+    Border, Break, Cascade, Direction, Element, ListStyle, Rgb, Size, Style, TextAlign, Units,
+};
+
+use crate::Item;
+use crate::fonts::Fonts;
+use crate::images::Images;
+use crate::text::{self, ParaBuilder, Prepared, Problem, Shaper};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cut {
+    Allowed,
+    Forbidden,
+    Forced,
+}
+
+/// A strip of the column that is never split: a line of text, a table row or
+/// an empty block.
+pub(crate) struct Row {
+    /// Space above, dropped while nothing on the page has height yet.
+    pub margin: Units,
+    /// Top borders and padding of the boxes that start at this row.
+    pub lead: Units,
+    pub height: Units,
+    /// Bottom padding and borders of the boxes that end at this row.
+    pub trail: Units,
+    /// Whether the column may be cut just above this row.
+    pub cut: Cut,
+    /// Items positioned horizontally on the page and vertically from the row's top.
+    pub items: Vec<Item>,
+    /// For a line of text, how far its baseline is below the row's top.
+    pub baseline: Option<Units>,
+    /// A table's header row, which is painted again wherever the table continues.
+    pub header: bool,
+    /// For a table's other rows, the header row to repeat above a row that starts a page.
+    pub repeat: Option<usize>,
+}
+
+/// The borders of a box, by the side of the page they are on.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Borders {
+    pub top: Option<Border>,
+    pub bottom: Option<Border>,
+    pub left: Option<Border>,
+    pub right: Option<Border>,
+}
+
+impl Borders {
+    fn of(style: &Style) -> Self {
+        let border = &style.border;
+        Borders {
+            top: border.top,
+            bottom: border.bottom,
+            left: border.start,
+            right: border.end,
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.top
+            .or(self.bottom)
+            .or(self.left)
+            .or(self.right)
+            .is_some()
+    }
+}
+
+/// The background and borders of one box, which may span several rows and pages.
+pub(crate) struct Deco {
+    pub rows: Range<usize>,
+    pub x: Units,
+    pub width: Units,
+    /// How much of the first row's lead belongs to enclosing boxes.
+    pub lead_before: Units,
+    /// How much of the last row's trail belongs to boxes inside this one.
+    pub trail_before: Units,
+    pub background: Option<Rgb>,
+    pub borders: Borders,
+    pub padding_bottom: Units,
+}
+
+/// Paints a box that spans `top..bottom`: its background inside its borders,
+/// then the borders.
+pub(crate) fn paint_box(
+    items: &mut Vec<Item>,
+    (x, width): (Units, Units),
+    (top, bottom): (Units, Units),
+    background: Option<Rgb>,
+    borders: Borders,
+) {
+    let of = |border: Option<Border>| border.map_or(0, |b| b.width);
+    let mut rect = |x, y, width, height, color| {
+        if width > 0 && height > 0 {
+            items.push(Item::Rect {
+                x,
+                y,
+                width,
+                height,
+                color,
+            });
+        }
+    };
+    if let Some(color) = background {
+        let (left, right) = (of(borders.left), of(borders.right));
+        let (inner_top, inner_bottom) = (top + of(borders.top), bottom - of(borders.bottom));
+        rect(
+            x + left,
+            inner_top,
+            width - left - right,
+            inner_bottom - inner_top,
+            color,
+        );
+    }
+    if let Some(border) = borders.top {
+        rect(x, top, width, border.width, border.color);
+    }
+    if let Some(border) = borders.bottom {
+        rect(x, bottom - border.width, width, border.width, border.color);
+    }
+    if let Some(border) = borders.left {
+        rect(x, top, border.width, bottom - top, border.color);
+    }
+    if let Some(border) = borders.right {
+        rect(
+            x + width - border.width,
+            top,
+            border.width,
+            bottom - top,
+            border.color,
+        );
+    }
+}
+
+/// The horizontal extent a block may fill.
+#[derive(Clone, Copy)]
+pub(crate) struct Area {
+    pub x: Units,
+    pub width: Units,
+}
+
+/// One cell of a table, with its text shaped but not yet broken into lines.
+struct Cell {
+    style: Style,
+    text: Prepared,
+    /// The least and the greatest width the cell wants, with its padding and borders.
+    min: Units,
+    max: Units,
+}
+
+/// Lays the body out as one continuous column of rows.
+pub(crate) struct Flow<'a> {
+    doc: &'a Document<'a>,
+    fonts: &'a Fonts,
+    cascade: Cascade<'a>,
+    shaper: Shaper,
+    pub images: Images,
+    pub rows: Vec<Row>,
+    pub decos: Vec<Deco>,
+    pub warnings: Vec<Error>,
+    /// Collapsed margin waiting for the next row.
+    margin: Units,
+    /// Top borders and padding waiting for the next row.
+    lead: Units,
+    /// The strongest `break-before` of the blocks that start at the next row.
+    before: Break,
+    /// The strongest `break-after` of the blocks that ended at the last row.
+    after: Break,
+    /// For each open `break-inside: avoid` box, whether it has a row yet.
+    avoid: Vec<bool>,
+}
+
+fn width_of(border: Option<Border>) -> Units {
+    border.map_or(0, |b| b.width)
+}
+
+/// The width of a box's border and padding on its start side and on its end side.
+fn edges(style: &Style) -> (Units, Units) {
+    (
+        width_of(style.border.start) + style.padding.start,
+        style.padding.end + width_of(style.border.end),
+    )
+}
+
+/// Section 4: a block's content width inside `area`.
+fn content_width(style: &Style, area: Area) -> Units {
+    let (start, end) = edges(style);
+    let margins = style.margin.start.unwrap_or(0) + style.margin.end.unwrap_or(0);
+    style
+        .width
+        .resolve(area.width)
+        .unwrap_or(area.width - start - end - margins)
+}
+
+fn not_implemented(line: usize, what: &str) -> Error {
+    Error::new(
+        line,
+        "not-implemented",
+        format!("{what} are not implemented yet"),
+    )
+}
+
+fn plain(name: &str) -> Element<'_> {
+    Element {
+        name,
+        id: None,
+        classes: &[],
+    }
+}
+
+const NO_ATTRS: &Attrs = &Attrs {
+    id: None,
+    classes: Vec::new(),
+    pairs: Vec::new(),
+};
+
+impl<'a> Flow<'a> {
+    pub fn new(doc: &'a Document<'a>, fonts: &'a Fonts, cascade: Cascade<'a>) -> Self {
+        Self {
+            doc,
+            fonts,
+            cascade,
+            shaper: Shaper::default(),
+            images: Images::default(),
+            rows: Vec::new(),
+            decos: Vec::new(),
+            warnings: Vec::new(),
+            margin: 0,
+            lead: 0,
+            before: Break::Auto,
+            after: Break::Auto,
+            avoid: Vec::new(),
+        }
+    }
+
+    /// Lays out the whole body inside the page's content area.
+    pub fn body(&mut self, area: Area) -> Result<(), Error> {
+        let doc = self.doc;
+        let blocks = &doc.body;
+        let style = self.cascade.enter(plain("body"));
+        self.boxed(1, &style, area, |flow, inner| flow.blocks(blocks, inner))?;
+        self.cascade.leave();
+        Ok(())
+    }
+
+    /// Adds a row and returns its index. `inside` is set for a row that
+    /// continues a block (the second and later lines of a text block or rows
+    /// of a table), and says whether the block allows a cut above it.
+    fn emit(&mut self, height: Units, items: Vec<Item>, inside: Option<bool>) -> usize {
+        let inside_avoid = self.avoid.iter().any(|&has_row| has_row);
+        let cut = match inside {
+            Some(allowed) if allowed && !inside_avoid => Cut::Allowed,
+            Some(_) => Cut::Forbidden,
+            None => match self.before.max(self.after) {
+                Break::Page => Cut::Forced,
+                Break::Avoid => Cut::Forbidden,
+                Break::Auto if inside_avoid => Cut::Forbidden,
+                Break::Auto => Cut::Allowed,
+            },
+        };
+        self.avoid.iter_mut().for_each(|has_row| *has_row = true);
+        self.rows.push(Row {
+            margin: take(&mut self.margin),
+            lead: take(&mut self.lead),
+            height,
+            trail: 0,
+            cut,
+            items,
+            baseline: None,
+            header: false,
+            repeat: None,
+        });
+        self.before = Break::Auto;
+        self.after = Break::Auto;
+        self.rows.len() - 1
+    }
+
+    /// Lays out one box: resolves its width, runs `content` inside it and
+    /// records its borders and background.
+    fn boxed(
+        &mut self,
+        line: usize,
+        style: &Style,
+        area: Area,
+        content: impl FnOnce(&mut Self, Area) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if style.direction == Direction::Rtl {
+            return Err(not_implemented(line, "right-to-left blocks"));
+        }
+        self.before = self.before.max(style.break_before);
+
+        let (start_edge, end_edge) = edges(style);
+        let width = content_width(style, area);
+        let (margin_start, margin_end) = (style.margin.start, style.margin.end);
+        let margins = margin_start.unwrap_or(0) + margin_end.unwrap_or(0);
+        let free = area.width - start_edge - end_edge - margins - width;
+        let offset = match (margin_start, margin_end) {
+            (Some(start), _) => start,
+            (None, Some(_)) => free,
+            (None, None) => free.div_euclid(2),
+        };
+        let box_x = area.x + offset;
+        let inner = Area {
+            x: box_x + start_edge,
+            width,
+        };
+
+        if style.break_inside_avoid {
+            self.avoid.push(false);
+        }
+        let lead_before = self.lead;
+        self.lead += width_of(style.border.top) + style.padding.top;
+        let first = self.rows.len();
+        content(self, inner)?;
+        if self.rows.len() == first {
+            // An empty box still takes its place in the column.
+            self.emit(0, Vec::new(), None);
+        }
+        let last = self.rows.len() - 1;
+        let trail_before = self.rows[last].trail;
+        self.rows[last].trail += style.padding.bottom + width_of(style.border.bottom);
+
+        let borders = Borders::of(style);
+        if style.background.is_some() || borders.any() {
+            self.decos.push(Deco {
+                rows: first..last + 1,
+                x: box_x,
+                width: start_edge + width + end_edge,
+                lead_before,
+                trail_before,
+                background: style.background,
+                borders,
+                padding_bottom: style.padding.bottom,
+            });
+        }
+        if style.break_inside_avoid {
+            self.avoid.pop();
+        }
+        self.after = self.after.max(style.break_after);
+        Ok(())
+    }
+
+    /// Section 4: neighbours are separated by the larger of their margins, and
+    /// a container's first child has no margin above it.
+    fn separate(&mut self, previous_bottom: Option<Units>, style: &Style) {
+        if let Some(bottom) = previous_bottom {
+            self.margin = bottom.max(style.margin.top.unwrap_or(0));
+        }
+    }
+
+    fn blocks(&mut self, blocks: &[Block], area: Area) -> Result<(), Error> {
+        let mut previous_bottom: Option<Units> = None;
+        for block in blocks {
+            let line = block.line;
+            let heading;
+            let (name, attrs): (&str, &Attrs) = match &block.kind {
+                BlockKind::Heading { level, attrs, .. } => {
+                    heading = format!("h{level}");
+                    (&heading, attrs)
+                }
+                BlockKind::Paragraph(_) => ("p", NO_ATTRS),
+                BlockKind::Code { .. } => ("pre", NO_ATTRS),
+                BlockKind::Quote(_) => ("blockquote", NO_ATTRS),
+                BlockKind::List { start: None, .. } => ("ul", NO_ATTRS),
+                BlockKind::List { start: Some(_), .. } => ("ol", NO_ATTRS),
+                BlockKind::Table { .. } => ("table", NO_ATTRS),
+                BlockKind::Rule => ("hr", NO_ATTRS),
+                BlockKind::Directive { name, attrs, .. } => (name, attrs),
+            };
+            let style = self.cascade.enter(Element {
+                name,
+                id: attrs.id.as_deref(),
+                classes: &attrs.classes,
+            });
+            self.separate(previous_bottom, &style);
+            match &block.kind {
+                BlockKind::Table { align, head, rows } => {
+                    self.table(line, &style, area, align, head, rows)?
+                }
+                kind => self.boxed(line, &style, area, |flow, inner| match kind {
+                    BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
+                        flow.text(line, &style, inner, Some(content), "")
+                    }
+                    BlockKind::Code { text, .. } => flow.text(line, &style, inner, None, text),
+                    BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+                        flow.blocks(children, inner)
+                    }
+                    BlockKind::List { start, items } => flow.list(line, *start, items, inner),
+                    BlockKind::Rule | BlockKind::Table { .. } => Ok(()),
+                })?,
+            }
+            self.cascade.leave();
+            previous_bottom = Some(style.margin.bottom.unwrap_or(0));
+        }
+        Ok(())
+    }
+
+    /// Lays out a block of text: inline content, or the text of a code block.
+    fn text(
+        &mut self,
+        line: usize,
+        style: &Style,
+        area: Area,
+        inlines: Option<&[Inline]>,
+        code: &str,
+    ) -> Result<(), Error> {
+        let fail = |(code, message): Problem| Error::new(line, code, message);
+        let mut builder = ParaBuilder::new(inlines.is_none());
+        let root = builder.span(style.clone(), inlines.is_none(), self.fonts);
+        match inlines {
+            Some(inlines) => self
+                .inlines(inlines, root, &mut builder, area.width)
+                .map_err(fail)?,
+            None => {
+                // A tab advances to the next multiple of eight columns.
+                let mut column = 0;
+                for ch in code.chars() {
+                    match ch {
+                        '\t' => {
+                            let stop = (column / 8 + 1) * 8;
+                            (column..stop).for_each(|_| builder.push(root, ' '));
+                            column = stop;
+                        }
+                        '\n' => {
+                            builder.push(root, ch);
+                            column = 0;
+                        }
+                        _ => {
+                            builder.push(root, ch);
+                            column += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let prepared =
+            text::prepare(builder.finish(), self.fonts, &mut self.shaper).map_err(fail)?;
+        let block = prepared
+            .layout(style, area.x, area.width, self.fonts)
+            .map_err(fail)?;
+        if block.overfull {
+            self.warnings.push(Error::new(
+                line,
+                "overfull-line",
+                "a line is wider than its block",
+            ));
+        }
+        let count = block.lines.len();
+        let (orphans, widows) = (style.orphans as usize, style.widows as usize);
+        for (index, line) in block.lines.into_iter().enumerate() {
+            let inside = (index > 0).then(|| index >= orphans && count - index >= widows);
+            let row = self.emit(line.height, line.items, inside);
+            self.rows[row].baseline = Some(line.baseline);
+        }
+        Ok(())
+    }
+
+    /// Adds inline content to a block's text. `available` is the width an
+    /// image may take.
+    fn inlines(
+        &mut self,
+        inlines: &[Inline],
+        span: usize,
+        builder: &mut ParaBuilder,
+        available: Units,
+    ) -> Result<(), Problem> {
+        for inline in inlines {
+            let (name, content): (&str, &[Inline]) = match inline {
+                Inline::Text(text) => {
+                    text.chars().for_each(|ch| builder.push(span, ch));
+                    continue;
+                }
+                Inline::SoftBreak => {
+                    builder.push(span, ' ');
+                    continue;
+                }
+                Inline::HardBreak => {
+                    builder.hard_break(span);
+                    continue;
+                }
+                Inline::Image { target, .. } => {
+                    let style = self.cascade.enter(plain("img"));
+                    self.cascade.leave();
+                    let placed = self.images.place(self.doc, target, &style, available)?;
+                    builder.image(span, placed);
+                    continue;
+                }
+                Inline::Code(_) => ("code", &[]),
+                Inline::Emph(content) => ("em", content),
+                Inline::Strong(content) => ("strong", content),
+                Inline::Link { content, .. } => ("a", content),
+            };
+            let style = self.cascade.enter(plain(name));
+            let inner = builder.span(style, name == "code", self.fonts);
+            match inline {
+                Inline::Code(text) => text.chars().for_each(|ch| builder.push(inner, ch)),
+                _ => self.inlines(content, inner, builder, available)?,
+            }
+            self.cascade.leave();
+        }
+        Ok(())
+    }
+
+    /// Section 7.1: the items of a list, each with its marker.
+    fn list(
+        &mut self,
+        line: usize,
+        start: Option<u64>,
+        items: &[Vec<Block>],
+        area: Area,
+    ) -> Result<(), Error> {
+        let mut previous_bottom = None;
+        for (index, children) in items.iter().enumerate() {
+            let line = children.first().map_or(line, |block| block.line);
+            let style = self.cascade.enter(plain("li"));
+            self.separate(previous_bottom, &style);
+            let first = self.rows.len();
+            let mut content_x = area.x;
+            self.boxed(line, &style, area, |flow, inner| {
+                content_x = inner.x;
+                flow.blocks(children, inner)
+            })?;
+            let number = start.unwrap_or(1).saturating_add(index as u64);
+            self.marker(line, &style, number, first, content_x)?;
+            self.cascade.leave();
+            previous_bottom = Some(style.margin.bottom.unwrap_or(0));
+        }
+        Ok(())
+    }
+
+    /// Adds an item's marker to the item's first row, ending half an em
+    /// before the item's content.
+    fn marker(
+        &mut self,
+        line: usize,
+        style: &Style,
+        number: u64,
+        row: usize,
+        content_x: Units,
+    ) -> Result<(), Error> {
+        let fail = |(code, message): Problem| Error::new(line, code, message);
+        let marker = match style.list_style {
+            ListStyle::None => return Ok(()),
+            ListStyle::Disc => "\u{2022}".to_string(),
+            ListStyle::Decimal => format!("{number}."),
+        };
+        let mut builder = ParaBuilder::new(true);
+        let span = builder.span(style.clone(), false, self.fonts);
+        marker.chars().for_each(|ch| builder.push(span, ch));
+        let prepared =
+            text::prepare(builder.finish(), self.fonts, &mut self.shaper).map_err(fail)?;
+        // The item's first line gives the baseline. An item that starts with
+        // something else gets the baseline its own text would have there.
+        let baseline = match self.rows[row].baseline {
+            Some(baseline) => baseline,
+            None => text::baseline(style, self.fonts).map_err(fail)?,
+        };
+        let end = content_x - style.font_size.div_euclid(2);
+        let items = prepared.marker(end, baseline, self.fonts);
+        // The marker comes first, so the row's items stay in reading order.
+        self.rows[row].items.splice(0..0, items);
+        Ok(())
+    }
+
+    /// Prepares one cell: its text is shaped and measured, but not yet broken.
+    fn cell(
+        &mut self,
+        line: usize,
+        name: &str,
+        align: Align,
+        inlines: &[Inline],
+        table_width: Units,
+    ) -> Result<Cell, Error> {
+        let fail = |(code, message): Problem| Error::new(line, code, message);
+        // The column's alignment is a default that the style can override.
+        let hint = match align {
+            Align::None => None,
+            Align::Left => Some(TextAlign::Start),
+            Align::Center => Some(TextAlign::Center),
+            Align::Right => Some(TextAlign::End),
+        };
+        let style = self.cascade.enter_aligned(plain(name), hint);
+        let (start, end) = edges(&style);
+        let mut builder = ParaBuilder::new(false);
+        let root = builder.span(style.clone(), false, self.fonts);
+        // Column widths are not known yet, so an image is sized against the table.
+        self.inlines(inlines, root, &mut builder, table_width - start - end)
+            .map_err(fail)?;
+        self.cascade.leave();
+        let text = text::prepare(builder.finish(), self.fonts, &mut self.shaper).map_err(fail)?;
+        let (min, max) = text.min_max(style.text_indent);
+        Ok(Cell {
+            min: min + start + end,
+            max: max.max(min) + start + end,
+            style,
+            text,
+        })
+    }
+
+    /// Section 7.2: a table. Each of its rows is one row of the column.
+    fn table(
+        &mut self,
+        line: usize,
+        style: &Style,
+        area: Area,
+        align: &[Align],
+        head: &[Vec<Inline>],
+        body: &[Vec<Vec<Inline>>],
+    ) -> Result<(), Error> {
+        if style.direction == Direction::Rtl {
+            return Err(not_implemented(line, "right-to-left blocks"));
+        }
+        let limit = content_width(style, area);
+
+        // The header is on the table's first line and the delimiter row on its second.
+        let source = std::iter::once((line, "th", head)).chain(
+            body.iter()
+                .enumerate()
+                .map(|(i, row)| (line + 2 + i, "td", row.as_slice())),
+        );
+        let mut grid: Vec<(usize, Style, Vec<Cell>)> = Vec::with_capacity(body.len() + 1);
+        for (row_line, name, cells) in source {
+            let row_style = self.cascade.enter(plain("tr"));
+            let mut row = Vec::with_capacity(cells.len());
+            for (column, inlines) in cells.iter().enumerate() {
+                let align = align.get(column).copied().unwrap_or(Align::None);
+                row.push(self.cell(row_line, name, align, inlines, limit)?);
+            }
+            self.cascade.leave();
+            grid.push((row_line, row_style, row));
+        }
+
+        let columns = align.len();
+        let widest = |pick: fn(&Cell) -> Units| -> Vec<Units> {
+            (0..columns)
+                .map(|column| {
+                    let cells = grid.iter().filter_map(|(_, _, row)| row.get(column));
+                    cells.map(pick).max().unwrap_or(0)
+                })
+                .collect()
+        };
+        let (min, max) = (widest(|cell| cell.min), widest(|cell| cell.max));
+        let (widths, overfull) = column_widths(&min, &max, limit, style.width != Size::Auto);
+        if overfull {
+            self.warnings.push(Error::new(
+                line,
+                "overfull-line",
+                "a table is wider than its block",
+            ));
+        }
+
+        // The table's box is as wide as its columns.
+        let mut sized = style.clone();
+        sized.width = Size::Length(widths.iter().sum());
+        self.boxed(line, &sized, area, |flow, inner| {
+            let mut header = None;
+            for (index, (row_line, row_style, cells)) in grid.iter().enumerate() {
+                let fail = |(code, message): Problem| Error::new(*row_line, code, message);
+                let mut height = 0;
+                let mut laid = Vec::with_capacity(cells.len());
+                let mut x = inner.x;
+                for (cell, &width) in cells.iter().zip(&widths) {
+                    let style = &cell.style;
+                    let (start, end) = edges(style);
+                    let top = width_of(style.border.top) + style.padding.top;
+                    let bottom = style.padding.bottom + width_of(style.border.bottom);
+                    let block = cell
+                        .text
+                        .layout(style, x + start, width - start - end, flow.fonts)
+                        .map_err(fail)?;
+                    let content: Units = block.lines.iter().map(|line| line.height).sum();
+                    height = height.max(top + content + bottom);
+                    laid.push((x, width, top, block));
+                    x += width;
+                }
+
+                // Every cell is as tall as the row. Boxes go under all the text.
+                let mut items = Vec::new();
+                paint_box(
+                    &mut items,
+                    (inner.x, inner.width),
+                    (0, height),
+                    row_style.background,
+                    Borders::default(),
+                );
+                for (cell, &(x, width, _, _)) in cells.iter().zip(&laid) {
+                    let style = &cell.style;
+                    paint_box(
+                        &mut items,
+                        (x, width),
+                        (0, height),
+                        style.background,
+                        Borders::of(style),
+                    );
+                }
+                for (_, _, top, block) in laid {
+                    let mut y = top;
+                    for line in block.lines {
+                        for mut item in line.items {
+                            item.shift_down(y);
+                            items.push(item);
+                        }
+                        y += line.height;
+                    }
+                }
+
+                // A cut may fall between rows, but not between the header and the row after it.
+                let inside = (index > 0).then_some(index > 1);
+                let row = flow.emit(height, items, inside);
+                if index == 0 {
+                    flow.rows[row].header = true;
+                    header = Some(row);
+                } else {
+                    flow.rows[row].repeat = header;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Section 7.2: the width of each column, from the least and the greatest
+/// width each wants. Also says whether the table is wider than `limit`.
+/// `fill` is set when the table has a width of its own to fill.
+pub(crate) fn column_widths(
+    min: &[Units],
+    max: &[Units],
+    limit: Units,
+    fill: bool,
+) -> (Vec<Units>, bool) {
+    // Adds `space` to `base`, in proportion to `weights`. Shares round down,
+    // and the first columns take one extra unit each until nothing is left.
+    let share = |base: &[Units], weights: &[Units], space: Units| -> Vec<Units> {
+        let total: i128 = weights.iter().map(|&weight| i128::from(weight)).sum();
+        let count = base.len().max(1) as i128;
+        let mut left = space;
+        let mut widths: Vec<Units> = base
+            .iter()
+            .zip(weights)
+            .map(|(&base, &weight)| {
+                let part = if total > 0 {
+                    i128::from(space) * i128::from(weight) / total
+                } else {
+                    i128::from(space) / count
+                } as Units;
+                left -= part;
+                base + part
+            })
+            .collect();
+        for width in widths.iter_mut().take(left.max(0) as usize) {
+            *width += 1;
+        }
+        widths
+    };
+    let (min_sum, max_sum): (Units, Units) = (min.iter().sum(), max.iter().sum());
+    if max_sum <= limit {
+        let widths = if fill {
+            share(max, max, limit - max_sum)
+        } else {
+            max.to_vec()
+        };
+        (widths, false)
+    } else if min_sum <= limit {
+        // Columns that need little are settled first, at their greatest width:
+        // while a column's room is at most an equal share of the space that
+        // is left, it takes its room. The others then share what remains.
+        let mut room: Vec<Units> = max.iter().zip(min).map(|(max, min)| max - min).collect();
+        let mut widths = min.to_vec();
+        let mut space = limit - min_sum;
+        let mut open: Vec<usize> = (0..min.len()).collect();
+        loop {
+            let equal_share = space / open.len().max(1) as Units;
+            let (settled, rest): (Vec<usize>, Vec<usize>) = open
+                .iter()
+                .partition(|&&column| room[column] <= equal_share);
+            if settled.is_empty() {
+                break;
+            }
+            for column in settled {
+                widths[column] += room[column];
+                space -= room[column];
+                room[column] = 0;
+            }
+            open = rest;
+        }
+        (share(&widths, &room, space), false)
+    } else {
+        (min.to_vec(), true)
+    }
+}
+
+/// The margin above a row, given the height already used on its page. Section
+/// 8.3: margins are dropped until something on the page has height.
+pub(crate) fn top_margin(row: &Row, used: Units) -> Units {
+    if used > 0 { row.margin } else { 0 }
+}
+
+/// Cuts the column into pages, section 8.2. Returns each page's rows and
+/// whether its content is taller than the page.
+pub(crate) fn paginate(rows: &[Row], height: Units) -> Vec<(Range<usize>, bool)> {
+    let mut pages = Vec::new();
+    let mut start = 0;
+    while start < rows.len() {
+        // A table that continues here starts with its header row again.
+        let mut used = rows[start].repeat.map_or(0, |header| rows[header].height);
+        // The last permitted cut so far at which the content fits.
+        let mut best = None;
+        let mut end = None;
+        let mut next = start;
+        loop {
+            let row = &rows[next];
+            let needed = top_margin(row, used) + row.lead + row.height + row.trail;
+            if used + needed > height {
+                break;
+            }
+            used += needed;
+            next += 1;
+            if next == rows.len() || rows[next].cut == Cut::Forced {
+                end = Some(next);
+                break;
+            }
+            if rows[next].cut == Cut::Allowed {
+                best = Some(next);
+            }
+        }
+        let (end, overfull) = match end.or(best) {
+            Some(end) => (end, false),
+            None => {
+                let first_permitted =
+                    (start + 1..rows.len()).find(|&i| rows[i].cut != Cut::Forbidden);
+                (first_permitted.unwrap_or(rows.len()), true)
+            }
+        };
+        pages.push((start..end, overfull));
+        start = end;
+    }
+    pages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(height: Units, cut: Cut) -> Row {
+        Row {
+            margin: 10,
+            lead: 0,
+            height,
+            trail: 0,
+            cut,
+            items: Vec::new(),
+            baseline: None,
+            header: false,
+            repeat: None,
+        }
+    }
+
+    fn pages(rows: &[Row], height: Units) -> Vec<(usize, usize, bool)> {
+        paginate(rows, height)
+            .into_iter()
+            .map(|(range, overfull)| (range.start, range.end, overfull))
+            .collect()
+    }
+
+    #[test]
+    fn rows_fill_a_page_and_the_margin_at_its_top_is_dropped() {
+        // Three rows need 100 + 110 + 110; the first row's margin does not count.
+        let rows: Vec<Row> = (0..6).map(|_| row(100, Cut::Allowed)).collect();
+        assert_eq!(pages(&rows, 320), [(0, 3, false), (3, 6, false)]);
+        assert_eq!(
+            pages(&rows, 319),
+            [(0, 2, false), (2, 4, false), (4, 6, false)]
+        );
+    }
+
+    #[test]
+    fn a_forced_cut_ends_the_page_early() {
+        let rows = [
+            row(100, Cut::Allowed),
+            row(100, Cut::Forced),
+            row(100, Cut::Allowed),
+        ];
+        assert_eq!(pages(&rows, 1000), [(0, 1, false), (1, 3, false)]);
+    }
+
+    #[test]
+    fn a_forbidden_cut_moves_back_to_the_last_permitted_one() {
+        let rows = [
+            row(100, Cut::Allowed),
+            row(100, Cut::Allowed),
+            row(100, Cut::Forbidden),
+            row(100, Cut::Forbidden),
+        ];
+        assert_eq!(pages(&rows, 350), [(0, 1, false), (1, 4, false)]);
+    }
+
+    #[test]
+    fn rows_that_cannot_be_cut_overflow_and_say_so() {
+        let rows = [
+            row(100, Cut::Allowed),
+            row(100, Cut::Forbidden),
+            row(100, Cut::Forbidden),
+            row(100, Cut::Allowed),
+        ];
+        assert_eq!(pages(&rows, 250), [(0, 3, true), (3, 4, false)]);
+        // A single row taller than the page still gets a page.
+        assert_eq!(pages(&[row(500, Cut::Allowed)], 250), [(0, 1, true)]);
+    }
+
+    #[test]
+    fn a_repeated_header_takes_room_on_the_pages_a_table_continues_on() {
+        // A header and five rows of 100, with no margins. A page of 300 holds
+        // the header and two rows, then the repeated header and two rows.
+        let mut rows: Vec<Row> = (0..6).map(|_| row(100, Cut::Allowed)).collect();
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.margin = 0;
+            row.header = index == 0;
+            row.repeat = (index > 0).then_some(0);
+        }
+        rows[1].cut = Cut::Forbidden;
+        assert_eq!(
+            pages(&rows, 300),
+            [(0, 3, false), (3, 5, false), (5, 6, false)]
+        );
+    }
+
+    #[test]
+    fn columns_take_what_they_want_when_there_is_room() {
+        assert_eq!(
+            column_widths(&[10, 20], &[30, 60], 100, false),
+            (vec![30, 60], false)
+        );
+        // A table with a width of its own shares the spare 10 as 3 and 6, and
+        // the first column takes the unit that is left.
+        assert_eq!(
+            column_widths(&[10, 20], &[30, 60], 100, true),
+            (vec![34, 66], false)
+        );
+    }
+
+    #[test]
+    fn columns_share_the_room_between_their_least_and_greatest_widths() {
+        // 40 to share. An equal share is 20, which covers the first column's
+        // room of 20, so it is settled at 30. The second takes the other 20.
+        assert_eq!(
+            column_widths(&[10, 20], &[30, 80], 70, true),
+            (vec![30, 40], false)
+        );
+        // 40 to share over rooms of 30 and 90: neither fits in an equal share
+        // of 20, so they take 10 and 30.
+        assert_eq!(
+            column_widths(&[10, 20], &[40, 110], 70, true),
+            (vec![20, 50], false)
+        );
+        // A short column next to a long one keeps its full width.
+        assert_eq!(
+            column_widths(&[20, 30, 25], &[35, 600, 25], 300, true),
+            (vec![35, 240, 25], false)
+        );
+        // One unit over three equal rooms: no column earns a whole unit, so the first takes it.
+        assert_eq!(
+            column_widths(&[5, 5, 5], &[6, 6, 6], 16, false),
+            (vec![6, 5, 5], false)
+        );
+        assert_eq!(
+            column_widths(&[10, 20], &[30, 80], 29, false),
+            (vec![10, 20], true)
+        );
+    }
+}

@@ -1,0 +1,702 @@
+//! Text layout: sections 6.1 to 6.8 of `LAYOUT.md`, for left-to-right text.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
+use pmd_style::{Features, Style, TextAlign, Units, div_round};
+use unicode_linebreak::{BreakOpportunity, linebreaks};
+use unicode_script::{Script, UnicodeScript};
+
+use crate::fonts::Fonts;
+use crate::{Glyph, Item, TextRun};
+
+pub(crate) type Problem = (&'static str, String);
+
+const SOFT_HYPHEN: char = '\u{ad}';
+/// Stands for an inline image in the prepared text, as section 6.3 says.
+const OBJECT: char = '\u{fffc}';
+/// A width no line reaches, for laying text out on one line.
+const UNBOUNDED: Units = Units::MAX / 4;
+
+/// A stretch of text inside one element.
+pub(crate) struct Span {
+    pub style: Style,
+    /// Text of `pre` and `code`, where ligatures are off unless the style asks for them.
+    pub code: bool,
+    candidates: Vec<usize>,
+}
+
+/// An inline image with the size it takes on the line.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub image: usize,
+    pub width: Units,
+    pub height: Units,
+}
+
+/// The prepared text of one block.
+pub(crate) struct Para {
+    pub text: String,
+    pub spans: Vec<Span>,
+    /// Byte offsets where the span changes, with the span that starts there.
+    changes: Vec<(usize, usize)>,
+    /// Byte offsets of the placeholders of inline images, in order.
+    images: Vec<(usize, Placed)>,
+}
+
+/// Builds a [`Para`], applying the space rules of section 6.1.
+pub(crate) struct ParaBuilder {
+    para: Para,
+    preformatted: bool,
+}
+
+impl ParaBuilder {
+    pub fn new(preformatted: bool) -> Self {
+        let para = Para {
+            text: String::new(),
+            spans: Vec::new(),
+            changes: Vec::new(),
+            images: Vec::new(),
+        };
+        Self { para, preformatted }
+    }
+
+    pub fn span(&mut self, style: Style, code: bool, fonts: &Fonts) -> usize {
+        let candidates = fonts.candidates(&style);
+        self.para.spans.push(Span {
+            style,
+            code,
+            candidates,
+        });
+        self.para.spans.len() - 1
+    }
+
+    pub fn push(&mut self, span: usize, ch: char) {
+        let text = &self.para.text;
+        let ch = if self.preformatted {
+            ch
+        } else if matches!(ch, ' ' | '\t' | '\n') {
+            // Runs of spaces collapse, and none survive at the start of a line.
+            if text.is_empty() || text.ends_with([' ', '\n']) {
+                return;
+            }
+            ' '
+        } else {
+            ch
+        };
+        self.append(span, ch);
+    }
+
+    pub fn hard_break(&mut self, span: usize) {
+        if self.para.text.ends_with(' ') {
+            self.para.text.pop();
+        }
+        self.append(span, '\n');
+    }
+
+    pub fn image(&mut self, span: usize, placed: Placed) {
+        self.para.images.push((self.para.text.len(), placed));
+        self.append(span, OBJECT);
+    }
+
+    fn append(&mut self, span: usize, ch: char) {
+        if self
+            .para
+            .changes
+            .last()
+            .is_none_or(|&(_, last)| last != span)
+        {
+            self.para.changes.push((self.para.text.len(), span));
+        }
+        self.para.text.push(ch);
+    }
+
+    pub fn finish(mut self) -> Para {
+        if !self.preformatted {
+            let trimmed = self.para.text.trim_end_matches(' ').len();
+            self.para.text.truncate(trimmed);
+        }
+        let len = self.para.text.len();
+        self.para.changes.retain(|&(at, _)| at < len);
+        self.para
+    }
+}
+
+impl Para {
+    fn span_at(&self, offset: usize) -> usize {
+        let i = self.changes.partition_point(|&(at, _)| at <= offset);
+        self.changes[i.saturating_sub(1)].1
+    }
+
+    fn image_at(&self, offset: usize) -> Option<Placed> {
+        let i = self.images.binary_search_by_key(&offset, |&(at, _)| at);
+        i.ok().map(|i| self.images[i].1)
+    }
+}
+
+/// The glyphs of one shaped string, in font units.
+pub(crate) struct Shaped {
+    /// Glyph id, then its position relative to the start of the string, y up.
+    pub glyphs: Vec<(u32, i64, i64)>,
+    pub advance: i64,
+}
+
+/// Shapes strings and remembers the results, since words repeat.
+#[derive(Default)]
+pub(crate) struct Shaper {
+    cache: HashMap<(usize, bool, Features), HashMap<String, Rc<Shaped>>>,
+    buffer: Buffer,
+}
+
+/// The script that decides how a string is shaped: that of its first letter.
+fn strong_script(ch: char) -> Option<Script> {
+    match ch.script() {
+        Script::Common | Script::Inherited | Script::Unknown => None,
+        script => Some(script),
+    }
+}
+
+/// Checks a character against the scripts of section 6.2.
+fn check_script(ch: char) -> Result<(), Problem> {
+    match ch.script() {
+        Script::Common
+        | Script::Inherited
+        | Script::Latin
+        | Script::Greek
+        | Script::Cyrillic
+        | Script::Armenian
+        | Script::Georgian
+        | Script::Han
+        | Script::Hiragana
+        | Script::Katakana
+        | Script::Hangul => Ok(()),
+        Script::Hebrew => Err((
+            "not-implemented",
+            "right-to-left text is not implemented yet".to_string(),
+        )),
+        script => Err((
+            "unsupported-script",
+            format!(
+                "`{ch}` (U+{:04X}) is {}, which layout version 1 does not support",
+                u32::from(ch),
+                script.full_name()
+            ),
+        )),
+    }
+}
+
+impl Shaper {
+    fn shape(
+        &mut self,
+        fonts: &Fonts,
+        face: usize,
+        span: &Span,
+        text: &str,
+    ) -> Result<Rc<Shaped>, Problem> {
+        let key = (face, span.code, span.style.features.clone());
+        if let Some(shaped) = self.cache.get(&key).and_then(|strings| strings.get(text)) {
+            return Ok(shaped.clone());
+        }
+        let mut features: Vec<Feature> = Vec::new();
+        if span.code {
+            // Section 6.4: ligatures are off in code unless the style turns them on.
+            features
+                .extend([b"liga", b"clig", b"calt"].map(|tag| Feature::new(Tag::new(tag), 0, ..)));
+        }
+        features.extend(
+            span.style
+                .features
+                .iter()
+                .map(|(tag, value)| Feature::new(Tag::new(tag), *value, ..)),
+        );
+
+        let buffer = &mut self.buffer;
+        buffer.reset();
+        buffer.push_str(text);
+        buffer.set_direction(Direction::LeftToRight);
+        if let Some(script) = text.chars().find_map(strong_script) {
+            let mut tag = [0; 4];
+            tag.copy_from_slice(script.short_name().as_bytes());
+            buffer.set_script(harfrust::Script::from_iso15924_tag(Tag::new(&tag)));
+        }
+        let shaper_font = ShaperFont::new(&fonts.faces[face].font);
+        harfrust::shape(
+            &shaper_font,
+            buffer,
+            ShapeOptions::new().features(&features),
+        )
+        .map_err(|e| ("bad-font", format!("could not shape `{text}`: {e:?}")))?;
+
+        let mut pen = 0i64;
+        let mut glyphs = Vec::with_capacity(buffer.len());
+        for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+            glyphs.push((
+                info.glyph_id,
+                pen + i64::from(position.x_offset),
+                i64::from(position.y_offset),
+            ));
+            pen += i64::from(position.x_advance);
+        }
+        let shaped = Rc::new(Shaped {
+            glyphs,
+            advance: pen,
+        });
+        self.cache
+            .entry(key)
+            .or_default()
+            .insert(text.to_string(), shaped.clone());
+        Ok(shaped)
+    }
+}
+
+enum Content {
+    Glyphs(Rc<Shaped>),
+    Image(Placed),
+}
+
+/// A shaping unit: text in one span, one face and one script. An inline image
+/// is a unit of its own.
+struct Unit {
+    span: usize,
+    face: usize,
+    text: Range<usize>,
+    content: Content,
+    width: Units,
+}
+
+/// The text between two break opportunities.
+struct Segment {
+    units: Vec<Unit>,
+    /// Width without the trailing spaces.
+    width: Units,
+    spaces: usize,
+    space_width: Units,
+    space_span: usize,
+    /// The line must end after this segment.
+    forced: bool,
+    /// Shown at the end of the line if it breaks at this segment's soft hyphen.
+    hyphen: Option<Unit>,
+}
+
+fn scale(font_units: i64, size: Units, units_per_em: i64) -> Units {
+    div_round(
+        i128::from(font_units) * i128::from(size),
+        i128::from(units_per_em),
+    )
+}
+
+/// Shapes `text`, which is all in `span`, as one unit.
+fn shape_unit(
+    para: &Para,
+    fonts: &Fonts,
+    shaper: &mut Shaper,
+    span: usize,
+    face: usize,
+    text: &str,
+    range: Range<usize>,
+) -> Result<Unit, Problem> {
+    let style = &para.spans[span];
+    let shaped = shaper.shape(fonts, face, style, text)?;
+    let width = scale(
+        shaped.advance,
+        style.style.font_size,
+        fonts.faces[face].units_per_em,
+    );
+    Ok(Unit {
+        span,
+        face,
+        text: range,
+        content: Content::Glyphs(shaped),
+        width,
+    })
+}
+
+fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segment>, Problem> {
+    let text = para.text.as_str();
+    let mut out = Vec::new();
+    if text.is_empty() {
+        return Ok(out);
+    }
+    let mut start = 0;
+    for (end, opportunity) in linebreaks(text) {
+        let whole = &text[start..end];
+        let line_end = whole.ends_with('\n');
+        let no_newline = whole.strip_suffix('\n').unwrap_or(whole);
+        let content = no_newline.trim_end_matches(' ');
+        let spaces = no_newline.len() - content.len();
+        let soft_hyphen = content.ends_with(SOFT_HYPHEN);
+        let content = content.strip_suffix(SOFT_HYPHEN).unwrap_or(content);
+
+        // Cut the content into shaping units.
+        let mut units: Vec<Unit> = Vec::new();
+        // The unit being gathered: its span, face, script and where it starts.
+        let mut current: Option<(usize, usize, Option<Script>, usize)> = None;
+        let close = |current: &mut Option<(usize, usize, Option<Script>, usize)>,
+                     at: usize,
+                     units: &mut Vec<Unit>,
+                     shaper: &mut Shaper| {
+            let Some((span, face, _, from)) = current.take() else {
+                return Ok(());
+            };
+            let range = start + from..start + at;
+            let shown = text[range.clone()].replace(SOFT_HYPHEN, "");
+            units.push(shape_unit(para, fonts, shaper, span, face, &shown, range)?);
+            Ok::<(), Problem>(())
+        };
+        for (at, ch) in content.char_indices() {
+            let span = para.span_at(start + at);
+            if ch == OBJECT
+                && let Some(placed) = para.image_at(start + at)
+            {
+                close(&mut current, at, &mut units, shaper)?;
+                units.push(Unit {
+                    span,
+                    face: 0,
+                    text: start + at..start + at + ch.len_utf8(),
+                    content: Content::Image(placed),
+                    width: placed.width,
+                });
+                continue;
+            }
+            check_script(ch)?;
+            let style = &para.spans[span];
+            let face = fonts.for_char(&style.candidates, &style.style, ch)?;
+            let script = strong_script(ch);
+            let same = current.is_some_and(|(s, f, sc, _)| {
+                s == span && f == face && (script.is_none() || sc.is_none() || sc == script)
+            });
+            if same {
+                if let Some(c) = current.as_mut() {
+                    c.2 = c.2.or(script);
+                }
+            } else {
+                close(&mut current, at, &mut units, shaper)?;
+                current = Some((span, face, script, at));
+            }
+        }
+        close(&mut current, content.len(), &mut units, shaper)?;
+
+        let space_span = para.span_at(start + content.len().min(whole.len().saturating_sub(1)));
+        let measure_in = |span: usize, s: &str, shaper: &mut Shaper| -> Result<Unit, Problem> {
+            let style = &para.spans[span];
+            let first = s.chars().next().unwrap_or(' ');
+            let face = fonts.for_char(&style.candidates, &style.style, first)?;
+            shape_unit(para, fonts, shaper, span, face, s, 0..0)
+        };
+        let space_width = if spaces == 0 {
+            0
+        } else {
+            measure_in(space_span, &" ".repeat(spaces), shaper)?.width
+        };
+        let hyphen = if soft_hyphen {
+            let span = units.last().map_or(space_span, |unit| unit.span);
+            Some(measure_in(span, "-", shaper)?)
+        } else {
+            None
+        };
+
+        let width = units.iter().map(|unit| unit.width).sum();
+        let forced = line_end || opportunity == BreakOpportunity::Mandatory;
+        out.push(Segment {
+            units,
+            width,
+            spaces,
+            space_width,
+            space_span,
+            forced,
+            hyphen,
+        });
+        start = end;
+    }
+    Ok(out)
+}
+
+/// One line: which segments it holds and how wide they are without hanging spaces.
+struct Line {
+    segments: Range<usize>,
+    natural: Units,
+    /// The line ends at a forced break or at the end of the block.
+    forced: bool,
+    /// The line ends at a soft hyphen.
+    hyphen: bool,
+}
+
+/// First-fit line breaking, section 6.6.
+fn break_lines(segments: &[Segment], width: Units, indent: Units) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut first = 0;
+    // Width of the line so far, including the spaces after its last segment.
+    let mut used = 0;
+    let finish = |first: &mut usize, end: usize, forced: bool, lines: &mut Vec<Line>| {
+        let last = (end > *first).then(|| &segments[end - 1]);
+        let hyphen = last.and_then(|s| s.hyphen.as_ref()).filter(|_| !forced);
+        let natural: Units = segments[*first..end]
+            .iter()
+            .map(|s| s.width + s.space_width)
+            .sum::<Units>()
+            - last.map_or(0, |s| s.space_width)
+            + hyphen.map_or(0, |unit| unit.width);
+        lines.push(Line {
+            segments: *first..end,
+            natural,
+            forced,
+            hyphen: hyphen.is_some(),
+        });
+        *first = end;
+    };
+    for (i, segment) in segments.iter().enumerate() {
+        let available = width - if lines.is_empty() { indent } else { 0 };
+        let needed = segment.width + segment.hyphen.as_ref().map_or(0, |unit| unit.width);
+        if i > first && used + needed > available {
+            finish(&mut first, i, false, &mut lines);
+            used = 0;
+        }
+        used += segment.width + segment.space_width;
+        if segment.forced {
+            finish(&mut first, i + 1, true, &mut lines);
+            used = 0;
+        }
+    }
+    if first < segments.len() {
+        finish(&mut first, segments.len(), true, &mut lines);
+    }
+    lines
+}
+
+/// One line of a laid-out block. Its items are placed horizontally on the
+/// page, and vertically from the top of the line.
+pub(crate) struct LineBox {
+    pub height: Units,
+    pub baseline: Units,
+    pub items: Vec<Item>,
+}
+
+pub(crate) struct TextBlock {
+    pub lines: Vec<LineBox>,
+    /// Some line is wider than the block.
+    pub overfull: bool,
+}
+
+/// Where a line of `style`'s text has its baseline, measured from the top of
+/// the line. Section 6.8: it comes from the block's primary face.
+pub(crate) fn baseline(style: &Style, fonts: &Fonts) -> Result<Units, Problem> {
+    let primary = fonts.candidates(style).first().copied();
+    let primary =
+        &fonts.faces[primary.ok_or_else(|| fonts.for_char(&[], style, ' ').unwrap_err())?];
+    let ascent = scale(primary.ascent, style.font_size, primary.units_per_em);
+    let descent = scale(primary.descent, style.font_size, primary.units_per_em);
+    Ok((style.line_height() - ascent - descent).div_euclid(2) + ascent)
+}
+
+/// A block's text, shaped and cut into segments, ready to be measured and
+/// broken into lines of any width.
+pub(crate) struct Prepared {
+    para: Para,
+    segments: Vec<Segment>,
+}
+
+pub(crate) fn prepare(para: Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Prepared, Problem> {
+    let segments = segments(&para, fonts, shaper)?;
+    Ok(Prepared { para, segments })
+}
+
+impl Prepared {
+    /// The narrowest width that breaks no segment, and the width of the text
+    /// when it is broken only where it must be. Section 7.2.
+    pub fn min_max(&self, indent: Units) -> (Units, Units) {
+        let first_indent = |index: usize| if index == 0 { indent } else { 0 };
+        let min = self.segments.iter().enumerate().map(|(index, segment)| {
+            segment.width
+                + segment.hyphen.as_ref().map_or(0, |unit| unit.width)
+                + first_indent(index)
+        });
+        let lines = break_lines(&self.segments, UNBOUNDED, indent);
+        let max = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| line.natural + first_indent(index));
+        (min.max().unwrap_or(0).max(0), max.max().unwrap_or(0).max(0))
+    }
+
+    /// Breaks the text into lines `width` wide, starting at `x`.
+    pub fn layout(
+        &self,
+        style: &Style,
+        x: Units,
+        width: Units,
+        fonts: &Fonts,
+    ) -> Result<TextBlock, Problem> {
+        let mut block = TextBlock {
+            lines: Vec::new(),
+            overfull: false,
+        };
+        if self.segments.is_empty() {
+            return Ok(block);
+        }
+        let line_height = style.line_height();
+        let base = baseline(style, fonts)?;
+        for (index, line) in break_lines(&self.segments, width, style.text_indent)
+            .iter()
+            .enumerate()
+        {
+            let indent = if index == 0 { style.text_indent } else { 0 };
+            let free = width - indent - line.natural;
+            block.overfull |= free < 0;
+            let inner = &self.segments[line.segments.clone()];
+            let gaps: usize = inner
+                .split_last()
+                .map_or(0, |(_, rest)| rest.iter().map(|s| s.spaces).sum());
+            let justify =
+                style.text_align == TextAlign::Justify && !line.forced && gaps > 0 && free > 0;
+            let offset = match style.text_align {
+                TextAlign::End => free,
+                TextAlign::Center => free.div_euclid(2),
+                TextAlign::Start | TextAlign::Justify => 0,
+            };
+            // Section 6.7: free space is shared among the spaces, the leftmost taking the remainder.
+            let stretch = justify.then(|| (free / gaps as Units, free % gaps as Units));
+
+            // Section 6.8: an image taller than the space above the baseline makes the line taller.
+            let tallest = inner
+                .iter()
+                .flat_map(|segment| &segment.units)
+                .filter_map(|unit| match unit.content {
+                    Content::Image(placed) => Some(placed.height),
+                    Content::Glyphs(_) => None,
+                })
+                .max()
+                .unwrap_or(0);
+            let extra = (tallest - base).max(0);
+            let items = self.place(
+                inner,
+                line.hyphen,
+                x + indent + offset,
+                base + extra,
+                stretch,
+                fonts,
+            );
+            block.lines.push(LineBox {
+                height: line_height + extra,
+                baseline: base + extra,
+                items,
+            });
+        }
+        Ok(block)
+    }
+
+    /// Places all the text on one line that ends at `end`, for a list marker.
+    pub fn marker(&self, end: Units, baseline: Units, fonts: &Fonts) -> Vec<Item> {
+        let width: Units = self
+            .segments
+            .iter()
+            .map(|segment| segment.width + segment.space_width)
+            .sum::<Units>()
+            - self.segments.last().map_or(0, |s| s.space_width);
+        self.place(&self.segments, false, end - width, baseline, None, fonts)
+    }
+
+    /// Places the segments of one line from `pen` rightward.
+    fn place(
+        &self,
+        segments: &[Segment],
+        hyphen: bool,
+        mut pen: Units,
+        baseline: Units,
+        stretch: Option<(Units, Units)>,
+        fonts: &Fonts,
+    ) -> Vec<Item> {
+        let para = &self.para;
+        let (share, mut remainder) = stretch.unwrap_or((0, 0));
+        let mut items = Vec::new();
+        let emit = |unit: &Unit, text: &str, pen: Units, items: &mut Vec<Item>| {
+            let shaped = match &unit.content {
+                Content::Glyphs(shaped) => shaped,
+                Content::Image(placed) => {
+                    items.push(Item::Image {
+                        x: pen,
+                        y: baseline - placed.height,
+                        width: placed.width,
+                        height: placed.height,
+                        image: placed.image,
+                    });
+                    return;
+                }
+            };
+            let span_style = &para.spans[unit.span].style;
+            let face = &fonts.faces[unit.face];
+            let glyphs = shaped
+                .glyphs
+                .iter()
+                .map(|&(id, gx, gy)| Glyph {
+                    id,
+                    x: scale(gx, span_style.font_size, face.units_per_em),
+                    y: scale(gy, span_style.font_size, face.units_per_em),
+                })
+                .collect();
+            items.push(Item::Text(TextRun {
+                x: pen,
+                baseline,
+                face: unit.face,
+                size: span_style.font_size,
+                color: span_style.color,
+                text: text.to_string(),
+                glyphs,
+            }));
+        };
+        let underline =
+            |span: usize, face: usize, from: Units, to: Units, items: &mut Vec<Item>| {
+                let span_style = &para.spans[span].style;
+                if !span_style.underline || to <= from {
+                    return;
+                }
+                let face = &fonts.faces[face];
+                let top =
+                    baseline - scale(face.underline.0, span_style.font_size, face.units_per_em);
+                let height =
+                    scale(face.underline.1, span_style.font_size, face.units_per_em).max(1);
+                items.push(Item::Rect {
+                    x: from,
+                    y: top,
+                    width: to - from,
+                    height,
+                    color: span_style.color,
+                });
+            };
+
+        for (i, segment) in segments.iter().enumerate() {
+            for unit in &segment.units {
+                let text = para.text[unit.text.clone()].replace(SOFT_HYPHEN, "");
+                emit(unit, &text, pen, &mut items);
+                if matches!(unit.content, Content::Glyphs(_)) {
+                    underline(unit.span, unit.face, pen, pen + unit.width, &mut items);
+                }
+                pen += unit.width;
+            }
+            if i + 1 == segments.len() {
+                if let Some(unit) = segment.hyphen.as_ref().filter(|_| hyphen) {
+                    emit(unit, "-", pen, &mut items);
+                }
+                break;
+            }
+            // Spaces between segments. Those after the last segment hang and are not placed.
+            let mut gap = segment.space_width;
+            if stretch.is_some() {
+                let extra = segment.spaces.min(remainder as usize) as Units;
+                gap += share * segment.spaces as Units + extra;
+                remainder -= extra;
+            }
+            let last_text = segment
+                .units
+                .iter()
+                .rev()
+                .find(|unit| matches!(unit.content, Content::Glyphs(_)));
+            if let Some(unit) = last_text {
+                underline(segment.space_span, unit.face, pen, pen + gap, &mut items);
+            }
+            pen += gap;
+        }
+        items
+    }
+}

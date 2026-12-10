@@ -1,0 +1,622 @@
+use std::path::PathBuf;
+use std::{env, fs};
+
+use pmd_layout::{Item, Layout, TextRun, layout};
+use pmd_parser::Error;
+
+fn samples() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples")
+}
+
+fn article() -> String {
+    fs::read_to_string(samples().join("article.pmd")).unwrap()
+}
+
+/// A document with the article's fonts and style, the given body, and extra
+/// style rules. It also embeds two images: `box` is 40 by 20 px and `wide` is
+/// 1000 by 100 px.
+fn document(body: &str, style: &str) -> String {
+    let article = article();
+    let (_, tail) = article.split_once("\n%PMD:style\n").unwrap();
+    let (base_style, fonts) = tail.split_once("\n%PMD:asset ").unwrap();
+    let images = "%PMD:asset box image/svg+xml utf8\n\
+        <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n\
+        %PMD:asset wide image/svg+xml utf8\n\
+        <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 100\"><rect width=\"1000\" height=\"100\"/></svg>";
+    format!(
+        "%PMD-0.1\n%PMD:meta\ntitle: Test\n%PMD:body\n{body}\n%PMD:style\n{base_style}\n{style}\n{images}\n%PMD:asset {fonts}"
+    )
+}
+
+fn try_layout(src: &str) -> Result<Layout, Error> {
+    layout(&pmd_parser::parse(src).expect("the test document parses"))
+}
+
+fn lay(body: &str, style: &str) -> Layout {
+    try_layout(&document(body, style)).expect("the test document lays out")
+}
+
+fn code_of(body: &str, style: &str) -> &'static str {
+    try_layout(&document(body, style))
+        .err()
+        .expect("layout fails")
+        .code
+}
+
+fn runs(layout: &Layout) -> Vec<&TextRun> {
+    layout
+        .pages
+        .iter()
+        .flatten()
+        .filter_map(|item| match item {
+            Item::Text(run) => Some(run),
+            Item::Rect { .. } | Item::Image { .. } => None,
+        })
+        .collect()
+}
+
+fn run<'a>(layout: &'a Layout, text: &str) -> &'a TextRun {
+    runs(layout)
+        .into_iter()
+        .find(|run| run.text == text)
+        .unwrap_or_else(|| panic!("no run `{text}`"))
+}
+
+/// The layout of each sample is recorded beside it, as `samples/<name>.layout`.
+/// After a deliberate change to the rules, run the tests with `PMD_BLESS=1` to
+/// record them again.
+fn matches_the_recorded_layout(name: &str) {
+    let src = fs::read_to_string(samples().join(format!("{name}.pmd"))).unwrap();
+    let layout = try_layout(&src).unwrap();
+    assert!(layout.warnings.is_empty());
+    let dump = layout.dump(false);
+    let path = samples().join(format!("{name}.layout"));
+    if env::var_os("PMD_BLESS").is_some() {
+        fs::write(&path, &dump).unwrap();
+    }
+    let recorded = fs::read_to_string(&path).unwrap();
+    for (number, (got, want)) in dump.lines().zip(recorded.lines()).enumerate() {
+        assert_eq!(got, want, "line {} of the layout differs", number + 1);
+    }
+    assert_eq!(dump.lines().count(), recorded.lines().count());
+}
+
+#[test]
+fn article_matches_the_recorded_layout() {
+    matches_the_recorded_layout("article");
+}
+
+#[test]
+fn report_matches_the_recorded_layout() {
+    matches_the_recorded_layout("report");
+}
+
+#[test]
+fn layout_is_repeatable_down_to_the_glyph() {
+    let src = article();
+    let first = try_layout(&src).unwrap();
+    let second = try_layout(&src).unwrap();
+    assert!(first.warnings.is_empty());
+    assert_eq!(first.pages.len(), 5);
+    assert_eq!(first.dump(true), second.dump(true));
+}
+
+#[test]
+fn every_page_stays_inside_the_content_area() {
+    let layout = try_layout(&article()).unwrap();
+    let page = layout.page;
+    for run in runs(&layout) {
+        assert!(
+            run.x >= page.margin_left,
+            "`{}` starts left of the margin",
+            run.text
+        );
+        assert!(run.baseline > page.margin_top && run.baseline < page.height - page.margin_bottom);
+    }
+}
+
+#[test]
+fn ligatures_form_in_text_but_not_in_code() {
+    let layout = lay("office `office`", "");
+    let all = runs(&layout);
+    let (text, code) = (all[0], all[1]);
+    assert_eq!(
+        (text.text.as_str(), code.text.as_str()),
+        ("office", "office")
+    );
+    assert!(
+        text.glyphs.len() < 6,
+        "`ffi` should be one glyph, got {} glyphs",
+        text.glyphs.len()
+    );
+    assert_eq!(code.glyphs.len(), 6);
+    assert_ne!(text.face, code.face);
+}
+
+#[test]
+fn features_can_be_turned_off() {
+    let layout = lay("office", "p { font-feature-settings: \"liga\" 0; }");
+    assert_eq!(run(&layout, "office").glyphs.len(), 6);
+}
+
+#[test]
+fn spaces_collapse_and_a_hard_break_ends_the_line() {
+    let layout = lay("one   two\\\nthree", "");
+    let (one, two, three) = (
+        run(&layout, "one"),
+        run(&layout, "two"),
+        run(&layout, "three"),
+    );
+    assert_eq!(one.baseline, two.baseline);
+    assert!(two.x > one.x);
+    assert_eq!(three.x, one.x);
+    // 10.5pt at line-height 1.45 is 15.225pt, which is 15225 units.
+    assert_eq!(three.baseline - one.baseline, 15_225);
+}
+
+#[test]
+fn alignment_moves_the_line() {
+    let start = lay("word", "");
+    let end = lay("word", "p { text-align: end; }");
+    let center = lay("word", "p { text-align: center; }");
+    let (page, x) = (start.page, |layout: &Layout| run(layout, "word").x);
+    let free = x(&end) - x(&start);
+    assert_eq!(x(&start), page.margin_left);
+    assert!(free > 0);
+    assert_eq!(x(&center), page.margin_left + free.div_euclid(2));
+}
+
+#[test]
+fn justified_lines_end_at_the_same_place_as_the_block() {
+    let words = "wide words fill every line of this block to its end ".repeat(6);
+    let plain = lay(&words, "");
+    let justified = lay(&words, "p { text-align: justify; }");
+    let first_line = |layout: &Layout| -> Vec<i64> {
+        let all = runs(layout);
+        all.iter()
+            .filter(|run| run.baseline == all[0].baseline)
+            .map(|run| run.x)
+            .collect()
+    };
+    let (a, b) = (first_line(&plain), first_line(&justified));
+    assert_eq!(a.len(), b.len());
+    assert_eq!(a[0], b[0]);
+    assert!(
+        a.iter()
+            .zip(&b)
+            .skip(1)
+            .all(|(plain, justified)| justified > plain)
+    );
+    // The last line is not stretched.
+    assert_eq!(
+        runs(&plain).last().unwrap().x,
+        runs(&justified).last().unwrap().x
+    );
+}
+
+#[test]
+fn a_soft_hyphen_shows_only_where_the_line_breaks() {
+    // A break opportunity ends a shaping unit, so the word is two runs either way.
+    let unbroken = lay("extra\u{ad}ordinary", "");
+    let texts: Vec<&str> = runs(&unbroken)
+        .iter()
+        .map(|run| run.text.as_str())
+        .collect();
+    assert_eq!(texts, ["extra", "ordinary"]);
+    assert_eq!(runs(&unbroken)[0].baseline, runs(&unbroken)[1].baseline);
+
+    let broken = lay("extra\u{ad}ordinary", "p { width: 60pt; }");
+    let texts: Vec<&str> = runs(&broken).iter().map(|run| run.text.as_str()).collect();
+    assert_eq!(texts, ["extra", "-", "ordinary"]);
+    assert!(broken.warnings.is_empty());
+}
+
+#[test]
+fn a_word_wider_than_its_block_is_reported() {
+    let layout = lay("incomprehensibilities", "p { width: 40pt; }");
+    assert_eq!(layout.warnings.len(), 1);
+    assert_eq!(layout.warnings[0].code, "overfull-line");
+}
+
+#[test]
+fn code_blocks_keep_spaces_and_expand_tabs() {
+    let layout = lay("```\na\n    b\n\tc\n```", "");
+    let (a, b, c) = (run(&layout, "a"), run(&layout, "b"), run(&layout, "c"));
+    assert!(b.baseline > a.baseline && c.baseline > b.baseline);
+    assert!(b.x > a.x);
+    // A tab stop is eight columns, twice the four spaces before `b`.
+    assert_eq!(c.x - a.x, 2 * (b.x - a.x));
+}
+
+#[test]
+fn a_page_break_starts_a_new_page() {
+    let layout = lay("one\n\n:: page-break\n\ntwo", "");
+    assert_eq!(layout.pages.len(), 2);
+    let (one, two) = (run(&layout, "one"), run(&layout, "two"));
+    // Both are the first line of their page, so they sit at the same height.
+    assert_eq!(one.baseline, two.baseline);
+}
+
+#[test]
+fn a_heading_is_not_left_at_the_bottom_of_a_page() {
+    // 15225 units a line, 700000 units of page: 45 lines fit. The heading would be line 45.
+    let filler = "x\\\n".repeat(43) + "x";
+    let layout = lay(
+        &format!("{filler}\n\n## Heading\n\nbody"),
+        "p, h2 { margin: 0; line-height: 15.225pt; }",
+    );
+    assert_eq!(layout.pages.len(), 2);
+    let heading = run(&layout, "Heading");
+    let first = runs(&layout)[0];
+    assert!(
+        heading.baseline < first.baseline + 15_225,
+        "the heading moved to the top of page 2"
+    );
+}
+
+#[test]
+fn a_paragraph_does_not_leave_one_line_behind() {
+    // 44 lines of one paragraph fill the page but for one line; the next paragraph has three lines.
+    let filler = "x\\\n".repeat(43) + "x";
+    let layout = lay(
+        &format!("{filler}\n\na\\\nb\\\nc"),
+        "p { margin: 0; line-height: 15.225pt; }",
+    );
+    assert_eq!(layout.pages.len(), 2);
+    assert_eq!(run(&layout, "a").baseline, runs(&layout)[0].baseline);
+
+    // With orphans and widows of one, its first line stays on page 1.
+    let layout = lay(
+        &format!("{filler}\n\na\\\nb\\\nc"),
+        "p { margin: 0; line-height: 15.225pt; orphans: 1; widows: 1; }",
+    );
+    assert_eq!(run(&layout, "b").baseline, runs(&layout)[0].baseline);
+    assert!(run(&layout, "a").baseline > run(&layout, "b").baseline);
+}
+
+#[test]
+fn a_box_cut_by_a_page_keeps_its_background_on_both_pages() {
+    let body = format!("::: note\n{}\n:::", "line\\\n".repeat(59) + "line");
+    let layout = lay(&body, "");
+    assert_eq!(layout.pages.len(), 2);
+    let page = layout.page;
+    let background = |index: usize| {
+        layout.pages[index]
+            .iter()
+            .find_map(|item| match item {
+                Item::Rect {
+                    y,
+                    height,
+                    color: [0xee, 0xf5, 0xf2],
+                    ..
+                } => Some((*y, *height)),
+                _ => None,
+            })
+            .expect("the page has the note's background")
+    };
+    let (first, second) = (background(0), background(1));
+    assert_eq!(first.0, page.margin_top);
+    assert!(first.0 + first.1 <= page.height - page.margin_bottom);
+    assert_eq!(second.0, page.margin_top);
+}
+
+#[test]
+fn what_the_slice_leaves_out_is_an_error_not_a_guess() {
+    assert_eq!(code_of("text", "p { direction: rtl; }"), "not-implemented");
+    assert_eq!(code_of("שלום", ""), "not-implemented");
+    assert_eq!(code_of("مرحبا", ""), "unsupported-script");
+}
+
+#[test]
+fn fonts_are_never_substituted() {
+    assert_eq!(code_of("漢字", ""), "missing-glyph");
+    assert_eq!(code_of("***bold italic***", ""), "no-font");
+    assert_eq!(
+        code_of("text", "p { font-family: \"Helvetica\"; }"),
+        "no-font"
+    );
+    assert_eq!(
+        code_of(
+            "text",
+            "@font-face { font-family: \"X\"; src: url(asset:nope); font-weight: 400; font-style: normal; }"
+        ),
+        "unknown-asset"
+    );
+    assert_eq!(code_of("text", "p { colour: red; }"), "bad-style");
+}
+
+#[test]
+fn an_error_names_the_line_in_the_file() {
+    let line_of = |src: &str, text: &str| src.lines().position(|line| line == text).unwrap() + 1;
+    let src = document("fine\n\nnot 漢 fine", "");
+    let error = try_layout(&src).err().unwrap();
+    assert_eq!(
+        (error.line, error.code),
+        (line_of(&src, "not 漢 fine"), "missing-glyph")
+    );
+
+    // In a table, the error names the row.
+    let src = document("| a |\n|:--|\n| b |\n| 漢 |", "");
+    let error = try_layout(&src).err().unwrap();
+    assert_eq!(
+        (error.line, error.code),
+        (line_of(&src, "| 漢 |"), "missing-glyph")
+    );
+}
+
+fn rects(layout: &Layout) -> Vec<(i64, i64, i64, i64)> {
+    let items = layout.pages.iter().flatten();
+    items
+        .filter_map(|item| match item {
+            Item::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => Some((*x, *y, *width, *height)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn images(layout: &Layout) -> Vec<(i64, i64, i64, i64)> {
+    let items = layout.pages.iter().flatten();
+    items
+        .filter_map(|item| match item {
+            Item::Image {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => Some((*x, *y, *width, *height)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn texts(layout: &Layout) -> Vec<&str> {
+    runs(layout).iter().map(|run| run.text.as_str()).collect()
+}
+
+#[test]
+fn list_items_have_markers_on_their_first_line() {
+    let layout = lay("- first item\n- second", "");
+    assert_eq!(
+        texts(&layout),
+        ["\u{2022}", "first", "item", "\u{2022}", "second"]
+    );
+    let all = runs(&layout);
+    let (bullet, first, second) = (all[0], all[1], all[4]);
+    assert_eq!(bullet.baseline, first.baseline);
+    // The list's padding of 1.5em moves the items, and the marker sits in it.
+    assert_eq!(first.x, layout.page.margin_left + 15_750);
+    assert_eq!(second.x, first.x);
+    assert!(bullet.x > layout.page.margin_left && bullet.x < first.x - 5_250);
+}
+
+#[test]
+fn ordered_lists_count_from_their_start_and_nest() {
+    let layout = lay("9. nine\n10. ten\n    - inner\n11. eleven", "");
+    assert_eq!(
+        texts(&layout),
+        [
+            "9.", "nine", "10.", "ten", "\u{2022}", "inner", "11.", "eleven"
+        ]
+    );
+    let nine = run(&layout, "nine");
+    assert_eq!(run(&layout, "ten").x, nine.x);
+    assert_eq!(run(&layout, "inner").x, nine.x + 15_750);
+    // Markers end at the same place, so the wider one starts further left.
+    assert!(run(&layout, "10.").x < run(&layout, "9.").x);
+
+    let layout = lay("1. one", "ol { list-style-type: none; }");
+    assert_eq!(texts(&layout), ["one"]);
+}
+
+#[test]
+fn a_list_item_holds_blocks() {
+    let layout = lay("- one\n\n  two\n\n  ```\n  code\n  ```\n- three", "");
+    assert_eq!(
+        texts(&layout),
+        ["\u{2022}", "one", "two", "code", "\u{2022}", "three"]
+    );
+    assert_eq!(run(&layout, "two").x, run(&layout, "one").x);
+    assert!(run(&layout, "two").baseline > run(&layout, "one").baseline);
+}
+
+#[test]
+fn a_table_is_as_wide_as_its_columns_need() {
+    let layout = lay(
+        "| a | bb |\n|:--|:--|\n| ccc | d |",
+        "table { border-top: 1pt solid #000; }",
+    );
+    assert!(layout.warnings.is_empty());
+    let (a, bb, ccc, d) = (
+        run(&layout, "a"),
+        run(&layout, "bb"),
+        run(&layout, "ccc"),
+        run(&layout, "d"),
+    );
+    assert_eq!((a.baseline, ccc.x), (bb.baseline, a.x));
+    assert_eq!(d.x, bb.x);
+    assert!(ccc.baseline > a.baseline);
+    // Its border is far narrower than the page's content area.
+    let border = rects(&layout)[0];
+    assert_eq!(border.0, layout.page.margin_left);
+    assert!(border.2 < 100_000);
+
+    // With a width of its own, the table fills it.
+    let layout = lay(
+        "| a | bb |\n|:--|:--|\n| ccc | d |",
+        "table { width: 100%; border-top: 1pt solid #000; }",
+    );
+    let page = layout.page;
+    assert_eq!(
+        rects(&layout)[0].2,
+        page.width - page.margin_left - page.margin_right
+    );
+
+    // Auto margins centre it.
+    let layout = lay(
+        "| a |\n|:--|\n| b |",
+        "table { margin-inline-start: auto; margin-inline-end: auto; }",
+    );
+    assert!(run(&layout, "a").x > page.width / 2 - 20_000);
+}
+
+#[test]
+fn a_column_aligns_its_cells_unless_the_style_says_otherwise() {
+    let body = "| n | name |\n|--:|:-:|\n| 1 | a |\n| 1000 | abcdefgh |";
+    let layout = lay(body, "");
+    // Right-aligned: the short number starts further right than the long one.
+    assert!(run(&layout, "1").x > run(&layout, "1000").x);
+    // Centred: the short name starts inside the long one.
+    assert!(run(&layout, "a").x > run(&layout, "abcdefgh").x);
+
+    let layout = lay(body, "td { text-align: start; }");
+    assert_eq!(run(&layout, "1").x, run(&layout, "1000").x);
+    assert_eq!(run(&layout, "a").x, run(&layout, "abcdefgh").x);
+}
+
+#[test]
+fn long_cells_wrap_and_the_row_grows() {
+    let long = "many words that will not fit on one line of this table ".repeat(3);
+    let layout = lay(
+        &format!("| k | text |\n|:--|:--|\n| a | {long} |\n| b | short |"),
+        "",
+    );
+    assert!(layout.warnings.is_empty());
+    let (a, b) = (run(&layout, "a"), run(&layout, "b"));
+    // The second row starts below all the lines of the first.
+    assert!(b.baseline - a.baseline > 2 * 15_225);
+    let page = layout.page;
+    let right = page.width - page.margin_right;
+    assert!(runs(&layout).iter().all(|run| run.x < right));
+
+    // A word that cannot break makes the table too wide, and that is reported.
+    let layout = lay(
+        "| a |\n|:--|\n| incomprehensibilities |",
+        "table { width: 40pt; }",
+    );
+    assert_eq!(layout.warnings.len(), 1);
+    assert_eq!(layout.warnings[0].code, "overfull-line");
+}
+
+#[test]
+fn cells_have_boxes_as_tall_as_their_row() {
+    let long = "words ".repeat(40);
+    let layout = lay(
+        &format!("| a | b |\n|:--|:--|\n| {long} | c |"),
+        "th, td { padding: 0; } td { background-color: #eeeeee; }",
+    );
+    let backgrounds = rects(&layout);
+    assert_eq!(backgrounds.len(), 2);
+    // Both cells of the body row are as tall as the wrapped one, and meet edge to edge.
+    let height = backgrounds[0].3;
+    assert!(height > 15_225 && height % 15_225 == 0);
+    assert_eq!(backgrounds[1].3, height);
+    assert_eq!(backgrounds[0].0 + backgrounds[0].2, backgrounds[1].0);
+    assert_eq!(backgrounds[0].1, backgrounds[1].1);
+}
+
+#[test]
+fn a_table_cut_by_a_page_repeats_its_header() {
+    let rows: String = (0..60).map(|i| format!("| row{i} | x |\n")).collect();
+    let layout = lay(&format!("| Head | y |\n|:--|:--|\n{rows}"), "");
+    assert_eq!(layout.pages.len(), 2);
+    let on_page = |index: usize| -> Vec<&str> {
+        layout.pages[index]
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text(run) => Some(run.text.as_str()),
+                _ => None,
+            })
+            .collect()
+    };
+    let (first, second) = (on_page(0), on_page(1));
+    assert_eq!(first[..3], ["Head", "y", "row0"]);
+    assert_eq!(second[..2], ["Head", "y"]);
+    // Every row appears once, and the header twice.
+    let all = texts(&layout);
+    assert_eq!(
+        all.iter().filter(|text| text.starts_with("row")).count(),
+        60
+    );
+    assert_eq!(all.iter().filter(|text| **text == "Head").count(), 2);
+    // The header sits at the same height on both pages.
+    let head = |index: usize| {
+        layout.pages[index].iter().find_map(|item| match item {
+            Item::Text(run) if run.text == "Head" => Some(run.baseline),
+            _ => None,
+        })
+    };
+    assert_eq!(head(0), head(1));
+}
+
+#[test]
+fn an_image_has_its_own_size_unless_the_style_sets_one() {
+    // 40 by 20 px is 30 by 15 pt.
+    let layout = lay("![box](asset:box)", "");
+    let page = layout.page;
+    assert_eq!(
+        images(&layout),
+        [(page.margin_left, page.margin_top, 30_000, 15_000)]
+    );
+    assert_eq!(layout.images[0].id, "box");
+
+    let layout = lay("![box](asset:box)", "img { width: 60pt; }");
+    assert_eq!(
+        (images(&layout)[0].2, images(&layout)[0].3),
+        (60_000, 30_000)
+    );
+    let layout = lay("![box](asset:box)", "img { height: 5pt; }");
+    assert_eq!(
+        (images(&layout)[0].2, images(&layout)[0].3),
+        (10_000, 5_000)
+    );
+    let layout = lay("![box](asset:box)", "img { width: 50%; height: 10pt; }");
+    let content = page.width - page.margin_left - page.margin_right;
+    assert_eq!(
+        (images(&layout)[0].2, images(&layout)[0].3),
+        (content / 2, 10_000)
+    );
+
+    // 1000 px is 750pt, wider than the page: it shrinks to fit and keeps its shape.
+    let layout = lay("![wide](asset:wide)", "");
+    assert_eq!(
+        (images(&layout)[0].2, images(&layout)[0].3),
+        (content, 45_354)
+    );
+}
+
+#[test]
+fn an_image_sits_on_the_baseline_and_makes_its_line_taller() {
+    let layout = lay(
+        "before ![box](asset:box) after\\\nnext",
+        "img { height: 50pt; }",
+    );
+    let (before, after, next) = (
+        run(&layout, "before"),
+        run(&layout, "after"),
+        run(&layout, "next"),
+    );
+    let image = images(&layout)[0];
+    assert_eq!(before.baseline, after.baseline);
+    assert_eq!(image.1 + image.3, before.baseline);
+    assert_eq!(image.1, layout.page.margin_top);
+    assert!(image.0 > before.x && after.x >= image.0 + image.2);
+    // The next line is a normal line below the tall one.
+    assert_eq!(next.baseline - before.baseline, 15_225);
+}
+
+#[test]
+fn an_image_must_be_an_embedded_image() {
+    assert_eq!(code_of("![x](asset:nope)", ""), "unknown-asset");
+    assert_eq!(
+        code_of("![x](https://example.com/x.png)", ""),
+        "external-image"
+    );
+    assert_eq!(code_of("![x](asset:serif-regular)", ""), "bad-image");
+}
