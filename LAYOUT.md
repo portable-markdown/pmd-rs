@@ -1,0 +1,390 @@
+# PMD style and layout
+
+Status: draft, proposed for PMD 0.2. The `pmd-layout` crate implements it for left-to-right text, without page margin boxes.
+
+This document specifies the `%PMD:style` section and the rules that turn a body and its style into pages. `SPEC.md` specifies the container and the body.
+
+## 1. Goal
+
+Layout is a pure function of the file's bytes and the layout version. Two renderers given the same file produce the same pages, with every line and page break in the same place and every box at the same coordinates.
+
+The guarantee covers geometry, not the colour of each pixel. Renderers may smooth the edges of glyphs and lines differently, and may decode a lossy image with small differences.
+
+Four rules make that possible:
+
+- **Nothing comes from outside the file.** Fonts and images are embedded assets. There are no system fonts and no fallback fonts.
+- **All arithmetic is on integers.** Lengths are whole numbers of units, and every division states how it rounds. Floating point is never used.
+- **Reference data is pinned.** Unicode properties come from Unicode 16.0.0. A later layout version may move to a later Unicode version.
+- **Nothing is worked around.** Where a browser would substitute or guess, PMD reports an error or follows one stated rule.
+
+The layout model is deliberately small: one column of blocks, flowing down pages of one size. Text runs horizontally, from left to right or from right to left. There are no floats, no positioned boxes, no multi-column layout, no footnotes and no vertical text.
+
+### 1.1 Layout version
+
+The rules in this document are layout version 1. The layout version is separate from the file format version, so that a file laid out under older rules can still be verified after the rules change. A file records the layout version it was laid out with in its `%PMD:layout` section, whose encoding is not yet specified.
+
+### 1.2 Who implements what
+
+| Role | What it needs from this document |
+|:--|:--|
+| Reader | Nothing. A program that wants the content parses the body and ignores style. |
+| Compiler | Everything. It runs layout and records the result in the layout section. |
+| Verifier | Everything. It runs layout again and compares the result with the recorded one. |
+| Viewer | Fonts, shaping (section 6.4) and painting. It places lines and boxes where the layout section says, and does not break lines or pages itself. |
+
+## 2. Units
+
+One unit is 1/1000 of a point, and a point is 1/72 of an inch. Every computed length is a whole number of units.
+
+| Written unit | Units |
+|:--|:--|
+| `pt` | 1000 |
+| `in` | 72000 |
+| `px` | 750 |
+| `mm` | 360000/127 |
+| `cm` | 3600000/127 |
+| `em` | The element's computed `font-size`. For `font-size` itself, the parent's. |
+| `%` | A fraction of the reference length given for the property. |
+
+A number has at most four decimal places. A written length is converted exactly and then rounded half up to a whole unit. Unless a rule says otherwise, every division in this document rounds half up.
+
+## 3. Style section
+
+The style section uses CSS syntax and a closed subset of CSS. Anything outside the subset is an error (`bad-style`): an unknown property, an unknown selector form or a value a property does not accept. It is never ignored, because ignoring it would let two renderers disagree.
+
+```css
+@font-face { font-family: "Source Serif"; src: url(asset:serif-regular); font-weight: 400; font-style: normal; }
+@font-face { font-family: "Source Serif"; src: url(asset:serif-bold); font-weight: 700; font-style: normal; }
+
+@page { size: A4; margin: 25mm; @bottom-center { content: counter(page) " / " counter(pages); } }
+
+body { font-family: "Source Serif"; font-size: 11pt; }
+h1.cover { font-size: 28pt; break-after: page; }
+note { border-inline-start: 2pt solid #2e6e5a; padding-inline-start: 10pt; }
+```
+
+### 3.1 Elements
+
+Style applies to a tree of elements built from the body.
+
+| Body construct | Element |
+|:--|:--|
+| The whole body | `body` |
+| Heading of level 1 to 6 | `h1` to `h6` |
+| Paragraph | `p` |
+| Code block | `pre` |
+| Quote | `blockquote` |
+| Bulleted list, ordered list, list item | `ul`, `ol`, `li` |
+| Table, row, header cell, cell | `table`, `tr`, `th`, `td` |
+| Rule | `hr` |
+| Directive, leaf directive | An element named after the directive |
+| Emphasis, strong, code span, link, image | `em`, `strong`, `code`, `a`, `img` |
+
+An element takes its id and classes from its attribute block. A directive may not use the name of another element in this table.
+
+Every element has a fixed role: `em`, `strong`, `code`, `a` and `img` are inline, and every other element is a block. There is no `display` property.
+
+### 3.2 Selectors
+
+A selector is a type (`p`), a class (`.wide`), an id (`#intro`), a compound of those (`h1.cover`), or compounds joined by the descendant combinator (`blockquote p`). Selectors may be grouped with commas. There are no pseudo-classes, pseudo-elements or attribute selectors.
+
+Specificity is counted as in CSS: ids, then classes, then types. Between rules of equal specificity the later one wins. The default stylesheet (section 9) comes before the document's style. There is no `!important`.
+
+### 3.3 Properties
+
+| Property | Values | Inherited |
+|:--|:--|:--|
+| `font-family` | One or more quoted family names, in order of preference | yes |
+| `font-size` | Length, or a percentage of the parent's font size | yes |
+| `font-weight` | `100` to `900` in hundreds, `normal` (400), `bold` (700) | yes |
+| `font-style` | `normal`, `italic` | yes |
+| `font-feature-settings` | `normal`, or a list such as `"tnum", "liga" 0` | yes |
+| `line-height` | A number that multiplies the font size, or a length | yes |
+| `color` | `#rgb` or `#rrggbb` | yes |
+| `direction` | `ltr`, `rtl` | yes |
+| `text-align` | `start`, `end`, `center`, `justify` | yes |
+| `text-indent` | Length | yes |
+| `text-decoration` | `none`, `underline` | yes |
+| `orphans`, `widows` | A whole number of at least 1 | yes |
+| `list-style-type` | `disc`, `decimal`, `none` | yes |
+| `background-color` | A colour, or `transparent` | no |
+| `margin-top`, `margin-bottom` | Length | no |
+| `margin-inline-start`, `margin-inline-end` | Length, or `auto` on a block with a width | no |
+| `padding-top`, `-bottom`, `-inline-start`, `-inline-end` | Length | no |
+| `border-top`, `-bottom`, `-inline-start`, `-inline-end` | `none`, or `<length> solid <colour>` | no |
+| `width` | `auto`, a length, or a percentage of the container's content width | no |
+| `height` | `auto`, or a length. Images only | no |
+| `break-before`, `break-after` | `auto`, `page`, `avoid` | no |
+| `break-inside` | `auto`, `avoid` | no |
+
+`margin` and `padding` are accepted as shorthands, with one value for all four sides, or two values: the first for top and bottom, the second for start and end. `border` sets all four sides.
+
+`direction`, margins, padding, borders, `width` and the break properties apply to blocks only, except that `width` and `height` apply to `img`. Table rows and cells have no margins and no `width`. On a table row, `background-color` is the only one of these properties that applies.
+
+A `line-height` given as a number is inherited as that number, so each element multiplies its own font size.
+
+### 3.4 Start and end
+
+Horizontal properties are named by start and end, not by left and right. An element's start side is the left when its `direction` is `ltr`, and the right when it is `rtl`. There are no left and right properties, so one stylesheet serves both directions.
+
+`direction` is normally set once, on `body`. Positions in the finished layout are physical: they are measured from the top left corner of the page.
+
+### 3.5 Fonts
+
+A font is an embedded asset with the media type `font/ttf` or `font/otf`. An `@font-face` rule names it with `src: url(asset:<id>)` and gives it a family, a weight and a style.
+
+- **Outlines:** TrueType or CFF outlines only. A variable font, a font collection or a colour font is an error (`bad-font`).
+- **Matching:** an element uses the face whose family, weight and style match exactly. Bold and italic are never synthesised. If no listed family has a matching face, it is an error (`no-font`).
+- **Fallback:** for each character, the first family in `font-family` whose matching face has a glyph for it is used. If none has one, it is an error (`missing-glyph`).
+- **Subsetting:** a compiler should subset each font to the glyphs the document uses. Layout does not depend on whether it does.
+
+### 3.6 Pages
+
+`@page` sets `size` and `margin`, which are the same on every page.
+
+- **Physical sides:** page margins and margin boxes use left and right, because paper does not change with the text's direction. `margin` takes one to four lengths, as in CSS.
+- **Size:** `A4`, `A5`, `letter` or `legal`, optionally followed by `landscape`, or two lengths for width and height.
+- **Margin boxes:** `@top-left`, `@top-center`, `@top-right`, `@bottom-left`, `@bottom-center` and `@bottom-right` each hold one line of text. They accept `content` and the inherited text properties.
+- **Content:** a sequence of quoted strings, `counter(page)`, `counter(pages)` and `meta(<key>)`, which gives the first value of that key in the meta section.
+- **First page:** `@page :first` may replace the margin boxes of the first page. It may not change the size or margins.
+
+A margin box's line is centred vertically in its margin. Left boxes start at the content area's left edge, right boxes end at its right edge, and centre boxes are centred on it. Margin boxes never affect the flow of the body.
+
+## 4. Boxes
+
+Each block element produces a box with a content area, padding, a border and margins. The page's content area is the page minus its margins, and it contains the `body` box.
+
+- **Width:** a block's content width is its container's content width minus its own horizontal margins, borders and padding, unless `width` sets it.
+- **Narrow blocks:** a block with a `width` sits at the start side of its container, by the container's direction. Free horizontal space goes to whichever of `margin-inline-start` and `margin-inline-end` is `auto`, and is split equally if both are. Halving rounds down, and the end margin takes the remainder.
+- **Vertical spacing:** the space between two neighbouring blocks is the larger of the first block's `margin-bottom` and the second's `margin-top`.
+- **Trimmed margins:** the `margin-top` of a container's first block and the `margin-bottom` of its last block are dropped. Margins never pass through a container's edge.
+- **Height:** a block's content height is the sum of what it contains. There is no `height` property for blocks.
+
+Borders are drawn inside the box's border area. Backgrounds cover the content and padding areas.
+
+## 5. Images
+
+An image is an embedded asset with the media type `image/png`, `image/jpeg` or `image/svg+xml`. An image whose size cannot be read, or whose width or height is zero, is an error (`bad-image`).
+
+- **Intrinsic size:** one image pixel is 1 `px`. Resolution metadata in the file is ignored.
+- **SVG:** the size comes from the `width` and `height` attributes of the root element, if both are lengths: a number, optionally followed by `px`, `pt`, `in`, `mm` or `cm`. Otherwise it is the width and height of the `viewBox`, in `px`. Numbers are read to six decimal places. An SVG with neither is an error (`bad-image`).
+- **Sizing:** with `width` and `height` both `auto`, the image has its intrinsic size. With one of them set, the other keeps the aspect ratio. With both set, the image is stretched to them. A percentage `width` is a share of the available width.
+- **Available width:** the content width of the image's block. In a table cell, whose width is not yet known when the image is sized, it is the table's available width less the cell's horizontal padding and borders.
+- **Fitting:** an image wider than the available width is scaled down to it, keeping the aspect ratio it has by then.
+- **Rounding:** each of these divisions rounds half up.
+- **Placement:** an image is an inline box that sits on the baseline of its line.
+
+A PNG decodes to the same pixels everywhere. A JPEG may differ by a small amount per pixel between decoders, which does not affect layout.
+
+Which SVG features a renderer must support is not yet specified.
+
+## 6. Text
+
+Text layout applies to the inline content of `p`, `h1` to `h6`, `th`, `td` and `pre`. A list item holds blocks, not text of its own.
+
+### 6.1 Preparing the text
+
+- **Spaces:** a soft break becomes one space. Runs of spaces and tabs collapse to one space. Spaces at the start and end of the block are removed.
+- **Code blocks:** in `pre`, spaces and line ends are kept. A line end forces a new line. A tab advances to the next multiple of eight space widths from the start of the line.
+- **Hard breaks:** a hard break forces a new line.
+
+### 6.2 Scripts in scope
+
+Layout version 1 lays out text in these scripts: Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Han, Hiragana, Katakana and Hangul, with common punctuation, digits and symbols. A character from any other script is an error (`unsupported-script`).
+
+Scripts that need contextual shaping, such as Arabic and Devanagari, and scripts whose line breaking needs a dictionary, such as Thai, are left to a later layout version. The direction rules in section 6.3 already allow for them.
+
+### 6.3 Direction
+
+A block's text can mix left-to-right and right-to-left runs. Each character gets an embedding level from the Unicode bidirectional algorithm (UAX #9). An even level reads from left to right, and an odd level from right to left.
+
+- **Base level:** the block's `direction` sets the paragraph level: 0 for `ltr` and 1 for `rtl`. It is never guessed from the text.
+- **Scope:** the whole block is one paragraph. A hard break is treated as a line separator, and an inline image as an object replacement character (U+FFFC).
+- **Controls:** the Unicode directional marks, embeddings, overrides and isolates in the text are honoured, and take no width.
+- **Elements:** inline elements such as `em`, `a` and `code` have no effect on direction.
+- **Mirroring:** a character at an odd level that has a mirrored counterpart, such as a bracket, is replaced by it before shaping.
+
+A block whose `direction` is `ltr`, and that contains no right-to-left characters and no directional controls, is at level 0 throughout. A renderer can skip this section for it.
+
+### 6.4 Segments and shaping
+
+Break opportunities are found with the Unicode line breaking algorithm (UAX #14) in its default form. A segment is the text between two neighbouring opportunities, including the spaces that end it.
+
+A segment is divided into shaping units. A shaping unit is the longest stretch of a segment with one face, one font size, one script, one embedding level and one set of font features.
+
+Each shaping unit is shaped on its own:
+
+1. Each character maps to a glyph through the face's `cmap` table.
+2. The `GSUB` lookups of the enabled features apply, in lookup order, as the OpenType specification describes.
+3. The `GPOS` lookups of the enabled features apply in the same way.
+
+A unit at an odd level is shaped as right-to-left text, and its glyphs are placed from right to left.
+
+The features enabled by default are `ccmp`, `rlig`, `liga`, `clig`, `calt`, `kern`, `mark` and `mkmk`. `font-feature-settings` adds to or removes from that set. The face's default language system for the script is used. In `pre` and `code`, `liga`, `clig` and `calt` are off by default.
+
+Because units are shaped separately, kerning and ligatures never cross a break opportunity or a change of font. This costs a little typographic quality, and in return a segment's width never depends on what is next to it.
+
+### 6.5 Measuring
+
+A shaping unit's width is the sum of its glyph advances and positioning adjustments in font design units, multiplied by the font size and divided by the face's units per em. That one division rounds half up. A glyph's position inside the unit is computed the same way from the running sum, so rounding errors never accumulate.
+
+A segment's width is the sum of its shaping units. Its trailing spaces are measured separately.
+
+### 6.6 Breaking lines
+
+The available width is the block's content width, less `text-indent` on the first line. The indent is on the start side.
+
+Lines are broken in reading order. Direction has no effect on which segments fall on which line.
+
+Segments are placed in order. A segment is added to the current line if the line's width with it, not counting the segment's trailing spaces, is at most the available width. Otherwise it starts a new line. The first segment on a line is always added, even if it is too wide.
+
+- **Overfull lines:** a segment wider than the available width overflows the block. A compiler reports it as a warning (`overfull-line`). No break is invented inside a segment.
+- **Hanging spaces:** spaces at the end of a line take no width and are not painted.
+- **Soft hyphens:** U+00AD is a break opportunity with no width. If the line breaks there, a hyphen-minus (U+002D) is added to the end of the line, and its width counts when testing whether the segment fits.
+- **Hyphenation:** there is no automatic hyphenation.
+
+### 6.7 Ordering and aligning lines
+
+Once a line's content is chosen, it is put in visual order by rules L1 and L2 of UAX #9: spaces at the end of the line take the paragraph level, and then runs are reversed by level. Shaping units are placed from left to right in that order.
+
+- **Start, end, centre:** the free space goes on the end side, on the start side, or half on each side. Halving rounds down, and the right side takes the remainder.
+- **Justify:** the free space is shared equally among the line's spaces, not counting hanging ones. Sharing rounds down, and the leftmost spaces take one extra unit each until the remainder is used. A line with no spaces, the last line of a block and a line that ends in a forced break are aligned to the start.
+
+### 6.8 Line boxes
+
+Every line of a block has the block's computed `line-height` as its height. The block's primary face is the first family in its `font-family`. Its ascent is the `hhea` ascender and its descent is the size of the `hhea` descender, both scaled to the block's font size.
+
+The spare height is the line height minus the ascent and the descent. The baseline is below the top of the line by half the spare height, rounded down, plus the ascent. Text in other faces or sizes sits on the same baseline and does not change the line's height.
+
+An inline image taller than the space above the baseline makes its line taller by the difference.
+
+An underline is drawn at the position and thickness given by the face's `post` table, scaled to the font size.
+
+## 7. Lists and tables
+
+### 7.1 Lists
+
+A list item is a box that holds the item's blocks. The space between its blocks follows section 4, so an item's first paragraph has no margin above it.
+
+A list item's marker is text in the item's own font: `•` (U+2022) for `disc`, and the item's number followed by a full stop for `decimal`. Numbers count up from the list's start, or from 1 in a bulleted list. With `none` there is no marker.
+
+The marker is laid out as text with the item's direction, in the list's start padding. It ends half an em before the start edge of the item's content, and halving the em rounds down. It sits on the baseline of the item's first line. If the item does not start with a line of text, the marker sits where the baseline of a line of the item's own text would be, at the top of the item.
+
+A marker wider than the space before the item overflows toward the start side. It never moves the item's content.
+
+### 7.2 Tables
+
+A cell is a box with padding and borders, and its content is laid out as text. Columns run from the table's start side, so the first column is on the right in a right-to-left table.
+
+A column's alignment in the body replaces the `text-align` its cells would inherit. A rule that sets `text-align` on the cell itself overrides the column's alignment. The body's left and right alignment mean start and end.
+
+Each column has a minimum width and a maximum width:
+
+- **Minimum:** the widest segment in any of its cells, plus that cell's horizontal padding and borders. A segment that ends in a soft hyphen counts with the hyphen it would show.
+- **Maximum:** the widest line of any of its cells when the content is broken only at forced breaks, plus that cell's horizontal padding and borders. It is never less than the minimum.
+
+Let `W` be the table's `width`, or the container's content width if it is `auto`. Column widths are then:
+
+1. **Everything fits:** if the maximums sum to at most `W`, each column gets its maximum. If the table's `width` is not `auto`, the remaining space is shared among columns in proportion to their maximums, or equally if every maximum is zero.
+2. **Some wrapping:** otherwise, if the minimums sum to at most `W`, each column starts at its minimum, and its room is its maximum minus its minimum. The space left is `W` minus the minimums. While some unsettled column's room is at most the space left divided by the number of unsettled columns, rounded down, every such column is settled at its maximum, and its room is taken from the space left. The columns still unsettled then share the space left in proportion to their rooms. This keeps a short column on one line next to a column of long text.
+3. **Too wide:** otherwise each column gets its minimum, the table overflows, and a compiler reports a warning (`overfull-line`).
+
+Shares round down, and the first columns take one extra unit each until the remainder is used.
+
+The table's content width is the sum of its column widths, so a table whose `width` is `auto` is only as wide as its columns need. It is then placed like any block with a width (section 4): `auto` margins centre it.
+
+A row is as tall as its tallest cell, and every cell in it is that tall. Cell content is aligned to the top of the row. Cells sit side by side with no gap and no overlap. Each cell draws its borders inside its own box, so two borders on a shared edge lie next to each other and are not merged.
+
+To rule a grid with single lines, give the cells a top and a start border and the table a bottom and an end border:
+
+```css
+th, td { border-top: 0.5pt solid #000; border-inline-start: 0.5pt solid #000; }
+table { border-bottom: 0.5pt solid #000; border-inline-end: 0.5pt solid #000; }
+```
+
+## 8. Pagination
+
+Because every page has the same content width, the body is first laid out as one continuous column. The column is then cut into pages. Where a block sits in the column never depends on which page it lands on.
+
+### 8.1 Where a cut may fall
+
+A cut may fall:
+
+- between two neighbouring blocks;
+- between two lines of a paragraph, heading, list item or code block;
+- between two rows of a table.
+
+A cut may not fall:
+
+- inside a line, an image or a table row;
+- inside an element with `break-inside: avoid`;
+- after an element with `break-after: avoid`, or before one with `break-before: avoid`;
+- between a table's header row and the row after it;
+- between lines where it would leave fewer than `orphans` lines of the block before the cut, or fewer than `widows` after it.
+
+A cut must fall before an element with `break-before: page` and after one with `break-after: page`.
+
+### 8.2 Choosing cuts
+
+Starting from the top of the content that remains, the page ends at the first forced cut, if the content up to it fits the page's content height. Otherwise it ends at the last permitted cut at which the content fits.
+
+If no permitted cut fits, the page ends at the first permitted cut and overflows. A compiler reports this as a warning (`overfull-page`).
+
+### 8.3 At a cut
+
+- **Spacing:** the margin between blocks at a cut is dropped on both sides. Margins stay dropped until something on the page has height, so an empty block at the top of a page, such as a `page-break` directive, does not push the content below it down.
+- **Split containers:** a container split by a cut keeps its side borders, padding and background on both pages. Its top and bottom borders and padding appear only at its real start and end.
+- **Tables:** the header row is repeated at the top of each continuation, and its height counts toward that page.
+- **Remaining space:** pages are not stretched. Space left over stays at the bottom.
+
+## 9. Default stylesheet
+
+```css
+@page { size: A4; margin: 25mm; }
+
+body { font-size: 11pt; font-weight: 400; font-style: normal; line-height: 1.4; color: #000;
+       direction: ltr; text-align: start; text-indent: 0; orphans: 2; widows: 2; list-style-type: disc; }
+
+p, pre, blockquote, ul, ol, table, figure, note { margin-top: 0.8em; margin-bottom: 0.8em; }
+
+h1 { font-size: 2em; }
+h2 { font-size: 1.5em; }
+h3 { font-size: 1.2em; }
+h4, h5, h6 { font-size: 1em; }
+h1, h2, h3, h4, h5, h6 { font-weight: 700; line-height: 1.2; margin-top: 1.4em; margin-bottom: 0.6em;
+                         break-after: avoid; break-inside: avoid; }
+
+strong, th { font-weight: 700; }
+em { font-style: italic; }
+a { text-decoration: underline; }
+pre { direction: ltr; }
+
+blockquote { margin-inline-start: 1.5em; }
+ul, ol { padding-inline-start: 1.5em; }
+ul { list-style-type: disc; }
+ol { list-style-type: decimal; }
+li, li p, li ul, li ol { margin-top: 0.25em; margin-bottom: 0.25em; }
+
+th, td { padding: 0.25em 0.5em; }
+hr { border-top: 0.5pt solid #000; margin-top: 1.2em; margin-bottom: 1.2em; }
+
+figure { break-inside: avoid; }
+page-break { break-before: page; }
+```
+
+`figure`, `note` and `page-break` are directive names. The body dialect gives them no meaning, and these rules give them conventional styling.
+
+The default stylesheet sets no `font-family`. A document's style must set one, and must embed the faces its text uses: regular, and bold and italic wherever the body uses them.
+
+## 10. Open questions
+
+- **Shaping reference:** section 6.4 leans on the OpenType specification, which leaves some behaviour to implementations. Until there is a conformance suite, the reference implementation's output is the tie-breaker.
+- **More scripts:** Arabic, which needs letter joining; other contextual scripts such as Devanagari; and dictionary-broken scripts such as Thai.
+- **Isolating inline elements:** whether `code` and `a` should be isolated from the direction of the text around them by default.
+- **Line breaking quality:** first-fit breaking is simple and fast, but an optimal method gives better justified text. So would hyphenation, at the cost of shipping dictionaries.
+- **Monospace code:** whether `pre` and `code` should require their own `font-family`.
+- **A modern image format:** JPEG XL or WebP as an option beside PNG and JPEG, for smaller files. Either adds a decoder to every viewer and a conversion step to PDF export.
+- **SVG profile:** the subset of SVG a renderer must paint identically.
+- **Page references:** "see page 12" needs the page number during layout, which this model does not allow.
+- **Footnotes and floats:** both break the rule that a block's position never depends on its page.
+- **Layout section:** how the computed lines, boxes and pages are recorded, including the visual order of runs on each line.
