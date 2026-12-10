@@ -1,0 +1,136 @@
+# Portable Markdown (PMD) 0.1
+
+Status: draft. Anything here may change before 1.0.
+
+A PMD file is one UTF-8 text file that holds a document's content, styles, assets, page layout and signature. A program reads its structure directly, with no extraction step, and a person can read the raw text.
+
+Version 0.1 specifies the container and the body dialect. The style, layout and signature sections are reserved: a 0.1 parser keeps their text and does not interpret it.
+
+## 1. Encoding
+
+- UTF-8, with no byte order mark.
+- Lines end with LF. A carriage return anywhere in the file is an error.
+- The file extension is `.pmd`.
+
+## 2. Container
+
+```
+%PMD-0.1
+%PMD:meta
+title: Example
+%PMD:body
+# Example
+
+Hello.
+%PMD:end
+```
+
+The first line is `%PMD-<major>.<minor>`. After it, every line that begins with `%PMD:` is a section marker, wherever it appears. Sections can therefore be found without parsing what is inside them. A section's content is the lines between its marker and the next marker.
+
+Sections appear in this order:
+
+| Marker | Required | Content |
+|:--|:--|:--|
+| `%PMD:meta` | yes | Metadata |
+| `%PMD:body` | yes | The document |
+| `%PMD:style` | no | Reserved |
+| `%PMD:asset <id> <media-type> <encoding>` | no, repeatable | One embedded file |
+| `%PMD:layout` | no | Reserved |
+| `%PMD:signature <arguments>` | no | Reserved |
+| `%PMD:end` | yes | Nothing. It is the last line, followed by a newline |
+
+No content line may begin with `%PMD:`. In body text, write `\%PMD:`.
+
+### 2.1 Meta
+
+One `key: value` entry per line. A key matches `[a-z][a-z0-9-]*`. A value is the rest of the line, trimmed, and is not empty. Keys may repeat, and order is kept.
+
+Conventional keys are `title`, `author` (one entry per author), `date` (ISO 8601) and `lang` (BCP 47).
+
+### 2.2 Assets
+
+An asset id matches `[a-z0-9][a-z0-9._-]*` and is unique in the file. The encoding is one of:
+
+- `utf8`: the content is the asset's text, as written.
+- `base64`: standard alphabet, padded. Line breaks are ignored.
+
+The body refers to an asset as `asset:<id>`.
+
+## 3. Body
+
+The body is a strict subset of CommonMark, plus tables, attributes and directives. Every body has exactly one reading. Where Markdown habits commonly produce something other than what the author meant, PMD reports an error instead of guessing.
+
+### 3.1 Blocks
+
+A block starts at the first column of its container. Blank lines separate blocks.
+
+| Block | Syntax |
+|:--|:--|
+| Heading | `#` to `######`, a space, then text. An attribute block may end the line. |
+| Paragraph | Consecutive lines of text. |
+| Code block | Three or more backticks and an optional info string, closed by a line of the same number of backticks. |
+| Quote | Lines beginning with `>`. The content is blocks. |
+| Bulleted list | Items beginning with `- `. |
+| Ordered list | Items beginning with one to nine digits and `. `. The first number is the list's start. |
+| Table | Rows that start and end with a pipe. The second row is a delimiter row such as `\|:--\|--:\|`, which sets the column count and alignment. |
+| Rule | A line that is exactly `---`. |
+| Directive | `::: name {attributes}`, closed by a line of three or more colons. The content is blocks. Directives nest. |
+| Leaf directive | `:: name {attributes}` on one line, with no content. |
+
+Rules that differ from CommonMark:
+
+- **List items:** content after the first line is indented by exactly the width of the item's marker: two spaces under `- `, three under `1. `. There is no lazy continuation.
+- **Indentation:** any other indented line is an error (`bad-indent`). There are no indented code blocks.
+- **List markers:** a line beginning with `* ` or `+ ` is an error (`bad-list-marker`).
+- **Paragraphs:** a paragraph ends at a blank line or at the start of any other block. An ordered list interrupts a paragraph only if it starts at 1.
+- **Tables:** every row has the same number of cells as the delimiter row. Write a literal pipe in a cell as `\|`.
+
+Directive names match `[a-z][a-z0-9-]*`. The set is open, and 0.1 assigns no meaning to any name. The samples use `figure`, `note` and `page-break`.
+
+### 3.2 Attributes
+
+`{#id .class key=value key="quoted value"}`. At most one id. Keys are unique. In a quoted value, `\"` and `\\` are escapes. A heading's trailing block that is not valid attribute syntax is part of the heading's text.
+
+### 3.3 Inlines
+
+| Inline | Syntax |
+|:--|:--|
+| Emphasis | `*text*` |
+| Strong | `**text**` |
+| Code | Text between runs of the same number of backticks. |
+| Link | `[text](target)` |
+| Image | `![alternative text](asset:id)` |
+| Hard break | A backslash at the end of a line. |
+| Escape | A backslash before any ASCII punctuation character. |
+
+- **Emphasis:** a run of asterisks can open if the next character is not whitespace, and can close if the previous one is not. Runs pair by CommonMark's delimiter algorithm, including its rule of three. Unpaired asterisks are text.
+- **Targets:** a target contains no whitespace and has no title. Parentheses in it are balanced, nested at most eight deep, or escaped.
+- **Precedence:** code spans bind tightest, then links and images, then emphasis.
+- **Line ends:** a line end inside a paragraph is a soft break. Spaces around it are dropped.
+
+### 3.4 Not in 0.1
+
+Raw HTML, setext headings, `~~~` fences, `_` emphasis, link titles, reference links, autolinks, footnotes, strikethrough, task lists and math. Text that uses their syntax is read as plain text.
+
+## 4. Validity
+
+A file that parses is valid when all of these also hold:
+
+- **Ids:** no two headings or directives share an id (`duplicate-id`).
+- **Images:** every image target is `asset:<id>` (`external-image`).
+- **Assets:** every `asset:<id>` target names an asset in the file (`unknown-asset`), and every base64 asset decodes (`bad-base64`).
+- **Internal links:** every `#id` target names an id in the body (`unknown-id`).
+- **Other links:** every other target has a URL scheme (`relative-link`).
+
+## 5. Limits
+
+- Quotes, list items and directives nest at most 32 deep (`too-deep`).
+- Emphasis and links nest at most 32 deep. Deeper markers are text.
+
+## 6. Open questions
+
+- **Name:** "Portable Markdown", PMD for short, with the extension `.pmd`. Other formats have used the extension, among them Adobe PageMaker documents, so the first line of the file identifies a PMD file, not the extension alone.
+- **Binary assets:** base64 adds a third to their size. A binary tail after the text would be smaller, but the file would no longer be plain text.
+- **Canonical form:** the exact bytes a signature covers.
+- **Style and layout:** `LAYOUT.md` is a draft of the style language and layout rules, proposed for 0.2.
+- **Layout lock:** how recorded line and page breaks are encoded.
