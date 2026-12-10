@@ -45,7 +45,18 @@ No content line may begin with `%PMD:`. In body text, write `\%PMD:`.
 
 One `key: value` entry per line. A key matches `[a-z][a-z0-9-]*`. A value is the rest of the line, trimmed, and is not empty. Keys may repeat, and order is kept.
 
-Conventional keys are `title`, `author` (one entry per author), `date` (ISO 8601) and `lang` (BCP 47).
+These keys have a fixed meaning. Any other key may be used, and has none.
+
+| Key | Value | Entries |
+|:--|:--|:--|
+| `title` | The document's title. | At most one |
+| `author` | One author. | Any number, one per author |
+| `date` | The date of the document: `YYYY-MM-DD`, optionally followed by a time and a zone, as in `2026-10-05T14:30:00Z` or `2026-10-05T14:30:00+02:00`. | At most one |
+| `lang` | The language of the body, as a language tag such as `en` or `pt-BR`. | At most one |
+| `subject` | What the document is about, in a sentence. | At most one |
+| `keyword` | One keyword or phrase. | Any number, one per keyword |
+
+A date is a real calendar date. A time needs a zone. A language tag is checked for its shape only: two or three letters, then any number of parts of one to eight letters or digits, each after a hyphen.
 
 ### 2.2 Assets
 
@@ -119,6 +130,7 @@ A file that parses is valid when all of these also hold:
 - **Ids:** no two headings or directives share an id (`duplicate-id`).
 - **Images:** every image target is `asset:<id>` (`external-image`).
 - **Assets:** every `asset:<id>` target names an asset in the file (`unknown-asset`), and every base64 asset decodes (`bad-base64`).
+- **Meta:** a key that allows one entry has at most one, a `date` is a date, and a `lang` is a language tag (`bad-meta`).
 - **Internal links:** every `#id` target names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).
 

@@ -4,12 +4,14 @@ use crate::ast::{Block, BlockKind, Document, Inline};
 use crate::error::Error;
 
 /// Checks the rules that need the whole document: ids are unique, links and
-/// images point at something inside the file, and assets decode.
+/// images point at something inside the file, assets decode, and the meta
+/// keys that have a meaning hold what they should.
 pub fn check(doc: &Document<'_>) -> Vec<Error> {
     let mut errors = Vec::new();
     let mut ids = HashSet::new();
     collect_ids(&doc.body, &mut ids, &mut errors);
     let mut checker = Checker { doc, ids, errors };
+    checker.meta();
     checker.blocks(&doc.body);
     for asset in &doc.assets {
         if let Err(e) = asset.bytes() {
@@ -55,6 +57,31 @@ struct Checker<'d, 'a> {
 }
 
 impl<'d> Checker<'d, '_> {
+    /// Section 2.1: the keys with a fixed meaning.
+    fn meta(&mut self) {
+        let mut seen: Vec<&str> = Vec::new();
+        for (index, (key, value)) in self.doc.meta.iter().enumerate() {
+            // The meta marker is line 2, and every line after it is one entry.
+            let line = 3 + index;
+            let single = matches!(*key, "title" | "date" | "lang" | "subject");
+            let problem = if single && seen.contains(key) {
+                Some(format!("`{key}` may appear only once"))
+            } else if *key == "date" && !is_date(value) {
+                Some(format!("`{value}` is not a date such as `2026-10-05`"))
+            } else if *key == "lang" && !is_language_tag(value) {
+                Some(format!(
+                    "`{value}` is not a language tag such as `en` or `pt-BR`"
+                ))
+            } else {
+                None
+            };
+            if let Some(message) = problem {
+                self.errors.push(Error::new(line, "bad-meta", message));
+            }
+            seen.push(key);
+        }
+    }
+
     fn blocks(&mut self, blocks: &'d [Block]) {
         for block in blocks {
             match &block.kind {
@@ -117,6 +144,62 @@ impl<'d> Checker<'d, '_> {
     }
 }
 
+/// A language tag, checked for its shape only: two or three letters, then
+/// parts of one to eight letters or digits, each after a hyphen.
+pub(crate) fn is_language_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let primary = parts.next().unwrap_or("");
+    matches!(primary.len(), 2 | 3)
+        && primary.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|part| {
+            matches!(part.len(), 1..=8) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+/// `YYYY-MM-DD`, alone or followed by `Thh:mm:ss` and `Z` or `+hh:mm`.
+fn is_date(value: &str) -> bool {
+    // Reads `digits` digits at the start of `s`.
+    fn number(s: &str, digits: usize) -> Option<(u32, &str)> {
+        let (head, rest) = s.split_at_checked(digits)?;
+        let all_digits = head.bytes().all(|b| b.is_ascii_digit());
+        all_digits
+            .then(|| head.parse().ok())
+            .flatten()
+            .map(|n| (n, rest))
+    }
+    fn parse(s: &str) -> Option<()> {
+        let (year, s) = number(s, 4)?;
+        let (month, s) = number(s.strip_prefix('-')?, 2)?;
+        let (day, s) = number(s.strip_prefix('-')?, 2)?;
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => 28 + u32::from(leap),
+            _ => return None,
+        };
+        if !(1..=days).contains(&day) {
+            return None;
+        }
+        if s.is_empty() {
+            return Some(());
+        }
+        let (hour, s) = number(s.strip_prefix('T')?, 2)?;
+        let (minute, s) = number(s.strip_prefix(':')?, 2)?;
+        let (second, s) = number(s.strip_prefix(':')?, 2)?;
+        if hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+        if s == "Z" {
+            return Some(());
+        }
+        let (hour, s) = number(s.strip_prefix(['+', '-'])?, 2)?;
+        let (minute, s) = number(s.strip_prefix(':')?, 2)?;
+        (hour <= 23 && minute <= 59 && s.is_empty()).then_some(())
+    }
+    parse(value).is_some()
+}
+
 fn has_scheme(target: &str) -> bool {
     target.split_once(':').is_some_and(|(scheme, _)| {
         scheme
@@ -132,6 +215,51 @@ fn has_scheme(target: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::{check, parse};
+
+    fn meta_codes(meta: &str) -> Vec<(&'static str, usize)> {
+        let src = format!("%PMD-0.1\n%PMD:meta\n{meta}\n%PMD:body\ntext\n%PMD:end\n");
+        check(&parse(&src).unwrap())
+            .into_iter()
+            .map(|e| (e.code, e.line))
+            .collect()
+    }
+
+    #[test]
+    fn meta_keys_with_a_meaning_are_checked() {
+        let good = "title: T\nauthor: A\nauthor: B\ndate: 2024-02-29\nlang: pt-BR\nsubject: S\nkeyword: a\nkeyword: b\nother: x\nother: y";
+        assert_eq!(meta_codes(good), []);
+        assert_eq!(meta_codes("date: 2026-10-05T14:30:00Z"), []);
+        assert_eq!(meta_codes("date: 2026-10-05T14:30:00+02:00"), []);
+        assert_eq!(meta_codes("lang: zh-Hant-TW"), []);
+
+        assert_eq!(
+            meta_codes("title: A\nauthor: B\ntitle: C"),
+            [("bad-meta", 5)]
+        );
+        for bad in [
+            "5 October 2026",
+            "2026-10",
+            "2026-13-01",
+            "2025-02-29",
+            "2026-10-05T14:30:00",
+            "2026-10-05 14:30:00Z",
+            "2026-10-05T24:00:00Z",
+            "２０２６-10-05",
+        ] {
+            assert_eq!(
+                meta_codes(&format!("date: {bad}")),
+                [("bad-meta", 3)],
+                "{bad}"
+            );
+        }
+        for bad in ["english", "e", "en_US", "en-", "en-toolongsubtag"] {
+            assert_eq!(
+                meta_codes(&format!("lang: {bad}")),
+                [("bad-meta", 3)],
+                "{bad}"
+            );
+        }
+    }
 
     fn codes(body: &str, tail: &str) -> Vec<(&'static str, usize)> {
         let src = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n{body}\n{tail}%PMD:end\n");
