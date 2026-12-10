@@ -3,22 +3,23 @@
 use pmd_parser::{Document, Error};
 use pmd_style::{ContentPart, MarginPosition, Page, Stylesheet, TextAlign};
 
-use crate::Item;
 use crate::fonts::Fonts;
 use crate::text::{self, ParaBuilder, Problem, Shaper};
+use crate::{Item, PageNumber};
 
 /// Adds the margin boxes to every page. They are painted after the body and
 /// do not move it, so the number of pages is already final.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     doc: &Document<'_>,
     sheet: &Stylesheet,
     fonts: &Fonts,
     shaper: &mut Shaper,
     page: Page,
+    numbers: &[PageNumber],
     pages: &mut [Vec<Item>],
     warnings: &mut Vec<Error>,
 ) -> Result<(), Error> {
-    let total = pages.len() as u64;
     let left = page.margin_left;
     let content_width = page.width - page.margin_left - page.margin_right;
     // The rule of each box that was already reported as too wide.
@@ -36,8 +37,15 @@ pub(crate) fn paint(
             for part in &margin_box.content {
                 match part {
                     ContentPart::Text(text) => content.push_str(text),
-                    ContentPart::Page(style) => content.push_str(&style.format(index as u64 + 1)),
-                    ContentPart::Pages(style) => content.push_str(&style.format(total)),
+                    // Without a style of its own, a counter is written as the page's label is.
+                    ContentPart::Page(style) => {
+                        let style = style.unwrap_or(numbers[index].style);
+                        content.push_str(&style.format(numbers[index].number))
+                    }
+                    ContentPart::Pages(style) => {
+                        let style = style.unwrap_or(numbers[index].style);
+                        content.push_str(&style.format(numbers[index].last))
+                    }
                     ContentPart::Meta(key) => {
                         content.push_str(doc.meta_value(key).ok_or_else(|| {
                             let message = format!("the meta section has no `{key}`");

@@ -44,6 +44,9 @@ pub(crate) struct Para {
     changes: Vec<(usize, usize)>,
     /// Byte offsets of the placeholders of inline images, in order.
     images: Vec<(usize, Placed)>,
+    /// The ids of inline elements, each with the byte offset where the
+    /// element starts, in order.
+    anchors: Vec<(usize, String)>,
 }
 
 /// Builds a [`Para`], applying the space rules of section 6.1.
@@ -59,6 +62,7 @@ impl ParaBuilder {
             spans: Vec::new(),
             changes: Vec::new(),
             images: Vec::new(),
+            anchors: Vec::new(),
         };
         Self { para, preformatted }
     }
@@ -99,6 +103,13 @@ impl ParaBuilder {
     pub fn image(&mut self, span: usize, placed: Placed) {
         self.para.images.push((self.para.text.len(), placed));
         self.append(span, OBJECT);
+    }
+
+    /// Marks the place where an inline element with an id starts.
+    pub fn anchor(&mut self, id: &str) {
+        self.para
+            .anchors
+            .push((self.para.text.len(), id.to_string()));
     }
 
     fn append(&mut self, span: usize, ch: char) {
@@ -268,6 +279,8 @@ struct Unit {
 
 /// The text between two break opportunities.
 struct Segment {
+    /// Where the segment's text ends, spaces included.
+    end: usize,
     units: Vec<Unit>,
     /// Width without the trailing spaces.
     width: Units,
@@ -400,6 +413,7 @@ fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segme
         let width = units.iter().map(|unit| unit.width).sum();
         let forced = line_end || opportunity == BreakOpportunity::Mandatory;
         out.push(Segment {
+            end,
             units,
             width,
             spaces,
@@ -532,15 +546,34 @@ impl Prepared {
             lines: Vec::new(),
             overfull: false,
         };
+        let anchor = |id: &str| Item::Anchor {
+            x,
+            y: 0,
+            id: id.to_string(),
+        };
         if self.segments.is_empty() {
+            // Section 4.1: ids in a block with no text sit on a line of no height.
+            if !self.para.anchors.is_empty() {
+                block.lines.push(LineBox {
+                    height: 0,
+                    baseline: 0,
+                    items: self.para.anchors.iter().map(|(_, id)| anchor(id)).collect(),
+                });
+            }
             return Ok(block);
         }
         let line_height = style.line_height();
         let base = baseline(style, fonts)?;
-        for (index, line) in break_lines(&self.segments, width, style.text_indent)
-            .iter()
-            .enumerate()
-        {
+        let lines = break_lines(&self.segments, width, style.text_indent);
+        let mut anchors = self.para.anchors.iter().peekable();
+        for (index, line) in lines.iter().enumerate() {
+            // The ids of the elements that start on this line come first.
+            let line_end = self.segments[line.segments.end - 1].end;
+            let last_line = index + 1 == lines.len();
+            let mut marks = Vec::new();
+            while let Some((_, id)) = anchors.next_if(|(at, _)| *at < line_end || last_line) {
+                marks.push(anchor(id));
+            }
             let indent = if index == 0 { style.text_indent } else { 0 };
             let free = width - indent - line.natural;
             block.overfull |= free < 0;
@@ -569,18 +602,18 @@ impl Prepared {
                 .max()
                 .unwrap_or(0);
             let extra = (tallest - base).max(0);
-            let items = self.place(
+            marks.extend(self.place(
                 inner,
                 line.hyphen,
                 x + indent + offset,
                 base + extra,
                 stretch,
                 fonts,
-            );
+            ));
             block.lines.push(LineBox {
                 height: line_height + extra,
                 baseline: base + extra,
-                items,
+                items: marks,
             });
         }
         Ok(block)

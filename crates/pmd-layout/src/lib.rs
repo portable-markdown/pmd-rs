@@ -12,16 +12,21 @@ mod margins;
 mod svg;
 mod text;
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use pmd_parser::{Document, Error};
-use pmd_style::{Cascade, Page, Rgb, Stylesheet, Units};
+use pmd_style::{Cascade, CounterStyle, Page, Rgb, Stylesheet, Units};
 
 pub use fonts::Fonts;
 pub use images::Image;
 
 /// The layout rules this crate implements.
 pub const LAYOUT_VERSION: u32 = 1;
+
+/// How many times layout may run before the page references must have
+/// settled: section 8.4 of `LAYOUT.md`.
+const MAX_PASSES: usize = 8;
 
 /// One glyph of a run. `x` and `y` are offsets from the run's origin on the
 /// baseline, with `y` pointing up.
@@ -65,15 +70,30 @@ pub enum Item {
         height: Units,
         image: usize,
     },
+    /// The place of the element with this id. Nothing is painted for it.
+    Anchor {
+        x: Units,
+        y: Units,
+        id: String,
+    },
 }
 
 impl Item {
     pub(crate) fn shift_down(&mut self, by: Units) {
         match self {
-            Item::Rect { y, .. } | Item::Image { y, .. } => *y += by,
+            Item::Rect { y, .. } | Item::Image { y, .. } | Item::Anchor { y, .. } => *y += by,
             Item::Text(run) => run.baseline += by,
         }
     }
+}
+
+/// The number of a page, how it is written, and the number of the last page
+/// that is numbered in one run with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageNumber {
+    pub number: u64,
+    pub style: CounterStyle,
+    pub last: u64,
 }
 
 /// A document laid out into pages.
@@ -81,6 +101,8 @@ pub struct Layout {
     pub page: Page,
     /// The items of each page, in painting order.
     pub pages: Vec<Vec<Item>>,
+    /// The label of each page: its number as the document writes it.
+    pub labels: Vec<String>,
     /// Problems that do not stop layout, such as a line wider than its block.
     pub warnings: Vec<Error>,
     /// The images the pages use. An [`Item::Image`] names one by its index.
@@ -92,6 +114,95 @@ pub struct Layout {
 pub fn layout(doc: &Document<'_>) -> Result<Layout, Error> {
     let sheet = Stylesheet::new(doc.style)?;
     let fonts = Fonts::load(doc, &sheet)?;
+    let mut shaper = text::Shaper::default();
+    // Section 8.4: the label each page reference shows, as the pass before found it.
+    let mut refs: HashMap<String, String> = HashMap::new();
+    let mut unsettled = 0;
+    for _ in 0..MAX_PASSES {
+        let pass = lay_out_once(doc, &sheet, &fonts, &mut shaper, &refs)?;
+        let changed = pass
+            .refs
+            .iter()
+            .find(|(id, label, _)| refs.get(id) != Some(label));
+        let Some((_, _, line)) = changed else {
+            return Ok(Layout {
+                page: sheet.page,
+                pages: pass.pages,
+                labels: pass.labels,
+                warnings: pass.warnings,
+                images: pass.images,
+                fonts,
+            });
+        };
+        unsettled = *line;
+        refs = pass
+            .refs
+            .into_iter()
+            .map(|(id, label, _)| (id, label))
+            .collect();
+    }
+    Err(Error::new(
+        unsettled,
+        "unstable-reference",
+        format!("the page references did not settle in {MAX_PASSES} passes"),
+    ))
+}
+
+/// What one pass of layout gives.
+struct Pass {
+    pages: Vec<Vec<Item>>,
+    labels: Vec<String>,
+    warnings: Vec<Error>,
+    images: Vec<Image>,
+    /// For each page reference: the id it names, the label of the page that
+    /// id is on, and the line of the reference.
+    refs: Vec<(String, String, usize)>,
+}
+
+/// Numbers the pages: section 3.7. `starts` holds the first row of each block
+/// that has a `page-label`, in the order of the body.
+fn number_pages(
+    pages: &[std::ops::Range<usize>],
+    starts: &[(usize, pmd_style::PageLabel)],
+) -> Vec<PageNumber> {
+    let mut numbers: Vec<PageNumber> = Vec::with_capacity(pages.len());
+    // The first page of each run of numbers.
+    let mut runs = vec![0];
+    let mut starts = starts.iter().peekable();
+    let (mut style, mut number) = (CounterStyle::Decimal, 1);
+    for (index, rows) in pages.iter().enumerate() {
+        let mut restarted = false;
+        while let Some((_, label)) = starts.next_if(|(row, _)| *row < rows.end) {
+            (style, number) = (label.style, label.start);
+            restarted = true;
+        }
+        if restarted && index > 0 {
+            runs.push(index);
+        }
+        numbers.push(PageNumber {
+            number,
+            style,
+            last: number,
+        });
+        number += 1;
+    }
+    runs.push(numbers.len());
+    for run in runs.windows(2) {
+        let last = numbers[run[1] - 1].number;
+        numbers[run[0]..run[1]]
+            .iter_mut()
+            .for_each(|page| page.last = last);
+    }
+    numbers
+}
+
+fn lay_out_once(
+    doc: &Document<'_>,
+    sheet: &Stylesheet,
+    fonts: &Fonts,
+    shaper: &mut text::Shaper,
+    refs: &HashMap<String, String>,
+) -> Result<Pass, Error> {
     let page = sheet.page;
     let area = flow::Area {
         x: page.margin_left,
@@ -99,25 +210,34 @@ pub fn layout(doc: &Document<'_>) -> Result<Layout, Error> {
     };
     let content_height = page.height - page.margin_top - page.margin_bottom;
 
-    let mut flow = flow::Flow::new(doc, &fonts, Cascade::new(&sheet));
+    let mut flow = flow::Flow::new(
+        doc,
+        fonts,
+        Cascade::new(sheet),
+        std::mem::take(shaper),
+        refs,
+    );
     flow.body(area)?;
     let flow::Flow {
         mut rows,
         mut decos,
         mut warnings,
         images,
-        mut shaper,
+        shaper: used,
+        labels,
+        wanted,
         ..
     } = flow;
+    *shaper = used;
 
     // Outer boxes are painted before the boxes inside them.
     decos.sort_by_key(|deco| (deco.rows.start, std::cmp::Reverse(deco.rows.end)));
 
     let mut pages = Vec::new();
-    for (number, (range, overfull)) in flow::paginate(&rows, content_height)
-        .into_iter()
-        .enumerate()
-    {
+    let cuts = flow::paginate(&rows, content_height);
+    let ranges: Vec<_> = cuts.iter().map(|(range, _)| range.clone()).collect();
+    let numbers = number_pages(&ranges, &labels);
+    for (number, (range, overfull)) in cuts.into_iter().enumerate() {
         if overfull {
             warnings.push(Error::new(
                 0,
@@ -181,7 +301,12 @@ pub fn layout(doc: &Document<'_>) -> Result<Layout, Error> {
             );
         }
         if let Some(header) = header {
-            for mut item in rows[header].items.clone() {
+            // The header's ids stay where the header first is.
+            let painted = rows[header]
+                .items
+                .iter()
+                .filter(|item| !matches!(item, Item::Anchor { .. }));
+            for mut item in painted.cloned() {
                 item.shift_down(page.margin_top);
                 items.push(item);
             }
@@ -204,21 +329,54 @@ pub fn layout(doc: &Document<'_>) -> Result<Layout, Error> {
     if pages.is_empty() {
         pages.push(Vec::new());
     }
+    let numbers = if numbers.is_empty() {
+        vec![PageNumber {
+            number: 1,
+            style: CounterStyle::Decimal,
+            last: 1,
+        }]
+    } else {
+        numbers
+    };
+    let labels: Vec<String> = numbers
+        .iter()
+        .map(|page| page.style.format(page.number))
+        .collect();
+
+    // The page each id is on.
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    for (index, items) in pages.iter().enumerate() {
+        for item in items {
+            if let Item::Anchor { id, .. } = item {
+                places.entry(id).or_insert(index);
+            }
+        }
+    }
+    let mut found = Vec::with_capacity(wanted.len());
+    for (id, line) in wanted {
+        let Some(&index) = places.get(id.as_str()) else {
+            let message = format!("nothing in the document has the id `{id}`");
+            return Err(Error::new(line, "unknown-id", message));
+        };
+        found.push((id, labels[index].clone(), line));
+    }
+
     margins::paint(
         doc,
-        &sheet,
-        &fonts,
-        &mut shaper,
+        sheet,
+        fonts,
+        shaper,
         page,
+        &numbers,
         &mut pages,
         &mut warnings,
     )?;
-    Ok(Layout {
-        page,
+    Ok(Pass {
         pages,
+        labels,
         warnings,
         images: images.list,
-        fonts,
+        refs: found,
     })
 }
 
@@ -251,10 +409,11 @@ impl Layout {
         for (number, items) in self.pages.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "page {} {} {}",
+                "page {} {} {} {:?}",
                 number + 1,
                 self.page.width,
-                self.page.height
+                self.page.height,
+                self.labels[number]
             );
             for item in items {
                 match item {
@@ -293,6 +452,9 @@ impl Layout {
                         image,
                     } => {
                         let _ = writeln!(out, "image {x} {y} {width} {height} {image}");
+                    }
+                    Item::Anchor { x, y, id } => {
+                        let _ = writeln!(out, "anchor {x} {y} {id:?}");
                     }
                 }
             }

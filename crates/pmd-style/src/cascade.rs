@@ -179,6 +179,7 @@ fn apply(style: &mut Style, decl: &Decl) {
         Decl::BreakBefore(value) => style.break_before = *value,
         Decl::BreakAfter(value) => style.break_after = *value,
         Decl::BreakInsideAvoid(avoid) => style.break_inside_avoid = *avoid,
+        Decl::PageLabel(label) => style.page_label = Some(*label),
     }
 }
 

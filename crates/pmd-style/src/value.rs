@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use crate::PageLabel;
+
 /// A computed length: thousandths of a point.
 pub type Units = i64;
 
@@ -176,6 +178,7 @@ pub struct Style {
     pub break_before: Break,
     pub break_after: Break,
     pub break_inside_avoid: bool,
+    pub page_label: Option<PageLabel>,
 }
 
 impl Style {
@@ -210,6 +213,7 @@ impl Style {
             break_before: Break::Auto,
             break_after: Break::Auto,
             break_inside_avoid: false,
+            page_label: None,
         }
     }
 

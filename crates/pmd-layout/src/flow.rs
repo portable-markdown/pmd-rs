@@ -3,12 +3,14 @@
 //! An error ends layout, so the code returns early with `?` without restoring
 //! the cascade or the other state it was in the middle of changing.
 
+use std::collections::HashMap;
 use std::mem::take;
 use std::ops::Range;
 
 use pmd_parser::{Align, Attrs, Block, BlockKind, Document, Error, Inline};
 use pmd_style::{
-    Border, Break, Cascade, Direction, Element, ListStyle, Rgb, Size, Style, TextAlign, Units,
+    Border, Break, Cascade, Direction, Element, ListStyle, PageLabel, Rgb, Size, Style, TextAlign,
+    Units,
 };
 
 use crate::Item;
@@ -176,6 +178,16 @@ pub(crate) struct Flow<'a> {
     after: Break,
     /// For each open `break-inside: avoid` box, whether it has a row yet.
     avoid: Vec<bool>,
+    /// The first row of each block that has a `page-label`, in body order.
+    pub labels: Vec<(usize, PageLabel)>,
+    /// The label each page reference shows, by the id it names.
+    refs: &'a HashMap<String, String>,
+    /// The id each page reference names, with the line of the reference.
+    pub wanted: Vec<(String, usize)>,
+    /// The id of the block about to be laid out as a box.
+    id: Option<String>,
+    /// The line of the block whose text is being gathered.
+    line: usize,
 }
 
 fn width_of(border: Option<Border>) -> Units {
@@ -259,12 +271,18 @@ const NO_ATTRS: &Attrs = &Attrs {
 };
 
 impl<'a> Flow<'a> {
-    pub fn new(doc: &'a Document<'a>, fonts: &'a Fonts, cascade: Cascade<'a>) -> Self {
+    pub fn new(
+        doc: &'a Document<'a>,
+        fonts: &'a Fonts,
+        cascade: Cascade<'a>,
+        shaper: Shaper,
+        refs: &'a HashMap<String, String>,
+    ) -> Self {
         Self {
             doc,
             fonts,
             cascade,
-            shaper: Shaper::default(),
+            shaper,
             images: Images::default(),
             rows: Vec::new(),
             decos: Vec::new(),
@@ -274,6 +292,11 @@ impl<'a> Flow<'a> {
             before: Break::Auto,
             after: Break::Auto,
             avoid: Vec::new(),
+            labels: Vec::new(),
+            refs,
+            wanted: Vec::new(),
+            id: None,
+            line: 0,
         }
     }
 
@@ -331,7 +354,11 @@ impl<'a> Flow<'a> {
         if style.direction == Direction::Rtl {
             return Err(not_implemented(line, "right-to-left blocks"));
         }
+        let id = self.id.take();
         self.before = self.before.max(style.break_before);
+        if let Some(label) = style.page_label {
+            self.labels.push((self.rows.len(), label));
+        }
 
         let (start_edge, end_edge) = edges(style);
         let width = content_width(style, area);
@@ -359,6 +386,15 @@ impl<'a> Flow<'a> {
         if self.rows.len() == first {
             // An empty box still takes its place in the column.
             self.emit(0, Vec::new(), None);
+        }
+        if let Some(id) = id {
+            // Section 4.1: the top corner of the box, where the box starts.
+            let anchor = Item::Anchor {
+                x: box_x,
+                y: lead_before - self.rows[first].lead,
+                id,
+            };
+            self.rows[first].items.insert(0, anchor);
         }
         let last = self.rows.len() - 1;
         let trail_before = self.rows[last].trail;
@@ -420,6 +456,7 @@ impl<'a> Flow<'a> {
                 classes: &attrs.classes,
             });
             self.separate(previous_bottom, &style);
+            self.id = attrs.id.clone();
             match &block.kind {
                 BlockKind::Table { align, head, rows } => {
                     self.table(line, &style, area, align, head, rows)?
@@ -452,6 +489,7 @@ impl<'a> Flow<'a> {
         code: &str,
     ) -> Result<(), Error> {
         let fail = |(code, message): Problem| Error::new(line, code, message);
+        self.line = line;
         let mut builder = ParaBuilder::new(inlines.is_none());
         let root = builder.span(style.clone(), inlines.is_none(), self.fonts);
         match inlines {
@@ -548,13 +586,35 @@ impl<'a> Flow<'a> {
                 classes: &attrs.classes,
             });
             let inner = builder.span(style, name == "code", self.fonts);
+            if let Some(id) = &attrs.id {
+                builder.anchor(id);
+            }
             match inline {
                 Inline::Code(text) => text.chars().for_each(|ch| builder.push(inner, ch)),
+                Inline::Directive { name, .. } if name == "page" => {
+                    let label = self.reference(attrs, content)?;
+                    label.chars().for_each(|ch| builder.push(inner, ch));
+                }
                 _ => self.inlines(content, inner, builder, available)?,
             }
             self.cascade.leave();
         }
         Ok(())
+    }
+
+    /// Section 8.4: the text of a page reference, which is the label that the
+    /// pass before found for the page of the element it names.
+    fn reference(&mut self, attrs: &Attrs, content: &[Inline]) -> Result<String, Problem> {
+        let of = attrs.pairs.iter().find(|(key, _)| key == "of");
+        let (Some((_, id)), true) = (of, content.is_empty()) else {
+            return Err((
+                "bad-directive",
+                "a page reference is written `:page{of=<id>}`, with no content".to_string(),
+            ));
+        };
+        self.wanted.push((id.clone(), self.line));
+        let label = self.refs.get(id).map_or("0", String::as_str);
+        Ok(label.to_string())
     }
 
     /// Section 7.1: the items of a list, each with its marker.
@@ -636,6 +696,7 @@ impl<'a> Flow<'a> {
             Align::Right => Some(TextAlign::End),
         };
         let style = self.cascade.enter_aligned(plain(name), hint);
+        self.line = line;
         let (start, end) = edges(&style);
         let mut builder = ParaBuilder::new(false);
         let root = builder.span(style.clone(), false, self.fonts);

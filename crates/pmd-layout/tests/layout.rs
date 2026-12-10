@@ -56,7 +56,7 @@ fn runs(layout: &Layout) -> Vec<&TextRun> {
         .flatten()
         .filter_map(|item| match item {
             Item::Text(run) => Some(run),
-            Item::Rect { .. } | Item::Image { .. } => None,
+            Item::Rect { .. } | Item::Image { .. } | Item::Anchor { .. } => None,
         })
         .collect()
 }
@@ -765,4 +765,204 @@ fn an_inline_directive_is_an_element_of_its_own_name() {
 fn a_directive_may_not_take_the_name_of_an_element() {
     assert_eq!(code_of("a :em[b]", ""), "reserved-name");
     assert_eq!(code_of("::: table\na\n:::", ""), "reserved-name");
+}
+
+/// A page 200pt square with room for eight lines of 20pt, and no space between blocks.
+const SMALL_PAGE: &str = "@page { size: 200pt 200pt; margin: 20pt; }\n\
+    body { line-height: 20pt; }\np, h1 { margin: 0; font-size: 10pt; }";
+
+fn anchors(layout: &Layout) -> Vec<(usize, i64, i64, &str)> {
+    let mut found = Vec::new();
+    for (index, items) in layout.pages.iter().enumerate() {
+        for item in items {
+            if let Item::Anchor { x, y, id } = item {
+                found.push((index, *x, *y, id.as_str()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn pages_are_labelled_in_decimal_from_one_unless_a_block_says_otherwise() {
+    let footer = "@page { @bottom-left { content: counter(page) \"|\" counter(pages) \"|\" counter(page, decimal); } }";
+    let plain = lay("a\n\n:: page-break\n\nb", footer);
+    assert_eq!(plain.labels, ["1", "2"]);
+
+    let body = "::: front\na\n\n:: page-break\n\nb\n:::\n\n::: main\nc\n\n:: page-break\n\nd\n\n:: page-break\n\ne\n:::";
+    let style = format!(
+        "{footer}\n.x {{ color: #000; }}\nfront {{ page-label: lower-roman; }}\nmain {{ break-before: page; page-label: decimal 5; }}"
+    );
+    let layout = lay(body, &style);
+    assert_eq!(layout.labels, ["i", "ii", "5", "6", "7"]);
+    // A counter with no style is written as the label is, and `pages` is the
+    // last number of the run the page is in.
+    let page = |index: usize| page_texts(&layout, index).concat();
+    assert_eq!(page(0), "ai|ii|1");
+    assert_eq!(page(1), "bii|ii|2");
+    assert_eq!(page(2), "c5|7|5");
+    assert_eq!(page(4), "e7|7|7");
+    assert!(
+        layout
+            .dump(false)
+            .contains("\npage 2 595276 841890 \"ii\"\n")
+    );
+}
+
+#[test]
+fn a_label_takes_effect_on_the_page_where_its_block_starts() {
+    // The block starts in the middle of the first page, so that page is the first of the run.
+    let layout = lay(
+        "a\n\n::: main\nb\n\n:: page-break\n\nc\n:::",
+        "main { page-label: upper-roman 9; }",
+    );
+    assert_eq!(layout.labels, ["IX", "X"]);
+    // Of two blocks that start on one page, the later one decides.
+    let layout = lay(
+        "::: main\na\n:::\n\n::: back\nb\n:::",
+        "main { page-label: upper-roman 9; }\nback { page-label: decimal 3; }",
+    );
+    assert_eq!(layout.labels, ["3"]);
+}
+
+#[test]
+fn every_id_has_a_place_on_a_page() {
+    let body = "# One {#one}\n\ntext :span[here]{#here}\n\n::: note {#note}\ninside\n:::\n\n:: page-break\n\n| a |\n|--|\n| :span{#cell} b |";
+    let layout = lay(
+        body,
+        "note { margin-inline-start: 10pt; padding: 5pt; border: 1pt solid #000; }",
+    );
+    let found = anchors(&layout);
+    let ids: Vec<(usize, &str)> = found.iter().map(|(page, _, _, id)| (*page, *id)).collect();
+    assert_eq!(ids, [(0, "one"), (0, "here"), (0, "note"), (1, "cell")]);
+
+    let page = layout.page;
+    let place = |id: &str| found.iter().find(|found| found.3 == id).unwrap();
+    // A block's place is the top corner of its box, at its border.
+    assert_eq!(
+        (place("one").1, place("one").2),
+        (page.margin_left, page.margin_top)
+    );
+    let border = rects(&layout)
+        .into_iter()
+        .map(|(x, y, _, _)| (x, y))
+        .min()
+        .unwrap();
+    assert_eq!((place("note").1, place("note").2), border);
+    assert_eq!(place("note").1, page.margin_left + 10_000);
+    // An inline element's place is the start of its block's text and the top of its line.
+    assert_eq!(place("here").1, page.margin_left);
+    let here = run(&layout, "here");
+    assert!(place("here").2 < here.baseline && here.baseline - place("here").2 < 20_000);
+    assert!(layout.dump(false).contains(&format!(
+        "anchor {} {} \"one\"\n",
+        page.margin_left, page.margin_top
+    )));
+}
+
+#[test]
+fn an_inline_id_is_on_the_line_where_its_element_starts() {
+    let style = format!("{SMALL_PAGE}\nnarrow {{ width: 40pt; }}");
+    // Each word takes a line of the narrow block.
+    let layout = lay(
+        "::: narrow\naaaa bbbb :span[cccc dddd]{#c} :span{#end}\n:::",
+        &style,
+    );
+    let found = anchors(&layout);
+    let line_of = |text: &str| (run(&layout, text).baseline - layout.page.margin_top) / 20_000;
+    let line_at = |id: &str| {
+        let place = found.iter().find(|found| found.3 == id).unwrap();
+        (place.2 - layout.page.margin_top) / 20_000
+    };
+    assert_eq!(line_of("cccc"), 2);
+    assert_eq!(line_at("c"), 2);
+    // An element with nothing after it is on the last line.
+    assert_eq!(line_at("end"), 3);
+
+    // A block that holds nothing but an id still has a place.
+    let layout = lay("a\n\n:span{#alone}\n\nb", SMALL_PAGE);
+    assert_eq!(anchors(&layout).len(), 1);
+    assert_eq!(line_of_run(&layout, "b"), 1);
+}
+
+fn line_of_run(layout: &Layout, text: &str) -> i64 {
+    (run(layout, text).baseline - layout.page.margin_top) / 20_000
+}
+
+#[test]
+fn a_page_reference_shows_the_label_of_the_page_its_target_is_on() {
+    let body = "see :page{of=two} and :page{of=word} and :page{of=one}\n\n# One {#one}\n\n:: page-break\n\n::: part {#two}\n# Two\n\na :span[word]{#word}\n:::";
+    let style = "part { page-label: lower-roman 3; }\npage { font-weight: bold; }";
+    let layout = lay(body, style);
+    assert_eq!(layout.labels, ["1", "iii"]);
+    assert_eq!(
+        page_texts(&layout, 0),
+        ["see", "iii", "and", "iii", "and", "1", "One"]
+    );
+    // A reference is an element named `page`, so the style can reach it.
+    assert_ne!(run(&layout, "iii").face, run(&layout, "see").face);
+    assert!(layout.warnings.is_empty());
+}
+
+#[test]
+fn a_reference_that_moves_its_target_is_laid_out_again() {
+    // The first page has room for eight lines. With the label in place of the
+    // `0` that the first pass shows, the reference takes a second line, which
+    // moves the target from page 100 to page 101.
+    let filler = "x\n\n".repeat(6);
+    let body = format!("::: narrow\na :page{{of=t}}\n:::\n\n{filler}# T {{#t}}");
+    let style =
+        format!("{SMALL_PAGE}\nbody {{ page-label: decimal 100; }}\nnarrow {{ width: 20pt; }}");
+    let once = lay(&body.replace(":page{of=t}", "0"), &style);
+    assert_eq!(once.labels, ["100"]);
+    let layout = lay(&body, &style);
+    assert_eq!(layout.labels, ["100", "101"]);
+    assert_eq!(page_texts(&layout, 0)[..2], ["a", "101"]);
+    assert_eq!(anchors(&layout)[0].0, 1);
+}
+
+#[test]
+fn references_that_never_settle_are_an_error() {
+    // On page viii the label is too wide for its line, and on page ix it is
+    // not, so each pass moves the target to the other page.
+    let filler = "x\n\n".repeat(6);
+    let body = format!("::: narrow\na :page{{of=t}}\n:::\n\n{filler}# T {{#t}}");
+    let style =
+        format!("{SMALL_PAGE}\nbody {{ page-label: lower-roman 8; }}\nnarrow {{ width: 20pt; }}");
+    let fits = |label: &str| {
+        lay(&body.replace(":page{of=t}", label), &style)
+            .labels
+            .len()
+    };
+    assert_eq!((fits("0"), fits("ix"), fits("viii")), (1, 1, 2));
+    assert_eq!(code_of(&body, &style), "unstable-reference");
+}
+
+#[test]
+fn a_page_reference_must_name_an_id_and_hold_nothing() {
+    assert_eq!(code_of("a :page{of=nowhere}", ""), "unknown-id");
+    assert_eq!(code_of("a :page[b]{of=a}\n\n# A {#a}", ""), "bad-directive");
+    assert_eq!(code_of("a :page{to=a}\n\n# A {#a}", ""), "bad-directive");
+    let error = try_layout(&document("a\n\nb :page{of=nowhere}", ""))
+        .err()
+        .unwrap();
+    assert_eq!(error.line, 7);
+}
+
+#[test]
+fn a_repeated_table_header_keeps_its_id_in_one_place() {
+    let rows = "| x |\n".repeat(12);
+    let body = format!("| :span[head]{{#head}} |\n|--|\n{rows}\nsee :page{{of=head}}");
+    let style = format!("{SMALL_PAGE}\ntd, th {{ padding: 0; border: none; }}");
+    let layout = lay(&body, &style);
+    assert!(layout.pages.len() > 1);
+    assert_eq!(
+        texts(&layout)
+            .iter()
+            .filter(|text| **text == "head")
+            .count(),
+        layout.pages.len()
+    );
+    assert_eq!(anchors(&layout).len(), 1);
+    assert_eq!(anchors(&layout)[0].0, 0);
 }

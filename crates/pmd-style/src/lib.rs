@@ -85,14 +85,22 @@ impl CounterStyle {
     }
 }
 
+/// The `page-label` of a block: the pages from the one it starts on are
+/// numbered from `start` and labelled in `style`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageLabel {
+    pub style: CounterStyle,
+    pub start: u64,
+}
+
 /// One part of a margin box's content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContentPart {
     Text(String),
-    /// The number of the page.
-    Page(CounterStyle),
-    /// The number of pages in the document.
-    Pages(CounterStyle),
+    /// The number of the page. Without a style, it is written as the page's label is.
+    Page(Option<CounterStyle>),
+    /// The number of the last page numbered in one run with the page.
+    Pages(Option<CounterStyle>),
     /// The first value of a key in the meta section.
     Meta(String),
 }
@@ -242,6 +250,46 @@ mod tests {
     }
 
     #[test]
+    fn a_page_label_has_a_style_and_a_first_number() {
+        let sheet = sheet(".front { page-label: lower-roman; }\n.main { page-label: decimal 7; }");
+        let mut cascade = Cascade::new(&sheet);
+        assert_eq!(cascade.enter(el("body")).page_label, None);
+        let classes = ["front".to_string()];
+        let front = cascade.enter(Element {
+            name: "note",
+            id: None,
+            classes: &classes,
+        });
+        let label = |style, start| Some(PageLabel { style, start });
+        assert_eq!(front.page_label, label(CounterStyle::LowerRoman, 1));
+        assert_eq!(cascade.enter(el("p")).page_label, None, "not inherited");
+        cascade.leave();
+        cascade.leave();
+        let classes = ["main".to_string()];
+        let main = cascade.enter(Element {
+            name: "note",
+            id: None,
+            classes: &classes,
+        });
+        assert_eq!(main.page_label, label(CounterStyle::Decimal, 7));
+
+        for bad in [
+            "greek",
+            "decimal 0",
+            "decimal -1",
+            "decimal 1 2",
+            "decimal +3",
+            "7",
+        ] {
+            assert_eq!(
+                error(&format!("p {{ page-label: {bad}; }}")),
+                ("bad-style", 10),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn defaults_inherit_and_reset() {
         let sheet = Stylesheet::new(None).unwrap();
         let mut cascade = Cascade::new(&sheet);
@@ -386,9 +434,9 @@ mod tests {
             footer.content,
             [
                 ContentPart::Text("Page ".into()),
-                ContentPart::Page(CounterStyle::Decimal),
+                ContentPart::Page(None),
                 ContentPart::Text(" of ".into()),
-                ContentPart::Pages(CounterStyle::UpperRoman),
+                ContentPart::Pages(Some(CounterStyle::UpperRoman)),
             ]
         );
         assert_eq!(s.margin_box_style(footer).color, [0x77; 3]);

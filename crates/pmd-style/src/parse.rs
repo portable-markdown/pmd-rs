@@ -5,7 +5,9 @@ use pmd_parser::Error;
 use crate::value::{
     Break, Direction, Features, Length, ListStyle, Rgb, SCALE, Side, TextAlign, Unit, Units,
 };
-use crate::{ContentPart, CounterStyle, FontFace, MarginBox, MarginPosition, Page, Stylesheet};
+use crate::{
+    ContentPart, CounterStyle, FontFace, MarginBox, MarginPosition, Page, PageLabel, Stylesheet,
+};
 
 /// One declaration, validated but not yet resolved against an element.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +39,7 @@ pub(crate) enum Decl {
     BreakBefore(Break),
     BreakAfter(Break),
     BreakInsideAvoid(bool),
+    PageLabel(PageLabel),
 }
 
 /// One simple selector: `h1`, `.cover`, `#top` or a combination such as `h1.cover`.
@@ -565,6 +568,7 @@ fn declaration(property: &str, value: &str) -> Result<Vec<Decl>, String> {
         } else {
             Some(positive(value, false)?)
         })),
+        "page-label" => one(Decl::PageLabel(page_label(value)?)),
         "break-before" => one(Decl::BreakBefore(keyword(value, property, &breaks)?)),
         "break-after" => one(Decl::BreakAfter(keyword(value, property, &breaks)?)),
         "break-inside" => one(Decl::BreakInsideAvoid(keyword(
@@ -612,19 +616,39 @@ fn declaration(property: &str, value: &str) -> Result<Vec<Decl>, String> {
     }
 }
 
+fn counter_style(name: &str, property: &str) -> Result<CounterStyle, String> {
+    let styles = [
+        ("decimal", CounterStyle::Decimal),
+        ("lower-roman", CounterStyle::LowerRoman),
+        ("upper-roman", CounterStyle::UpperRoman),
+    ];
+    keyword(name, property, &styles)
+}
+
+/// `page-label`: a counter style, then the number the first page takes.
+fn page_label(value: &str) -> Result<PageLabel, String> {
+    let mut words = value.split_ascii_whitespace();
+    let style = counter_style(words.next().unwrap_or(""), "page-label")?;
+    let start = match words.next() {
+        None => 1,
+        Some(word) => word
+            .parse::<u64>()
+            .ok()
+            .filter(|start| word.bytes().all(|b| b.is_ascii_digit()) && *start >= 1)
+            .filter(|start| *start <= 999_999)
+            .ok_or_else(|| format!("`{word}` is not a page number from 1 to 999999"))?,
+    };
+    if words.next().is_some() {
+        return Err("`page-label` takes a style and at most one number".into());
+    }
+    Ok(PageLabel { style, start })
+}
+
 /// The parts of a margin box's `content`.
 fn content(value: &str) -> Result<Vec<ContentPart>, String> {
     if value == "none" {
         return Ok(Vec::new());
     }
-    let counter_style = |name: &str| {
-        let styles = [
-            ("decimal", CounterStyle::Decimal),
-            ("lower-roman", CounterStyle::LowerRoman),
-            ("upper-roman", CounterStyle::UpperRoman),
-        ];
-        keyword(name, "counter", &styles)
-    };
     let mut parts = Vec::new();
     let mut rest = value;
     while !rest.is_empty() {
@@ -640,8 +664,8 @@ fn content(value: &str) -> Result<Vec<ContentPart>, String> {
         } else if let Some(call) = rest.strip_prefix("counter(") {
             let (arguments, after) = call.split_once(')').ok_or("`counter(` is never closed")?;
             let (name, style) = match arguments.split_once(',') {
-                Some((name, style)) => (name.trim(), counter_style(style.trim())?),
-                None => (arguments.trim(), CounterStyle::Decimal),
+                Some((name, style)) => (name.trim(), Some(counter_style(style.trim(), "counter")?)),
+                None => (arguments.trim(), None),
             };
             parts.push(match name {
                 "page" => ContentPart::Page(style),
