@@ -241,7 +241,7 @@ Each shaping unit is shaped on its own:
 
 A unit at an odd level is shaped as right-to-left text, and its glyphs are placed from right to left.
 
-The features enabled by default are `ccmp`, `rlig`, `liga`, `clig`, `calt`, `kern`, `mark` and `mkmk`. `font-feature-settings` adds to or removes from that set. The face's default language system for the script is used. In `pre` and `code`, `liga`, `clig` and `calt` are off by default.
+The features enabled by default are `ccmp`, `rlig`, `liga`, `clig`, `calt`, `kern`, `mark` and `mkmk`. `font-feature-settings` adds to or removes from that set. The face's default language system for the script is used, whatever language the `lang` meta key or a `lang` attribute states: the language of a passage is for readers and does not change its layout. In `pre` and `code`, `liga`, `clig` and `calt` are off by default.
 
 Because units are shaped separately, kerning and ligatures never cross a break opportunity or a change of font. This costs a little typographic quality, and in return a segment's width never depends on what is next to it.
 

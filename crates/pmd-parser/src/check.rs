@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::ast::{Block, BlockKind, Document, Inline};
+use crate::ast::{Attrs, Block, BlockKind, Document, Inline};
 use crate::error::Error;
 
 /// Checks the rules that need the whole document: ids are unique, links and
@@ -117,8 +117,26 @@ impl<'d> Checker<'d, '_> {
         }
     }
 
+    /// Section 3.2: the attributes with a fixed meaning.
+    fn attrs(&mut self, attrs: &Attrs, line: usize) {
+        for (key, value) in &attrs.pairs {
+            if key == "lang" && !is_language_tag(value) {
+                self.errors.push(Error::new(
+                    line,
+                    "bad-attribute",
+                    format!("`{value}` is not a language tag such as `en` or `pt-BR`"),
+                ));
+            }
+        }
+    }
+
     fn blocks(&mut self, blocks: &'d [Block]) {
         for block in blocks {
+            if let BlockKind::Heading { attrs, .. } | BlockKind::Directive { attrs, .. } =
+                &block.kind
+            {
+                self.attrs(attrs, block.line);
+            }
             match &block.kind {
                 BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
                     self.inlines(content, block.line)
@@ -140,9 +158,11 @@ impl<'d> Checker<'d, '_> {
     fn inlines(&mut self, inlines: &[Inline], line: usize) {
         for inline in inlines {
             match inline {
-                Inline::Emph(content)
-                | Inline::Strong(content)
-                | Inline::Directive { content, .. } => self.inlines(content, line),
+                Inline::Emph(content) | Inline::Strong(content) => self.inlines(content, line),
+                Inline::Directive { attrs, content, .. } => {
+                    self.attrs(attrs, line);
+                    self.inlines(content, line);
+                }
                 Inline::Link { target, content } => {
                     self.target(target, false, line);
                     self.inlines(content, line);
@@ -322,6 +342,22 @@ mod tests {
                 ("duplicate-id", 8),
                 ("unknown-id", 8),
                 ("relative-link", 12)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lang_attribute_is_a_language_tag() {
+        let good = "# T {lang=en-GB}\n\n::: q {lang=fr}\n:span[x]{lang=zh-Hant} :span{lang=de}\n:::\n\n:: leaf {lang=it}";
+        assert_eq!(codes(good, ""), []);
+        let bad = "# T {lang=english}\n\n::: q {lang=\"fr FR\"}\n:span[*:span{lang=e}*]{lang=fr}\n:::\n\n:: leaf {lang=it_IT}";
+        assert_eq!(
+            codes(bad, ""),
+            [
+                ("bad-attribute", 4),
+                ("bad-attribute", 6),
+                ("bad-attribute", 7),
+                ("bad-attribute", 10)
             ]
         );
     }
