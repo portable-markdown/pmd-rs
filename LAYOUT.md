@@ -117,12 +117,13 @@ Specificity is counted as in CSS: ids, then classes, then types. Between rules o
 | `height` | `auto`, or a length. Images only | no |
 | `break-before`, `break-after` | `auto`, `page`, `avoid` | no |
 | `break-inside` | `auto`, `avoid` | no |
+| `page-label` | A counter style, optionally followed by the number of the first page (section 3.7) | no |
 
 A colour is in the sRGB colour space, with two hexadecimal digits each for red, green and blue. `#rgb` is short for `#rrggbb` with each digit doubled.
 
 `margin` and `padding` are accepted as shorthands, with one value for all four sides, or two values: the first for top and bottom, the second for start and end. `border` sets all four sides.
 
-`direction`, margins, padding, borders, `width` and the break properties apply to blocks only, except that `width` and `height` apply to `img`. Table rows and cells have no margins and no `width`. On a table row, `background-color` is the only one of these properties that applies.
+`direction`, margins, padding, borders, `width`, the break properties and `page-label` apply to blocks only, except that `width` and `height` apply to `img`. Table rows and cells have no margins and no `width`. On a table row, `background-color` is the only one of these properties that applies.
 
 A `line-height` given as a number is inherited as that number, so each element multiplies its own font size.
 
@@ -158,17 +159,30 @@ A margin box has a `content` and may set these text properties: `font-family`, `
 | Part | Gives |
 |:--|:--|
 | `"text"` | The text between the quotes. It may not contain a double quote, a backslash or a line end. Its spaces are kept. |
-| `counter(page)` | The number of the page, counting from 1. |
-| `counter(pages)` | The number of pages in the document. |
+| `counter(page)` | The number of the page (section 3.7). |
+| `counter(pages)` | The number of the last page numbered in one run with the page. In a document with no `page-label`, that is the number of pages. |
 | `meta(<key>)` | The first value of that key in the meta section. A key the document does not have is an error (`unknown-meta`). |
 
-A counter may name a style: `counter(page, lower-roman)`. The styles are `decimal`, which is the default, `lower-roman` and `upper-roman`. A number above 3999 is written in decimal in every style.
+A counter may name a style: `counter(page, lower-roman)`. The styles are `decimal`, `lower-roman` and `upper-roman`. A counter that names none is written in the style of the page's label. A number above 3999 is written in decimal in every style.
 
 The content is laid out as one line of left-to-right text by the rules of section 6, with no line breaking. The line is as tall as the box's `line-height`, and it is centred vertically in its margin: the top margin for the `top` boxes, the bottom margin for the others. Halving the spare height rounds down.
 
 Left boxes start at the content area's left edge, right boxes end at its right edge, and centre boxes are centred on it, with halving rounded down. A line wider than the content area is reported as a warning (`overfull-line`). Boxes on the same side are not kept from overlapping.
 
 Margin boxes are painted after the body and never affect its flow, so the number of pages is known before any of them is laid out.
+
+### 3.7 Page labels
+
+Every page has a number and a label. The label is the number written in a counter style, and it is what a reader sees: in a margin box, in a page reference (section 8.4) and in a viewer. Without a `page-label`, the pages are numbered from 1 and labelled in `decimal`.
+
+`page-label` on a block starts a new run of pages at the page that holds the block's anchor (section 4.1). That page takes the number the property gives, or 1 if it gives none. Each page after it takes the next number. All of them are labelled in the property's style, until another run starts. If several such blocks have their anchors on one page, the last of them in the body decides.
+
+```
+front { page-label: lower-roman; }
+main { break-before: page; page-label: decimal 1; }
+```
+
+The number is a whole number from 1 to 999999.
 
 ## 4. Boxes
 
@@ -181,6 +195,16 @@ Each block element produces a box with a content area, padding, a border and mar
 - **Height:** a block's content height is the sum of what it contains. There is no `height` property for blocks.
 
 Borders are drawn inside the box's border area. Backgrounds cover the content and padding areas.
+
+### 4.1 Anchors
+
+Every element with an id has an anchor: the point on a page where the element starts. A viewer goes there when a link to `#id` is followed, and a page reference (section 8.4) gives the label of the page it is on.
+
+- **Blocks:** the anchor is the top corner of the block's border box, on its start side, on the page where the box starts.
+- **Inline elements:** the anchor is at the top of the line that holds the element's first character, at the start edge of the content area of the block or cell the line is in. An element with no content takes the character after it in the block. If no character is after it, its anchor is on the block's last line.
+- **No text:** in a block whose only content is inline elements with no content, the anchors are where the top of the block's first line would be.
+
+A header row that is repeated (section 8.3) keeps its anchors on the page where the table starts.
 
 ## 5. Images
 
@@ -325,7 +349,7 @@ table { border-bottom: 0.5pt solid #000; border-inline-end: 0.5pt solid #000; }
 
 ## 8. Pagination
 
-Because every page has the same content width, the body is first laid out as one continuous column. The column is then cut into pages. Where a block sits in the column never depends on which page it lands on.
+Because every page has the same content width, the body is first laid out as one continuous column. The column is then cut into pages. Where a block sits in the column never depends on which page it lands on. Only the text of a page reference depends on the pages, and section 8.4 says how.
 
 ### 8.1 Where a cut may fall
 
@@ -357,6 +381,28 @@ If no permitted cut fits, the page ends at the first permitted cut and overflows
 - **Split containers:** a container split by a cut keeps its side borders, padding and background on both pages. Its top and bottom borders and padding appear only at its real start and end.
 - **Tables:** the header row is repeated at the top of each continuation, and its height counts toward that page.
 - **Remaining space:** pages are not stretched. Space left over stays at the bottom.
+
+### 8.4 Page references
+
+An inline directive named `page` with an `of` attribute, as in `:page{of=results}`, is a page reference. It is an inline element named `page`, and its text is the label of the page that holds the anchor of the element with that id. The text is laid out as any other text is.
+
+The text of a reference takes room, and room decides where lines and pages end, so a reference can move the anchor it names. Layout therefore runs in passes over the whole body:
+
+1. The first pass sets the text of every reference to `0`.
+2. Each later pass sets the text of every reference to the label that the pass before it found for the reference's anchor.
+3. Layout ends with the first pass that finds every anchor on a page with the label its references were set to. A document with no references needs one pass, and most documents with references need two or three.
+4. If the eighth pass is not such a pass, layout fails (`unstable-reference`). This happens when the labels of two neighbouring pages differ in width and each of the two widths moves the anchor to the page with the other.
+
+A reference to an id that nothing in the body has is an error (`unknown-id`). So is a reference with content or without `of` (`bad-directive`).
+
+A table of contents needs nothing more than this. It is an ordinary table or list, with a link and a page reference for each entry:
+
+```
+| Section | Page |
+|:--|--:|
+| [Results](#results) | :page{of=results} |
+| [Method](#method) | :page{of=method} |
+```
 
 ## 9. Default stylesheet
 
@@ -406,6 +452,7 @@ The default stylesheet sets no `font-family`. A document's style must set one, a
 - **Monospace code:** whether `pre` and `code` should require their own `font-family`.
 - **A modern image format:** JPEG XL or WebP as an option beside PNG and JPEG, for smaller files. Either adds a decoder to every viewer and a conversion step to PDF export.
 - **SVG profile:** the subset of SVG a renderer must paint identically.
-- **Page references:** "see page 12" needs the page number during layout, which this model does not allow.
+- **Leaders:** a row of dots between an entry in a table of contents and its page number.
+- **Links on the page:** the layout gives every id its anchor, but not yet the area that each link covers, which a viewer needs to make links work.
 - **Footnotes and floats:** both break the rule that a block's position never depends on its page.
 - **Layout section:** how the computed lines, boxes and pages are recorded, including the visual order of runs on each line.

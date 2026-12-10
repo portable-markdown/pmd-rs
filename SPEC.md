@@ -96,7 +96,7 @@ Rules that differ from CommonMark:
 - **Paragraphs:** a paragraph ends at a blank line or at the start of any other block. An ordered list interrupts a paragraph only if it starts at 1.
 - **Tables:** every row has the same number of cells as the delimiter row. Write a literal pipe in a cell as `\|`.
 
-Directive names match `[a-z][a-z0-9-]*`, for inline directives too (section 3.3). The set is open, and 0.1 assigns no meaning to any name. The samples use `figure`, `note` and `page-break`.
+Directive names match `[a-z][a-z0-9-]*`, for inline directives too (section 3.3). The set is open. Section 3.4 gives a meaning to a few names, and any other name has none. The samples use `figure`, `note` and `page-break`.
 
 ### 3.2 Attributes
 
@@ -131,7 +131,15 @@ The motto is :span[liberté, égalité, fraternité]{lang=fr}.
 - **Precedence:** code spans bind tightest, then links, images and inline directives, then emphasis.
 - **Line ends:** a line end inside a paragraph is a soft break. Spaces around it are dropped.
 
-### 3.4 Not in 0.1
+### 3.4 Directives with a meaning
+
+| Directive | Meaning |
+|:--|:--|
+| `:page{of=<id>}` | A page reference. It stands for the label of the page on which the element with that id starts, such as `12` or `iv`. It has no content. |
+
+A page reference has no text of its own in the file: the label comes from layout, by the rules of `LAYOUT.md`. A program that reads the body without laying it out still learns which element the reference points to.
+
+### 3.5 Not in 0.1
 
 Raw HTML, setext headings, `~~~` fences, `_` emphasis, link titles, reference links, autolinks, footnotes, strikethrough, task lists and math. Text that uses their syntax is read as plain text.
 
@@ -145,6 +153,7 @@ A file that parses is valid when all of these also hold:
 - **Meta:** a key that allows one entry has at most one, a `date` is a date, and a `lang` is a language tag (`bad-meta`).
 - **Attributes:** a `lang` attribute is a language tag (`bad-attribute`).
 - **Internal links:** every `#id` target names an id in the body (`unknown-id`).
+- **Page references:** every `page` inline directive has an `of` attribute and no content (`bad-directive`), and its `of` names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).
 
 ## 5. Limits
