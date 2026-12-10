@@ -1,0 +1,8 @@
+%PMD-0.1
+%PMD:meta
+title: Invalid sample
+%PMD:body
+![Logo](asset:logo)
+%PMD:asset logo image/png base64
+not*base64
+%PMD:end

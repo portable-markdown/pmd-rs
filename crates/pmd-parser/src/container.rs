@@ -1,0 +1,447 @@
+use crate::ast::{Asset, Document, Encoding, Raw, Signature};
+use crate::block;
+use crate::error::Error;
+
+const MAGIC: &str = "%PMD-";
+const MARKER: &str = "%PMD:";
+const SUPPORTED: (u32, u32) = (0, 1);
+const ORDER: &str = "meta, body, style, asset…, layout, signature, end";
+
+struct Section<'a> {
+    /// Line of the section's marker.
+    line: usize,
+    name: &'a str,
+    args: &'a str,
+    content: &'a str,
+}
+
+/// Walks the file's sections by searching for marker lines, without looking
+/// inside their content.
+struct Sections<'a> {
+    src: &'a str,
+    pos: usize,
+    line: usize,
+}
+
+impl<'a> Sections<'a> {
+    fn next(&mut self) -> Result<Section<'a>, Error> {
+        let src = self.src;
+        let rest = &src[self.pos..];
+        let line = self.line;
+        let missing_end = || {
+            Error::new(
+                count_newlines(src).max(1),
+                "missing-end",
+                "file ends without `%PMD:end`",
+            )
+        };
+        if rest.is_empty() {
+            return Err(missing_end());
+        }
+        if !rest.starts_with(MARKER) {
+            return Err(Error::new(
+                line,
+                "section-order",
+                "expected `%PMD:meta` after the header line",
+            ));
+        }
+        let (head, after) = match rest.find('\n') {
+            Some(i) => (&rest[..i], Some(self.pos + i + 1)),
+            None => (rest, None),
+        };
+        let spec = &head[MARKER.len()..];
+        let (name, args) = spec
+            .split_once(' ')
+            .map_or((spec, ""), |(n, a)| (n, a.trim()));
+        if matches!(name, "meta" | "body" | "style" | "layout" | "end") && !args.is_empty() {
+            return Err(Error::new(
+                line,
+                "bad-marker",
+                format!("`%PMD:{name}` takes no arguments"),
+            ));
+        }
+        if name == "end" {
+            return match after {
+                Some(p) if p == src.len() => {
+                    self.pos = p;
+                    Ok(Section {
+                        line,
+                        name,
+                        args,
+                        content: "",
+                    })
+                }
+                Some(_) => Err(Error::new(
+                    line + 1,
+                    "trailing-data",
+                    "nothing may follow `%PMD:end`",
+                )),
+                None => Err(Error::new(
+                    line,
+                    "bad-end",
+                    "`%PMD:end` must be followed by a final newline",
+                )),
+            };
+        }
+        let start = after.ok_or_else(missing_end)?;
+        let body = &src[start..];
+        let (content, next, lines) = if body.starts_with(MARKER) {
+            ("", start, 0)
+        } else {
+            let i = body.find("\n%PMD:").ok_or_else(missing_end)?;
+            (&body[..i], start + i + 1, count_newlines(&body[..i]) + 1)
+        };
+        self.pos = next;
+        self.line = line + 1 + lines;
+        Ok(Section {
+            line,
+            name,
+            args,
+            content,
+        })
+    }
+
+    fn expect(&mut self, name: &str) -> Result<Section<'a>, Error> {
+        let section = self.next()?;
+        if section.name != name {
+            return Err(Error::new(
+                section.line,
+                "section-order",
+                format!("expected `%PMD:{name}` here; the order is {ORDER}"),
+            ));
+        }
+        Ok(section)
+    }
+}
+
+/// Parses a PMD file. Checks that need the whole document, such as links to
+/// missing assets, are in [`crate::check`].
+pub fn parse(src: &str) -> Result<Document<'_>, Error> {
+    let bad_header = || {
+        Error::new(
+            1,
+            "bad-header",
+            "file must begin with a `%PMD-<major>.<minor>` line",
+        )
+    };
+    let header_end = src
+        .find('\n')
+        .filter(|_| src.starts_with(MAGIC))
+        .ok_or_else(bad_header)?;
+    let version = parse_version(&src[MAGIC.len()..header_end]).ok_or_else(bad_header)?;
+    if version != SUPPORTED {
+        return Err(Error::new(
+            1,
+            "unsupported-version",
+            format!(
+                "version {}.{} is not supported; this parser reads 0.1",
+                version.0, version.1
+            ),
+        ));
+    }
+    if let Some(i) = src.find('\r') {
+        let line = count_newlines(&src[..i]) + 1;
+        return Err(Error::new(
+            line,
+            "carriage-return",
+            "lines must end with LF; found a carriage return",
+        ));
+    }
+
+    let mut sections = Sections {
+        src,
+        pos: header_end + 1,
+        line: 2,
+    };
+    let meta = parse_meta(&sections.expect("meta")?)?;
+    let body_section = sections.expect("body")?;
+    let body = block::parse_body(body_section.content, body_section.line + 1)?;
+    let mut doc = Document {
+        version,
+        meta,
+        body,
+        style: None,
+        assets: Vec::new(),
+        layout: None,
+        signature: None,
+    };
+
+    let mut last = 1;
+    loop {
+        let section = sections.next()?;
+        let rank = match section.name {
+            "meta" => 0,
+            "body" => 1,
+            "style" => 2,
+            "asset" => 3,
+            "layout" => 4,
+            "signature" => 5,
+            "end" => return Ok(doc),
+            other => {
+                return Err(Error::new(
+                    section.line,
+                    "unknown-section",
+                    format!("unknown section `%PMD:{other}`"),
+                ));
+            }
+        };
+        if rank < last || (rank == last && rank != 3) {
+            return Err(Error::new(
+                section.line,
+                "section-order",
+                format!(
+                    "`%PMD:{}` is repeated or out of order; the order is {ORDER}",
+                    section.name
+                ),
+            ));
+        }
+        last = rank;
+        match rank {
+            2 => {
+                doc.style = Some(Raw {
+                    line: section.line,
+                    text: section.content,
+                })
+            }
+            3 => {
+                let asset = parse_asset(&section)?;
+                if doc.asset(asset.id).is_some() {
+                    return Err(Error::new(
+                        section.line,
+                        "duplicate-asset",
+                        format!("asset `{}` is defined twice", asset.id),
+                    ));
+                }
+                doc.assets.push(asset);
+            }
+            4 => {
+                doc.layout = Some(Raw {
+                    line: section.line,
+                    text: section.content,
+                })
+            }
+            _ => {
+                doc.signature = Some(Signature {
+                    line: section.line,
+                    args: section.args,
+                    data: section.content,
+                })
+            }
+        }
+    }
+}
+
+fn count_newlines(s: &str) -> usize {
+    s.bytes().filter(|&b| b == b'\n').count()
+}
+
+fn parse_version(s: &str) -> Option<(u32, u32)> {
+    let digits = |p: &str| {
+        (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| p.parse().ok())
+            .flatten()
+    };
+    let (major, minor) = s.split_once('.')?;
+    Some((digits(major)?, digits(minor)?))
+}
+
+fn parse_meta<'a>(section: &Section<'a>) -> Result<Vec<(&'a str, &'a str)>, Error> {
+    let mut out = Vec::new();
+    if section.content.is_empty() {
+        return Ok(out);
+    }
+    for (i, line) in section.content.split('\n').enumerate() {
+        let entry = line
+            .split_once(':')
+            .map(|(k, v)| (k, v.trim()))
+            .filter(|(k, v)| {
+                k.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && k.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    && !v.is_empty()
+            });
+        match entry {
+            Some(entry) => out.push(entry),
+            None => {
+                return Err(Error::new(
+                    section.line + 1 + i,
+                    "bad-meta",
+                    "expected `key: value`, with a key of lowercase letters, digits and hyphens",
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_asset<'a>(section: &Section<'a>) -> Result<Asset<'a>, Error> {
+    let bad = |message: &str| Error::new(section.line, "bad-asset", message);
+    let mut args = section.args.split(' ').filter(|a| !a.is_empty());
+    let (Some(id), Some(media_type), Some(encoding), None) =
+        (args.next(), args.next(), args.next(), args.next())
+    else {
+        return Err(bad("expected `%PMD:asset <id> <media-type> <encoding>`"));
+    };
+    let id_ok = id
+        .as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+        });
+    if !id_ok {
+        return Err(bad(
+            "asset ids use lowercase letters, digits, `-`, `_` and `.`",
+        ));
+    }
+    if !media_type
+        .split_once('/')
+        .is_some_and(|(kind, sub)| !kind.is_empty() && !sub.is_empty())
+    {
+        return Err(bad("the media type must look like `image/png`"));
+    }
+    let encoding = match encoding {
+        "utf8" => Encoding::Utf8,
+        "base64" => Encoding::Base64,
+        _ => return Err(bad("the encoding must be `utf8` or `base64`")),
+    };
+    Ok(Asset {
+        line: section.line,
+        id,
+        media_type,
+        encoding,
+        data: section.content,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = "%PMD-0.1\n%PMD:meta\ntitle: T\n%PMD:body\ntext\n%PMD:end\n";
+
+    fn code_of(src: &str) -> (&'static str, usize) {
+        let e = parse(src).unwrap_err();
+        (e.code, e.line)
+    }
+
+    #[test]
+    fn minimal_file() {
+        let doc = parse(MINIMAL).unwrap();
+        assert_eq!(doc.version, (0, 1));
+        assert_eq!(doc.meta, [("title", "T")]);
+        assert_eq!((doc.body.len(), doc.body[0].line), (1, 5));
+        assert!(
+            doc.style.is_none()
+                && doc.assets.is_empty()
+                && doc.layout.is_none()
+                && doc.signature.is_none()
+        );
+    }
+
+    #[test]
+    fn all_sections_in_order() {
+        let src = "%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:style\nh1 {}\n\n%PMD:asset a text/plain utf8\nhi\nthere\n%PMD:asset b image/png base64\n%PMD:layout\n%PMD:signature ed25519 key1\nc2ln\n%PMD:end\n";
+        let doc = parse(src).unwrap();
+        assert!(doc.meta.is_empty() && doc.body.is_empty());
+        assert_eq!(
+            doc.style,
+            Some(Raw {
+                line: 4,
+                text: "h1 {}\n"
+            })
+        );
+        assert_eq!(doc.assets.len(), 2);
+        assert_eq!((doc.assets[0].line, doc.assets[0].data), (7, "hi\nthere"));
+        assert_eq!(
+            (
+                doc.assets[1].line,
+                doc.assets[1].data,
+                doc.assets[1].encoding
+            ),
+            (10, "", Encoding::Base64)
+        );
+        assert_eq!(doc.layout, Some(Raw { line: 11, text: "" }));
+        assert_eq!(
+            doc.signature,
+            Some(Signature {
+                line: 12,
+                args: "ed25519 key1",
+                data: "c2ln"
+            })
+        );
+    }
+
+    #[test]
+    fn body_lines_are_numbered_from_the_file() {
+        let src =
+            "%PMD-0.1\n%PMD:meta\ntitle: T\nlang: en\n%PMD:body\n\n# H\n\n```\nopen\n%PMD:end\n";
+        assert_eq!(code_of(src), ("unclosed-fence", 9));
+    }
+
+    #[test]
+    fn container_errors() {
+        assert_eq!(code_of(""), ("bad-header", 1));
+        assert_eq!(code_of("# Markdown\n"), ("bad-header", 1));
+        assert_eq!(code_of("%PMD-one\n"), ("bad-header", 1));
+        assert_eq!(
+            code_of("%PMD-1.0\n%PMD:meta\n%PMD:body\n%PMD:end\n"),
+            ("unsupported-version", 1)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\r\n%PMD:body\n%PMD:end\n"),
+            ("carriage-return", 2)
+        );
+        assert_eq!(code_of("%PMD-0.1\ntitle: T\n"), ("section-order", 2));
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:body\n%PMD:end\n"),
+            ("section-order", 2)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:layout\n%PMD:style\n%PMD:end\n"),
+            ("section-order", 5)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:style\n%PMD:style\n%PMD:end\n"),
+            ("section-order", 5)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:fonts\n%PMD:end\n"),
+            ("unknown-section", 4)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body x\n%PMD:end\n"),
+            ("bad-marker", 3)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\nTitle: T\n%PMD:body\n%PMD:end\n"),
+            ("bad-meta", 3)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\ntext\n"),
+            ("missing-end", 4)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:end"),
+            ("bad-end", 4)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:end\nmore\n"),
+            ("trailing-data", 5)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:asset a text/plain\n%PMD:end\n"),
+            ("bad-asset", 4)
+        );
+        assert_eq!(
+            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:asset a text/plain gzip\n%PMD:end\n"),
+            ("bad-asset", 4)
+        );
+        assert_eq!(
+            code_of(
+                "%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:asset a text/plain utf8\n%PMD:asset a text/plain utf8\n%PMD:end\n"
+            ),
+            ("duplicate-asset", 5)
+        );
+    }
+}

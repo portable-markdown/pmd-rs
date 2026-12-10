@@ -1,0 +1,7 @@
+%PMD-0.1
+%PMD:meta
+title: Invalid sample
+%PMD:body
+- parent
+    - nested with four spaces
+%PMD:end

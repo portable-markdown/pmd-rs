@@ -1,0 +1,674 @@
+use crate::ast::{Align, Attrs, Block, BlockKind};
+use crate::attrs::{parse_attrs, split_trailing_attrs};
+use crate::error::Error;
+use crate::inline::parse_inlines;
+
+/// Quotes, list items and directives nested deeper than this are an error.
+const MAX_DEPTH: usize = 32;
+
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    no: usize,
+    text: &'a str,
+}
+
+/// What a non-blank line starts.
+enum Start<'a> {
+    Fence(usize, &'a str),
+    Container(usize),
+    Leaf(String, Attrs),
+    Heading(u8, &'a str),
+    Rule,
+    Quote,
+    List,
+    Table,
+    Paragraph,
+}
+
+pub(crate) fn parse_body(content: &str, first_line: usize) -> Result<Vec<Block>, Error> {
+    if content.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lines: Vec<Line<'_>> = content
+        .split('\n')
+        .enumerate()
+        .map(|(i, text)| Line {
+            no: first_line + i,
+            text,
+        })
+        .collect();
+    parse_blocks(&lines, 0)
+}
+
+fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
+    if depth > MAX_DEPTH {
+        let line = lines.first().map_or(1, |l| l.no);
+        return Err(Error::new(
+            line,
+            "too-deep",
+            format!("blocks are nested more than {MAX_DEPTH} levels deep"),
+        ));
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let Line { no, text } = lines[i];
+        if is_blank(text) {
+            i += 1;
+            continue;
+        }
+        let kind = match classify(lines, i, false)? {
+            Start::Fence(n, info) => {
+                let close = (i + 1..lines.len())
+                    .find(|&j| is_closer(lines[j].text, b'`', n))
+                    .ok_or_else(|| {
+                        Error::new(no, "unclosed-fence", "code block is never closed")
+                    })?;
+                let code = lines[i + 1..close]
+                    .iter()
+                    .map(|l| l.text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                i = close + 1;
+                BlockKind::Code {
+                    info: info.to_string(),
+                    text: code,
+                }
+            }
+            Start::Container(n) => {
+                if text[n..].trim().is_empty() {
+                    return Err(Error::new(
+                        no,
+                        "bad-directive",
+                        "this line closes a directive, but none is open",
+                    ));
+                }
+                let (name, attrs) = directive_head(&text[n..]).ok_or_else(|| {
+                    Error::new(no, "bad-directive", "expected `::: name {attributes}`")
+                })?;
+                let close = find_directive_close(lines, i + 1).ok_or_else(|| {
+                    Error::new(
+                        no,
+                        "unclosed-directive",
+                        format!("`{name}` directive is never closed"),
+                    )
+                })?;
+                let children = parse_blocks(&lines[i + 1..close], depth + 1)?;
+                i = close + 1;
+                BlockKind::Directive {
+                    name,
+                    attrs,
+                    children,
+                }
+            }
+            Start::Leaf(name, attrs) => {
+                i += 1;
+                BlockKind::Directive {
+                    name,
+                    attrs,
+                    children: Vec::new(),
+                }
+            }
+            Start::Heading(level, rest) => {
+                let (content, attrs) = split_trailing_attrs(rest);
+                i += 1;
+                BlockKind::Heading {
+                    level,
+                    attrs,
+                    content: parse_inlines(content),
+                }
+            }
+            Start::Rule => {
+                i += 1;
+                BlockKind::Rule
+            }
+            Start::Quote => {
+                let end = (i..lines.len())
+                    .find(|&j| !lines[j].text.starts_with('>'))
+                    .unwrap_or(lines.len());
+                let inner: Vec<Line<'_>> = lines[i..end]
+                    .iter()
+                    .map(|l| {
+                        let rest = &l.text[1..];
+                        Line {
+                            no: l.no,
+                            text: rest.strip_prefix(' ').unwrap_or(rest),
+                        }
+                    })
+                    .collect();
+                i = end;
+                BlockKind::Quote(parse_blocks(&inner, depth + 1)?)
+            }
+            Start::List => {
+                let (kind, next) = parse_list(lines, i, depth)?;
+                i = next;
+                kind
+            }
+            Start::Table => {
+                let (kind, next) = parse_table(lines, i)?;
+                i = next;
+                kind
+            }
+            Start::Paragraph => {
+                let mut end = i + 1;
+                while end < lines.len()
+                    && !is_blank(lines[end].text)
+                    && matches!(classify(lines, end, true)?, Start::Paragraph)
+                {
+                    end += 1;
+                }
+                let para = lines[i..end]
+                    .iter()
+                    .map(|l| l.text.trim_end())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                i = end;
+                BlockKind::Paragraph(parse_inlines(&para))
+            }
+        };
+        out.push(Block { line: no, kind });
+    }
+    Ok(out)
+}
+
+/// Decides what the non-blank line `i` starts. Inside a paragraph, an ordered
+/// list interrupts only when it starts at 1, so "1986. A year" stays text.
+fn classify<'a>(lines: &[Line<'a>], i: usize, in_paragraph: bool) -> Result<Start<'a>, Error> {
+    let Line { no, text: t } = lines[i];
+    if t.starts_with([' ', '\t']) {
+        return Err(Error::new(
+            no,
+            "bad-indent",
+            "unexpected indentation: only content nested in a list item is indented, by exactly the width of its marker",
+        ));
+    }
+    if let Some((n, info)) = fence_open(t) {
+        return Ok(Start::Fence(n, info));
+    }
+    let colons = run(t, b':');
+    if colons >= 3 {
+        return Ok(Start::Container(colons));
+    }
+    if colons == 2
+        && t[2..].starts_with(' ')
+        && let Some((name, attrs)) = directive_head(&t[2..])
+    {
+        return Ok(Start::Leaf(name, attrs));
+    }
+    if let Some((level, rest)) = heading(t) {
+        return Ok(Start::Heading(level, rest));
+    }
+    if t.trim_end() == "---" {
+        return Ok(Start::Rule);
+    }
+    if t.starts_with('>') {
+        return Ok(Start::Quote);
+    }
+    if t.starts_with("* ") || t.starts_with("+ ") {
+        return Err(Error::new(
+            no,
+            "bad-list-marker",
+            "list items start with `- `; escape the first character with `\\` to write it literally",
+        ));
+    }
+    match list_marker(t) {
+        Some((None, _)) => return Ok(Start::List),
+        Some((Some(n), _)) if !in_paragraph || n == 1 => return Ok(Start::List),
+        _ => {}
+    }
+    if t.starts_with('|')
+        && lines
+            .get(i + 1)
+            .is_some_and(|l| delimiter_row(l.text).is_some())
+    {
+        return Ok(Start::Table);
+    }
+    Ok(Start::Paragraph)
+}
+
+fn is_blank(t: &str) -> bool {
+    t.bytes().all(|b| b == b' ' || b == b'\t')
+}
+
+fn run(t: &str, ch: u8) -> usize {
+    t.bytes().take_while(|&b| b == ch).count()
+}
+
+/// An opening code fence: three or more backticks, then an info string.
+fn fence_open(t: &str) -> Option<(usize, &str)> {
+    let n = run(t, b'`');
+    let info = t[n..].trim();
+    (n >= 3 && !info.contains('`')).then_some((n, info))
+}
+
+/// A line made of exactly `n` repetitions of `ch`.
+fn is_closer(t: &str, ch: u8, n: usize) -> bool {
+    let t = t.trim_end();
+    t.len() == n && run(t, ch) == n
+}
+
+fn heading(t: &str) -> Option<(u8, &str)> {
+    let n = run(t, b'#');
+    if !(1..=6).contains(&n) {
+        return None;
+    }
+    t[n..].strip_prefix(' ').map(|rest| (n as u8, rest.trim()))
+}
+
+/// Parses the `name {attributes}` that follows a directive's colons.
+fn directive_head(rest: &str) -> Option<(String, Attrs)> {
+    let rest = rest.trim();
+    let (name, tail) = rest.split_at(rest.find([' ', '{']).unwrap_or(rest.len()));
+    let b = name.as_bytes();
+    let valid = b.first().is_some_and(u8::is_ascii_lowercase)
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
+    if !valid {
+        return None;
+    }
+    let tail = tail.trim();
+    let attrs = if tail.is_empty() {
+        Attrs::default()
+    } else {
+        parse_attrs(tail)?
+    };
+    Some((name.to_string(), attrs))
+}
+
+/// Finds the line of colons that closes a directive whose content starts at
+/// `from`, stepping over nested directives and code blocks.
+fn find_directive_close(lines: &[Line<'_>], from: usize) -> Option<usize> {
+    let mut fence: Option<usize> = None;
+    let mut open = 0usize;
+    for (j, line) in lines.iter().enumerate().skip(from) {
+        let t = line.text;
+        if let Some(n) = fence {
+            if is_closer(t, b'`', n) {
+                fence = None;
+            }
+        } else if let Some((n, _)) = fence_open(t) {
+            fence = Some(n);
+        } else if run(t, b':') >= 3 {
+            if !t.trim_start_matches(':').trim().is_empty() {
+                open += 1;
+            } else if open == 0 {
+                return Some(j);
+            } else {
+                open -= 1;
+            }
+        }
+    }
+    None
+}
+
+/// A list marker at the start of `t`: its number, if ordered, and its width.
+fn list_marker(t: &str) -> Option<(Option<u64>, usize)> {
+    if t.starts_with("- ") || t == "-" {
+        return Some((None, 2));
+    }
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = &t[digits..];
+    if (1..=9).contains(&digits) && (rest.starts_with(". ") || rest == ".") {
+        return Some((t[..digits].parse().ok(), digits + 2));
+    }
+    None
+}
+
+fn parse_list(lines: &[Line<'_>], start: usize, depth: usize) -> Result<(BlockKind, usize), Error> {
+    let first = list_marker(lines[start].text).and_then(|(number, _)| number);
+    let ordered = first.is_some();
+    let indented = |t: &str, w: usize| t.len() > w && t.as_bytes()[..w].iter().all(|&b| b == b' ');
+    let next_content = |from: usize| (from..lines.len()).find(|&k| !is_blank(lines[k].text));
+
+    let mut items = Vec::new();
+    let mut j = start;
+    loop {
+        let Line { no, text } = lines[j];
+        let width = list_marker(text).map_or(2, |(_, w)| w);
+        let mut item = vec![Line {
+            no,
+            text: &text[width.min(text.len())..],
+        }];
+        j += 1;
+        while j < lines.len() {
+            let t = lines[j].text;
+            if is_blank(t) {
+                // Blank lines belong to the item only if indented content follows them.
+                match next_content(j) {
+                    Some(k) if indented(lines[k].text, width) => {
+                        item.extend(lines[j..k].iter().map(|l| Line { no: l.no, text: "" }));
+                        j = k;
+                    }
+                    _ => break,
+                }
+            } else if indented(t, width) {
+                item.push(Line {
+                    no: lines[j].no,
+                    text: &t[width..],
+                });
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        items.push(parse_blocks(&item, depth + 1)?);
+        match next_content(j) {
+            Some(k) if list_marker(lines[k].text).is_some_and(|(n, _)| n.is_some() == ordered) => {
+                j = k
+            }
+            _ => break,
+        }
+    }
+    Ok((
+        BlockKind::List {
+            start: first,
+            items,
+        },
+        j,
+    ))
+}
+
+/// Splits `| a | b |` into trimmed cells. `\|` does not split.
+fn split_row(t: &str) -> Option<Vec<&str>> {
+    let t = t.trim_end();
+    let b = t.as_bytes();
+    if b.len() < 2 || b[0] != b'|' {
+        return None;
+    }
+    let mut cells = Vec::new();
+    let mut start = 1;
+    let mut i = 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'|' => {
+                cells.push(t[start..i].trim());
+                start = i + 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (start == b.len()).then_some(cells)
+}
+
+/// Parses `|:---|---:|` into column alignments.
+fn delimiter_row(t: &str) -> Option<Vec<Align>> {
+    split_row(t)?
+        .iter()
+        .map(|cell| {
+            let left = cell.starts_with(':');
+            let right = cell.len() > 1 && cell.ends_with(':');
+            let dashes = &cell[usize::from(left)..cell.len() - usize::from(right)];
+            if dashes.is_empty() || !dashes.bytes().all(|b| b == b'-') {
+                return None;
+            }
+            Some(match (left, right) {
+                (true, true) => Align::Center,
+                (true, false) => Align::Left,
+                (false, true) => Align::Right,
+                (false, false) => Align::None,
+            })
+        })
+        .collect()
+}
+
+fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), Error> {
+    fn bad(line: usize, message: String) -> Error {
+        Error::new(line, "bad-table", message)
+    }
+    fn cells<'a>(l: Line<'a>) -> Result<Vec<&'a str>, Error> {
+        split_row(l.text).ok_or_else(|| bad(l.no, "table rows start and end with `|`".to_string()))
+    }
+    let inlines = |row: Vec<&str>| row.into_iter().map(parse_inlines).collect::<Vec<_>>();
+
+    let head = cells(lines[start])?;
+    let align = delimiter_row(lines[start + 1].text).ok_or_else(|| {
+        bad(
+            lines[start + 1].no,
+            "expected a delimiter row such as `|---|---|`".to_string(),
+        )
+    })?;
+    if head.len() != align.len() {
+        return Err(bad(
+            lines[start].no,
+            format!(
+                "header has {} cells but the delimiter row has {}",
+                head.len(),
+                align.len()
+            ),
+        ));
+    }
+    let mut rows = Vec::new();
+    let mut j = start + 2;
+    while j < lines.len() && lines[j].text.starts_with('|') {
+        let row = cells(lines[j])?;
+        if row.len() != align.len() {
+            return Err(bad(
+                lines[j].no,
+                format!(
+                    "row has {} cells but the table has {} columns",
+                    row.len(),
+                    align.len()
+                ),
+            ));
+        }
+        rows.push(inlines(row));
+        j += 1;
+    }
+    Ok((
+        BlockKind::Table {
+            align,
+            head: inlines(head),
+            rows,
+        },
+        j,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Inline;
+
+    fn kinds(src: &str) -> Vec<BlockKind> {
+        parse_body(src, 1)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.kind)
+            .collect()
+    }
+
+    fn code_of(src: &str) -> (&'static str, usize) {
+        let e = parse_body(src, 1).unwrap_err();
+        (e.code, e.line)
+    }
+
+    fn t(s: &str) -> Inline {
+        Inline::Text(s.to_string())
+    }
+
+    fn para(s: &str) -> BlockKind {
+        BlockKind::Paragraph(vec![t(s)])
+    }
+
+    fn block(line: usize, kind: BlockKind) -> Block {
+        Block { line, kind }
+    }
+
+    #[test]
+    fn headings_with_attributes() {
+        let blocks = kinds("# Title {#top .cover}\n###### Deep\n#hashtag");
+        let BlockKind::Heading {
+            level: 1,
+            attrs,
+            content,
+        } = &blocks[0]
+        else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(
+            (attrs.id.as_deref(), attrs.classes.as_slice()),
+            (Some("top"), ["cover".to_string()].as_slice())
+        );
+        assert_eq!(content, &[t("Title")]);
+        assert!(matches!(&blocks[1], BlockKind::Heading { level: 6, .. }));
+        assert_eq!(blocks[2], para("#hashtag"));
+    }
+
+    #[test]
+    fn paragraphs_and_interruptions() {
+        assert_eq!(
+            kinds("Items:\n- a\n- b\n\n1986. A great year\nfor music\n2. still text"),
+            [
+                para("Items:"),
+                BlockKind::List {
+                    start: None,
+                    items: vec![vec![block(2, para("a"))], vec![block(3, para("b"))]]
+                },
+                BlockKind::List {
+                    start: Some(1986),
+                    items: vec![vec![block(5, para("A great year"))]]
+                },
+                BlockKind::Paragraph(vec![t("for music"), Inline::SoftBreak, t("2. still text")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_and_loose_lists() {
+        let src = "1. one\n\n   more\n   - inner\n     ```\n     code\n     ```\n2. two\n\nafter";
+        assert_eq!(
+            kinds(src),
+            [
+                BlockKind::List {
+                    start: Some(1),
+                    items: vec![
+                        vec![
+                            block(1, para("one")),
+                            block(3, para("more")),
+                            block(
+                                4,
+                                BlockKind::List {
+                                    start: None,
+                                    items: vec![vec![
+                                        block(4, para("inner")),
+                                        block(
+                                            5,
+                                            BlockKind::Code {
+                                                info: String::new(),
+                                                text: "code".to_string()
+                                            }
+                                        )
+                                    ]]
+                                }
+                            ),
+                        ],
+                        vec![block(8, para("two"))],
+                    ]
+                },
+                para("after"),
+            ]
+        );
+    }
+
+    #[test]
+    fn code_blocks_keep_their_text() {
+        assert_eq!(
+            kinds("````rust\n```\n  # not a heading\n%literal\n````\n---"),
+            [
+                BlockKind::Code {
+                    info: "rust".to_string(),
+                    text: "```\n  # not a heading\n%literal".to_string()
+                },
+                BlockKind::Rule
+            ]
+        );
+    }
+
+    #[test]
+    fn quotes() {
+        assert_eq!(
+            kinds("> # Q\n>\n> text\nafter"),
+            [
+                BlockKind::Quote(vec![
+                    block(
+                        1,
+                        BlockKind::Heading {
+                            level: 1,
+                            attrs: Attrs::default(),
+                            content: vec![t("Q")]
+                        }
+                    ),
+                    block(3, para("text")),
+                ]),
+                para("after"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tables() {
+        let blocks = kinds("| a | b | c | d |\n|---|:--|--:|:-:|\n| 1 | x \\| y | `z` |  |\ntext");
+        let BlockKind::Table { align, head, rows } = &blocks[0] else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(
+            align,
+            &[Align::None, Align::Left, Align::Right, Align::Center]
+        );
+        assert_eq!(head.len(), 4);
+        assert_eq!(
+            rows,
+            &[vec![
+                vec![t("1")],
+                vec![t("x | y")],
+                vec![Inline::Code("z".to_string())],
+                vec![]
+            ]]
+        );
+        assert_eq!(blocks[1], para("text"));
+        assert_eq!(kinds("| just text"), [para("| just text")]);
+    }
+
+    #[test]
+    fn directives_nest_and_skip_code() {
+        let src = "::: note {.warn}\n::: figure\ntext\n:::\n```\n:::\n```\n:::\n:: page-break {after=2}\n::not a directive";
+        let blocks = kinds(src);
+        let BlockKind::Directive {
+            name,
+            attrs,
+            children,
+        } = &blocks[0]
+        else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(
+            (name.as_str(), attrs.classes.as_slice()),
+            ("note", ["warn".to_string()].as_slice())
+        );
+        assert!(
+            matches!(&children[0].kind, BlockKind::Directive { name, children, .. } if name == "figure" && children.len() == 1)
+        );
+        assert!(matches!(&children[1].kind, BlockKind::Code { text, .. } if text == ":::"));
+        assert!(
+            matches!(&blocks[1], BlockKind::Directive { name, attrs, children } if name == "page-break" && attrs.pairs.len() == 1 && children.is_empty())
+        );
+        assert_eq!(blocks[2], para("::not a directive"));
+    }
+
+    #[test]
+    fn errors_carry_code_and_line() {
+        assert_eq!(code_of("text\n\n```\ncode"), ("unclosed-fence", 3));
+        assert_eq!(code_of("::: note\ntext"), ("unclosed-directive", 1));
+        assert_eq!(code_of("text\n\n:::"), ("bad-directive", 3));
+        assert_eq!(code_of("::: Not Valid"), ("bad-directive", 1));
+        assert_eq!(code_of("- a\n    - b"), ("bad-indent", 2));
+        assert_eq!(code_of("    indented code"), ("bad-indent", 1));
+        assert_eq!(code_of("text\n* item"), ("bad-list-marker", 2));
+        assert_eq!(code_of("| a | b |\n|---|\n"), ("bad-table", 1));
+        assert_eq!(code_of("| a |\n|---|\n| 1 | 2 |"), ("bad-table", 3));
+        assert_eq!(code_of("| a |\n|---|\n| 1"), ("bad-table", 3));
+        assert_eq!(code_of(&"> ".repeat(40)).0, "too-deep");
+    }
+}

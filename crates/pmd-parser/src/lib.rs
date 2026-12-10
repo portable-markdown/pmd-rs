@@ -1,0 +1,27 @@
+//! Parser for the Portable Markdown (PMD), version 0.1.
+//!
+//! The format is specified in `SPEC.md` at the repository root.
+//!
+//! ```
+//! let src = "%PMD-0.1\n%PMD:meta\ntitle: Hello\n%PMD:body\n# Hello\n%PMD:end\n";
+//! let doc = pmd_parser::parse(src).unwrap();
+//! assert_eq!(doc.meta_value("title"), Some("Hello"));
+//! assert!(pmd_parser::check(&doc).is_empty());
+//! ```
+#![forbid(unsafe_code)]
+
+mod ast;
+mod attrs;
+mod base64;
+mod block;
+mod check;
+mod container;
+mod error;
+mod inline;
+mod json;
+
+pub use ast::{Align, Asset, Attrs, Block, BlockKind, Document, Encoding, Inline, Raw, Signature};
+pub use check::check;
+pub use container::parse;
+pub use error::Error;
+pub use json::to_json;
