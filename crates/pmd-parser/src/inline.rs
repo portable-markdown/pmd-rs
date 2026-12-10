@@ -1,4 +1,5 @@
-use crate::ast::Inline;
+use crate::ast::{Attrs, Inline};
+use crate::attrs::parse_attrs_at;
 
 /// Emphasis and links nested deeper than this stay literal text.
 const MAX_DEPTH: u8 = 32;
@@ -7,7 +8,7 @@ const MAX_DEPTH: u8 = 32;
 const MAX_PARENS: usize = 8;
 
 /// A parsed inline with its nesting depth, or a marker that may still pair up.
-enum Node {
+enum Node<'a> {
     Inline(Inline, u8),
     Delim {
         count: usize,
@@ -15,14 +16,39 @@ enum Node {
         can_open: bool,
         can_close: bool,
     },
-    Open {
-        image: bool,
-    },
+    Open(Opener<'a>),
+}
+
+/// What an open bracket would start if it is closed.
+#[derive(Clone, Copy)]
+enum Opener<'a> {
+    Link,
+    Image,
+    /// An inline directive, with its name.
+    Directive(&'a str),
+}
+
+impl Opener<'_> {
+    /// The opener as the text it is when nothing closes it.
+    fn literal(self) -> String {
+        match self {
+            Opener::Link => "[".to_string(),
+            Opener::Image => "![".to_string(),
+            Opener::Directive(name) => format!(":{name}["),
+        }
+    }
+}
+
+/// What a closing bracket completed, apart from its content.
+enum Closed {
+    Link(String),
+    Image(String),
+    Directive(String, Attrs),
 }
 
 pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
     let b = src.as_bytes();
-    let mut nodes: Vec<Node> = Vec::new();
+    let mut nodes: Vec<Node<'_>> = Vec::new();
     // Indices in `nodes` of brackets that are still open.
     let mut brackets: Vec<usize> = Vec::new();
     let mut text = String::new();
@@ -91,46 +117,97 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
             b'!' if b.get(pos + 1) == Some(&b'[') => {
                 flush(&mut nodes, &mut text);
                 brackets.push(nodes.len());
-                nodes.push(Node::Open { image: true });
+                nodes.push(Node::Open(Opener::Image));
                 pos += 2;
             }
             b'[' => {
                 flush(&mut nodes, &mut text);
                 brackets.push(nodes.len());
-                nodes.push(Node::Open { image: false });
+                nodes.push(Node::Open(Opener::Link));
                 pos += 1;
             }
+            b':' => {
+                // A colon inside a word or after another colon starts nothing.
+                let joined = src[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == ':');
+                let after = pos + 1 + if joined { 0 } else { name_len(&b[pos + 1..]) };
+                let name = &src[pos + 1..after];
+                let leaf = match b.get(after) {
+                    Some(b'{') if !name.is_empty() => parse_attrs_at(&src[after..]),
+                    _ => None,
+                };
+                if let Some((attrs, len)) = leaf {
+                    flush(&mut nodes, &mut text);
+                    let directive = Inline::Directive {
+                        name: name.to_string(),
+                        attrs,
+                        content: Vec::new(),
+                    };
+                    nodes.push(Node::Inline(directive, 0));
+                    pos = after + len;
+                } else if !name.is_empty() && b.get(after) == Some(&b'[') {
+                    flush(&mut nodes, &mut text);
+                    brackets.push(nodes.len());
+                    nodes.push(Node::Open(Opener::Directive(name)));
+                    pos = after + 1;
+                } else {
+                    text.push(':');
+                    pos += 1;
+                }
+            }
             b']' => {
-                let link = brackets.pop().map(|open| (open, destination(src, pos + 1)));
-                match link {
-                    Some((open, Some((target, end)))) if depth(&nodes[open + 1..]) < MAX_DEPTH => {
+                let Some(open) = brackets.pop() else {
+                    text.push(']');
+                    pos += 1;
+                    continue;
+                };
+                let opener = match nodes[open] {
+                    Node::Open(opener) => opener,
+                    _ => Opener::Link,
+                };
+                let closed = if depth(&nodes[open + 1..]) >= MAX_DEPTH {
+                    None
+                } else {
+                    match opener {
+                        Opener::Link => {
+                            destination(src, pos + 1).map(|(to, end)| (Closed::Link(to), end))
+                        }
+                        Opener::Image => {
+                            destination(src, pos + 1).map(|(to, end)| (Closed::Image(to), end))
+                        }
+                        // Its attribute block is optional.
+                        Opener::Directive(name) => {
+                            let (attrs, len) = parse_attrs_at(&src[pos + 1..]).unwrap_or_default();
+                            Some((Closed::Directive(name.to_string(), attrs), pos + 1 + len))
+                        }
+                    }
+                };
+                match closed {
+                    Some((closed, end)) => {
                         flush(&mut nodes, &mut text);
-                        let inner: Vec<Node> = nodes.drain(open + 1..).collect();
+                        let inner: Vec<Node<'_>> = nodes.drain(open + 1..).collect();
                         let level = depth(&inner) + 1;
-                        let image = matches!(nodes.pop(), Some(Node::Open { image: true }));
+                        nodes.pop();
                         let content = resolve_emphasis(inner);
-                        let inline = if image {
-                            Inline::Image {
+                        let inline = match closed {
+                            Closed::Link(target) => Inline::Link { target, content },
+                            Closed::Image(target) => Inline::Image {
                                 target,
                                 alt: plain_text(&content),
-                            }
-                        } else {
-                            Inline::Link { target, content }
+                            },
+                            Closed::Directive(name, attrs) => Inline::Directive {
+                                name,
+                                attrs,
+                                content,
+                            },
                         };
                         nodes.push(Node::Inline(inline, level));
                         pos = end;
                     }
-                    Some((open, _)) => {
-                        let literal = if matches!(nodes[open], Node::Open { image: true }) {
-                            "!["
-                        } else {
-                            "["
-                        };
-                        nodes[open] = Node::Inline(Inline::Text(literal.to_string()), 0);
-                        text.push(']');
-                        pos += 1;
-                    }
                     None => {
+                        nodes[open] = Node::Inline(Inline::Text(opener.literal()), 0);
                         text.push(']');
                         pos += 1;
                     }
@@ -138,7 +215,7 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
             }
             _ => {
                 let special =
-                    |c: &u8| matches!(c, b'\\' | b'\n' | b'`' | b'*' | b'[' | b']' | b'!');
+                    |c: &u8| matches!(c, b'\\' | b'\n' | b'`' | b'*' | b'[' | b']' | b'!' | b':');
                 let end = b[pos + 1..]
                     .iter()
                     .position(special)
@@ -152,6 +229,16 @@ pub(crate) fn parse_inlines(src: &str) -> Vec<Inline> {
     resolve_emphasis(nodes)
 }
 
+/// The length of the directive name that `b` starts with: `[a-z][a-z0-9-]*`.
+fn name_len(b: &[u8]) -> usize {
+    if !b.first().is_some_and(u8::is_ascii_lowercase) {
+        return 0;
+    }
+    b.iter()
+        .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || **c == b'-')
+        .count()
+}
+
 fn run(b: &[u8], at: usize, ch: u8) -> usize {
     b[at..].iter().take_while(|&&c| c == ch).count()
 }
@@ -162,19 +249,19 @@ fn skip_spaces(b: &[u8], at: usize) -> usize {
         .map_or(0, |rest| rest.iter().take_while(|&&c| c == b' ').count())
 }
 
-fn flush(nodes: &mut Vec<Node>, text: &mut String) {
+fn flush(nodes: &mut Vec<Node<'_>>, text: &mut String) {
     if !text.is_empty() {
         nodes.push(Node::Inline(Inline::Text(std::mem::take(text)), 0));
     }
 }
 
-fn push_break(nodes: &mut Vec<Node>, text: &mut String, br: Inline) {
+fn push_break(nodes: &mut Vec<Node<'_>>, text: &mut String, br: Inline) {
     text.truncate(text.trim_end_matches(' ').len());
     flush(nodes, text);
     nodes.push(Node::Inline(br, 0));
 }
 
-fn depth(nodes: &[Node]) -> u8 {
+fn depth(nodes: &[Node<'_>]) -> u8 {
     nodes
         .iter()
         .map(|n| if let Node::Inline(_, d) = n { *d } else { 0 })
@@ -254,8 +341,8 @@ fn destination(src: &str, at: usize) -> Option<(String, usize)> {
 
 /// Pairs up `*` runs into emphasis and strong emphasis, following CommonMark's
 /// delimiter algorithm, and turns whatever stays unpaired into text.
-fn resolve_emphasis(nodes: Vec<Node>) -> Vec<Inline> {
-    let mut out: Vec<Node> = Vec::with_capacity(nodes.len());
+fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
+    let mut out: Vec<Node<'_>> = Vec::with_capacity(nodes.len());
     // For each kind of closer, the height of `out` below which no opener matches it.
     let mut floor = [[0usize; 3]; 2];
     for node in nodes {
@@ -328,13 +415,13 @@ fn resolve_emphasis(nodes: Vec<Node>) -> Vec<Inline> {
 }
 
 /// Turns unpaired markers into text and merges neighbouring text.
-fn finish(nodes: Vec<Node>) -> Vec<Inline> {
+fn finish(nodes: Vec<Node<'_>>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::with_capacity(nodes.len());
     for node in nodes {
         let inline = match node {
             Node::Inline(inline, _) => inline,
             Node::Delim { count, .. } => Inline::Text("*".repeat(count)),
-            Node::Open { image } => Inline::Text(if image { "![" } else { "[" }.to_string()),
+            Node::Open(opener) => Inline::Text(opener.literal()),
         };
         match (out.last_mut(), inline) {
             (Some(Inline::Text(prev)), Inline::Text(more)) => prev.push_str(&more),
@@ -349,9 +436,10 @@ fn plain_text(inlines: &[Inline]) -> String {
         for inline in inlines {
             match inline {
                 Inline::Text(t) | Inline::Code(t) => out.push_str(t),
-                Inline::Emph(c) | Inline::Strong(c) | Inline::Link { content: c, .. } => {
-                    collect(c, out)
-                }
+                Inline::Emph(c)
+                | Inline::Strong(c)
+                | Inline::Link { content: c, .. }
+                | Inline::Directive { content: c, .. } => collect(c, out),
                 Inline::Image { alt, .. } => out.push_str(alt),
                 Inline::SoftBreak | Inline::HardBreak => out.push(' '),
             }
@@ -437,6 +525,86 @@ mod tests {
         );
     }
 
+    fn directive(name: &str, attrs: &str, content: Vec<Inline>) -> Inline {
+        Directive {
+            name: name.to_string(),
+            attrs: crate::attrs::parse_attrs(attrs).unwrap(),
+            content,
+        }
+    }
+
+    #[test]
+    fn inline_directives() {
+        assert_eq!(
+            parse_inlines("a :span[b *c*]{.x lang=fr} d"),
+            [
+                t("a "),
+                directive("span", "{.x lang=fr}", vec![t("b "), Emph(vec![t("c")])]),
+                t(" d")
+            ]
+        );
+        assert_eq!(
+            parse_inlines("see :page{of=intro}."),
+            [t("see "), directive("page", "{of=intro}", vec![]), t(".")]
+        );
+        assert_eq!(
+            parse_inlines(":a[]:b-2[x]"),
+            [
+                directive("a", "{}", vec![]),
+                directive("b-2", "{}", vec![t("x")])
+            ]
+        );
+        // They nest, inside each other and inside links and emphasis.
+        assert_eq!(
+            parse_inlines("*[:a[:b[x]{#i}]](#t)*"),
+            [Emph(vec![link(
+                "#t",
+                vec![directive(
+                    "a",
+                    "{}",
+                    vec![directive("b", "{#i}", vec![t("x")])]
+                )]
+            )])]
+        );
+        assert_eq!(
+            parse_inlines("![a :k[b] c](asset:p)"),
+            [Image {
+                target: "asset:p".to_string(),
+                alt: "a b c".to_string()
+            }]
+        );
+        // A quoted value may hold a brace or a bracket.
+        assert_eq!(
+            parse_inlines(r#":a[x]{k="}]"}"#),
+            [directive("a", r#"{k="}]"}"#, vec![t("x")])]
+        );
+    }
+
+    #[test]
+    fn colons_that_start_no_directive_are_text() {
+        for text in [
+            "at 10:30, note: this",
+            ":smile: and :name alone",
+            "a:b[c] and std::vec[0] and https://e.com/x[1]",
+            ":Name[x] :9[x] :-a[x] :[x] :{.a}",
+            ":a{bad} :a{k=} :a{.x",
+            ":a[never closed",
+            r"\:a[x] \:a{.b}",
+        ] {
+            assert_eq!(parse_inlines(text), [t(&text.replace('\\', ""))], "{text}");
+        }
+        // An attribute block that is not one is text after the directive.
+        assert_eq!(
+            parse_inlines(":a[x]{bad}"),
+            [directive("a", "{}", vec![t("x")]), t("{bad}")]
+        );
+        // The block is on one line.
+        assert_eq!(
+            parse_inlines(":a{k=\"x\ny\"}"),
+            [t(":a{k=\"x"), SoftBreak, t("y\"}")]
+        );
+    }
+
     #[test]
     fn links_bind_tighter_than_emphasis() {
         assert_eq!(
@@ -477,12 +645,17 @@ mod tests {
             inlines
                 .iter()
                 .map(|i| match i {
-                    Link { content, .. } | Emph(content) | Strong(content) => 1 + height(content),
+                    Link { content, .. }
+                    | Directive { content, .. }
+                    | Emph(content)
+                    | Strong(content) => 1 + height(content),
                     _ => 0,
                 })
                 .max()
                 .unwrap_or(0)
         }
+        assert_eq!(height(&parse_inlines(&deep)), usize::from(MAX_DEPTH));
+        let deep = format!("{}x{}", ":a[".repeat(100), "]".repeat(100));
         assert_eq!(height(&parse_inlines(&deep)), usize::from(MAX_DEPTH));
     }
 
@@ -495,6 +668,16 @@ mod tests {
             "[".repeat(n),
             "[a](b".repeat(n),
             "`a ``b ".repeat(n),
+            ":a[".repeat(n),
+            ":a{.b ".repeat(n),
+            ":a{k=\"".repeat(n),
+            ":a{a=\" :a{b=\" ".repeat(n),
+            ":a{k=\\\" ".repeat(n),
+            format!("{}}}", ":a{x ".repeat(n)),
+            format!("{}\"}}", ":a{k=\"x ".repeat(n)),
+            "x]{.a ".repeat(n),
+            ":".repeat(n),
+            " :abcdefgh".repeat(n),
         ] {
             parse_inlines(&src);
         }

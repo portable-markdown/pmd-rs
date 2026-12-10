@@ -96,7 +96,7 @@ Rules that differ from CommonMark:
 - **Paragraphs:** a paragraph ends at a blank line or at the start of any other block. An ordered list interrupts a paragraph only if it starts at 1.
 - **Tables:** every row has the same number of cells as the delimiter row. Write a literal pipe in a cell as `\|`.
 
-Directive names match `[a-z][a-z0-9-]*`. The set is open, and 0.1 assigns no meaning to any name. The samples use `figure`, `note` and `page-break`.
+Directive names match `[a-z][a-z0-9-]*`, for inline directives too (section 3.3). The set is open, and 0.1 assigns no meaning to any name. The samples use `figure`, `note` and `page-break`.
 
 ### 3.2 Attributes
 
@@ -111,12 +111,14 @@ Directive names match `[a-z][a-z0-9-]*`. The set is open, and 0.1 assigns no mea
 | Code | Text between runs of the same number of backticks. |
 | Link | `[text](target)` |
 | Image | `![alternative text](asset:id)` |
+| Inline directive | `:name[content]{attributes}`. Either part may be left out, but not both. |
 | Hard break | A backslash at the end of a line. |
 | Escape | A backslash before any ASCII punctuation character. |
 
 - **Emphasis:** a run of asterisks can open if the next character is not whitespace, and can close if the previous one is not. Runs pair by CommonMark's delimiter algorithm, including its rule of three. Unpaired asterisks are text.
 - **Targets:** a target contains no whitespace and has no title. Parentheses in it are balanced, nested at most eight deep, or escaped.
-- **Precedence:** code spans bind tightest, then links and images, then emphasis.
+- **Inline directives:** the name follows the colon directly, and the bracket or the attribute block follows the name directly. After `[content]`, an attribute block may follow the closing bracket directly. The content is inlines, and the brackets pair as a link's do. A colon that comes straight after a letter, a digit or another colon starts no directive, so `10:30[a]` and `a::b[c]` are text. So is a colon whose name has neither part after it, as in `:name`. An attribute block that is not valid attribute syntax is text.
+- **Precedence:** code spans bind tightest, then links, images and inline directives, then emphasis.
 - **Line ends:** a line end inside a paragraph is a soft break. Spaces around it are dropped.
 
 ### 3.4 Not in 0.1
@@ -127,7 +129,7 @@ Raw HTML, setext headings, `~~~` fences, `_` emphasis, link titles, reference li
 
 A file that parses is valid when all of these also hold:
 
-- **Ids:** no two headings or directives share an id (`duplicate-id`).
+- **Ids:** no two headings or directives, inline ones included, share an id (`duplicate-id`).
 - **Images:** every image target is `asset:<id>` (`external-image`).
 - **Assets:** every `asset:<id>` target names an asset in the file (`unknown-asset`), and every base64 asset decodes (`bad-base64`).
 - **Meta:** a key that allows one entry has at most one, a `date` is a date, and a `lang` is a language tag (`bad-meta`).
@@ -137,7 +139,7 @@ A file that parses is valid when all of these also hold:
 ## 5. Limits
 
 - Quotes, list items and directives nest at most 32 deep (`too-deep`).
-- Emphasis and links nest at most 32 deep. Deeper markers are text.
+- Emphasis, links and inline directives nest at most 32 deep. Deeper markers are text.
 
 ## 6. Open questions
 

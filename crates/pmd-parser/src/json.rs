@@ -200,6 +200,17 @@ fn inline(s: &mut String, i: &Inline) {
             s.push_str(",\"alt\":");
             string(s, alt);
         }
+        Inline::Directive {
+            name,
+            attrs,
+            content,
+        } => {
+            s.push_str("\"directive\",\"name\":");
+            string(s, name);
+            attributes(s, attrs);
+            s.push_str(",\"content\":");
+            inlines(s, content);
+        }
         Inline::SoftBreak => s.push_str("\"softbreak\""),
         Inline::HardBreak => s.push_str("\"hardbreak\""),
     }

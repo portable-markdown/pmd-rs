@@ -493,6 +493,10 @@ impl<'a> Flow<'a> {
                     builder.image(span, placed);
                     continue;
                 }
+                Inline::Directive { content, .. } => {
+                    self.inlines(content, span, builder, available)?;
+                    continue;
+                }
                 Inline::Code(_) => ("code", &[]),
                 Inline::Emph(content) => ("em", content),
                 Inline::Strong(content) => ("strong", content),

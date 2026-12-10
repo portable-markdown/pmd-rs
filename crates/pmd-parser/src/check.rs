@@ -23,29 +23,64 @@ pub fn check(doc: &Document<'_>) -> Vec<Error> {
 }
 
 fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut Vec<Error>) {
+    fn add<'d>(
+        id: &'d Option<String>,
+        line: usize,
+        ids: &mut HashSet<&'d str>,
+        errors: &mut Vec<Error>,
+    ) {
+        if let Some(id) = id
+            && !ids.insert(id)
+        {
+            errors.push(Error::new(
+                line,
+                "duplicate-id",
+                format!("id `{id}` is used more than once"),
+            ));
+        }
+    }
+    fn inline_ids<'d>(
+        inlines: &'d [Inline],
+        line: usize,
+        ids: &mut HashSet<&'d str>,
+        errors: &mut Vec<Error>,
+    ) {
+        for inline in inlines {
+            match inline {
+                Inline::Directive { attrs, content, .. } => {
+                    add(&attrs.id, line, ids, errors);
+                    inline_ids(content, line, ids, errors);
+                }
+                Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
+                    inline_ids(content, line, ids, errors)
+                }
+                _ => {}
+            }
+        }
+    }
     for block in blocks {
         match &block.kind {
-            BlockKind::Heading { attrs, .. } | BlockKind::Directive { attrs, .. } => {
-                if let Some(id) = &attrs.id
-                    && !ids.insert(id)
-                {
-                    errors.push(Error::new(
-                        block.line,
-                        "duplicate-id",
-                        format!("id `{id}` is used more than once"),
-                    ));
-                }
+            BlockKind::Heading { attrs, content, .. } => {
+                add(&attrs.id, block.line, ids, errors);
+                inline_ids(content, block.line, ids, errors);
             }
-            _ => {}
-        }
-        match &block.kind {
-            BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
-                collect_ids(children, ids, errors)
+            BlockKind::Paragraph(content) => inline_ids(content, block.line, ids, errors),
+            BlockKind::Directive {
+                attrs, children, ..
+            } => {
+                add(&attrs.id, block.line, ids, errors);
+                collect_ids(children, ids, errors);
             }
+            BlockKind::Quote(children) => collect_ids(children, ids, errors),
             BlockKind::List { items, .. } => {
                 items.iter().for_each(|item| collect_ids(item, ids, errors))
             }
-            _ => {}
+            BlockKind::Table { head, rows, .. } => {
+                for cell in head.iter().chain(rows.iter().flatten()) {
+                    inline_ids(cell, block.line, ids, errors);
+                }
+            }
+            BlockKind::Code { .. } | BlockKind::Rule => {}
         }
     }
 }
@@ -105,7 +140,9 @@ impl<'d> Checker<'d, '_> {
     fn inlines(&mut self, inlines: &[Inline], line: usize) {
         for inline in inlines {
             match inline {
-                Inline::Emph(content) | Inline::Strong(content) => self.inlines(content, line),
+                Inline::Emph(content)
+                | Inline::Strong(content)
+                | Inline::Directive { content, .. } => self.inlines(content, line),
                 Inline::Link { target, content } => {
                     self.target(target, false, line);
                     self.inlines(content, line);
@@ -271,8 +308,22 @@ mod tests {
 
     #[test]
     fn valid_references_pass() {
-        let body = "# A {#a}\n\n[up](#a) [out](https://example.com) [mail](mailto:a@example.com) ![pic](asset:p) [file](asset:p)";
+        let body = "# A {#a}\n\n[up](#a) [out](https://example.com) [mail](mailto:a@example.com) ![pic](asset:p) [file](asset:p)\n\n:span[here]{#b} and [there](#b)";
         assert_eq!(codes(body, "%PMD:asset p image/png base64\naGk=\n"), []);
+    }
+
+    #[test]
+    fn inline_directives_are_checked_like_other_content() {
+        let body = "# A {#a}\n\n:x[one]{#a} :x[*:y[two]{#b}*]\n\n| h |\n|--|\n| :z{#b} [k](#c) |\n\n:x[[l](m.pmd)]";
+        assert_eq!(
+            codes(body, ""),
+            [
+                ("duplicate-id", 6),
+                ("duplicate-id", 8),
+                ("unknown-id", 8),
+                ("relative-link", 12)
+            ]
+        );
     }
 
     #[test]

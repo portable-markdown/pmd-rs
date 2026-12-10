@@ -145,6 +145,12 @@ pub enum Inline {
         target: String,
         alt: String,
     },
+    /// An inline directive: `:name[content]{attributes}`.
+    Directive {
+        name: String,
+        attrs: Attrs,
+        content: Vec<Inline>,
+    },
     SoftBreak,
     HardBreak,
 }
