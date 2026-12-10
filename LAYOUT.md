@@ -326,6 +326,10 @@ An inline image or a form field that reaches further above the baseline than the
 
 An underline is drawn at the position and thickness given by the face's `post` table, scaled to the font size.
 
+An inline element with a `background-color` paints it behind its content, on each line the content is on. Across, the background runs from the left end of the element's first glyph, space or inline box on the line to the right end of its last. Up and down, it runs from the ascent above the baseline to the descent below it, both of the element's primary face at the element's font size. Spaces that hang at the end of a line have no background. An inline element inside it has the same background, unless it sets one of its own. The backgrounds of a line are painted before its text.
+
+The default stylesheet gives a background to an inline directive named `mark`, so `:mark[these words]` is a highlight.
+
 ## 7. Lists and tables
 
 ### 7.1 Lists
@@ -459,6 +463,7 @@ hr { border-top: 0.5pt solid #000; margin-top: 1.2em; margin-bottom: 1.2em; }
 field { border-bottom: 0.5pt solid #000; }
 check, choice { border: 0.5pt solid #000; }
 
+mark { background-color: #ffe98a; }
 figure { break-inside: avoid; }
 page-break { break-before: page; }
 ```

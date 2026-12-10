@@ -1131,3 +1131,72 @@ fn a_field_needs_a_name_and_fonts_for_its_value() {
         .unwrap();
     assert_eq!(error.code, "missing-glyph");
 }
+
+/// Every rectangle of the layout, with its colour.
+fn coloured(layout: &Layout) -> Vec<(i64, i64, i64, i64, [u8; 3])> {
+    let items = layout.pages.iter().flatten();
+    items
+        .filter_map(|item| match item {
+            Item::Rect {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => Some((*x, *y, *width, *height, *color)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_inline_background_is_behind_all_of_its_text() {
+    let layout = lay("a :mark[b c *d*] e", "");
+    let [(x, y, width, height, color)] = coloured(&layout)[..] else {
+        panic!("one background");
+    };
+    assert_eq!(
+        color,
+        [0xff, 0xe9, 0x8a],
+        "the default stylesheet's highlight"
+    );
+    let (b, d, e) = (run(&layout, "b"), run(&layout, "d"), run(&layout, "e"));
+    // It starts with the first word and ends with the last, spaces between them included.
+    assert_eq!(x, b.x);
+    assert!(x + width > d.x && x + width < e.x);
+    assert!(x > run(&layout, "a").x);
+    // It covers the ascent and the descent of the face, not the whole line.
+    assert!(y < b.baseline && y + height > b.baseline);
+    assert!(y > layout.page.margin_top && height < 15_225);
+    // It is painted before the text.
+    let first_text = layout.pages[0]
+        .iter()
+        .position(|item| matches!(item, Item::Text(_)));
+    let background = layout.pages[0]
+        .iter()
+        .position(|item| matches!(item, Item::Rect { .. }));
+    assert!(background < first_text);
+}
+
+#[test]
+fn an_inline_background_follows_its_text_from_line_to_line() {
+    let style = "narrow { width: 40pt; }\nmark.red { background-color: #ff0000; }";
+    let layout = lay("::: narrow\naaaa :mark[bbbb cccc] dddd\n:::", style);
+    let backgrounds = coloured(&layout);
+    // One for each line, as wide as its word: the space that ends a line hangs.
+    assert_eq!(backgrounds.len(), 2);
+    let (b, c) = (run(&layout, "bbbb"), run(&layout, "cccc"));
+    assert_eq!((backgrounds[0].0, backgrounds[1].0), (b.x, c.x));
+    let alone = lay("::: narrow\naaaa :mark[bbbb] cccc dddd\n:::", style);
+    assert_eq!(coloured(&alone), [backgrounds[0]]);
+    assert_eq!(backgrounds[1].1 - backgrounds[0].1, c.baseline - b.baseline);
+
+    // An element inside has the background too, unless it sets its own.
+    let layout = lay(":mark[a `b` :mark[c]{.red} d]", style);
+    let colours: Vec<[u8; 3]> = coloured(&layout).iter().map(|found| found.4).collect();
+    let yellow = [0xff, 0xe9, 0x8a];
+    assert_eq!(colours, [yellow, [0xff, 0, 0], yellow]);
+    let found = coloured(&layout);
+    assert_eq!(found[0].0 + found[0].2, found[1].0, "they meet with no gap");
+    assert_eq!(found[1].0 + found[1].2, found[2].0);
+}

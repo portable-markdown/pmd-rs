@@ -29,5 +29,6 @@ hr { border-top: 0.5pt solid #000; margin-top: 1.2em; margin-bottom: 1.2em; }
 field { border-bottom: 0.5pt solid #000; }
 check, choice { border: 0.5pt solid #000; }
 
+mark { background-color: #ffe98a; }
 figure { break-inside: avoid; }
 page-break { break-before: page; }

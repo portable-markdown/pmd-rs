@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
-use pmd_style::{Features, Style, TextAlign, Units, div_round};
+use pmd_style::{Features, Rgb, Style, TextAlign, Units, div_round};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_script::{Script, UnicodeScript};
 
@@ -26,6 +26,69 @@ pub(crate) struct Span {
     /// Text of `pre` and `code`, where ligatures are off unless the style asks for them.
     pub code: bool,
     candidates: Vec<usize>,
+    /// The background of the inline element the text is in, if it has one.
+    highlight: Option<Highlight>,
+}
+
+/// A background behind text on a line: its colour, and how far it reaches
+/// above the baseline and below it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Highlight {
+    pub color: Rgb,
+    pub above: Units,
+    pub below: Units,
+}
+
+/// The background an inline element with this style paints behind its text.
+/// Section 6.8: it covers the ascent and the descent of the element's
+/// primary face.
+pub(crate) fn highlight(style: &Style, fonts: &Fonts) -> Result<Option<Highlight>, Problem> {
+    let Some(color) = style.background else {
+        return Ok(None);
+    };
+    let primary = fonts.candidates(style).first().copied();
+    let primary =
+        &fonts.faces[primary.ok_or_else(|| fonts.for_char(&[], style, ' ').unwrap_err())?];
+    Ok(Some(Highlight {
+        color,
+        above: scale(primary.ascent, style.font_size, primary.units_per_em),
+        below: scale(primary.descent, style.font_size, primary.units_per_em),
+    }))
+}
+
+/// Gathers the backgrounds of one line, joining those that touch.
+#[derive(Default)]
+struct Wash {
+    rects: Vec<Item>,
+    /// The background being gathered, with its left and right ends.
+    open: Option<(Highlight, Units, Units)>,
+}
+
+impl Wash {
+    fn add(&mut self, highlight: Option<Highlight>, from: Units, to: Units, baseline: Units) {
+        let Some(highlight) = highlight.filter(|_| to > from) else {
+            return;
+        };
+        match &mut self.open {
+            Some((open, _, end)) if *open == highlight && *end == from => *end = to,
+            _ => {
+                self.flush(baseline);
+                self.open = Some((highlight, from, to));
+            }
+        }
+    }
+
+    fn flush(&mut self, baseline: Units) {
+        if let Some((highlight, from, to)) = self.open.take() {
+            self.rects.push(Item::Rect {
+                x: from,
+                y: baseline - highlight.above,
+                width: to - from,
+                height: highlight.above + highlight.below,
+                color: highlight.color,
+            });
+        }
+    }
 }
 
 /// An inline box that is never broken, with the room it takes on its line:
@@ -65,6 +128,8 @@ pub(crate) struct Para {
 pub(crate) struct ParaBuilder {
     para: Para,
     preformatted: bool,
+    /// The background that the next spans take.
+    highlight: Option<Highlight>,
 }
 
 impl ParaBuilder {
@@ -76,7 +141,11 @@ impl ParaBuilder {
             objects: Vec::new(),
             anchors: Vec::new(),
         };
-        Self { para, preformatted }
+        Self {
+            para,
+            preformatted,
+            highlight: None,
+        }
     }
 
     pub fn span(&mut self, style: Style, code: bool, fonts: &Fonts) -> usize {
@@ -85,8 +154,15 @@ impl ParaBuilder {
             style,
             code,
             candidates,
+            highlight: self.highlight,
         });
         self.para.spans.len() - 1
+    }
+
+    /// Sets the background of the spans made from now on, and returns the
+    /// one it replaces.
+    pub fn set_highlight(&mut self, highlight: Option<Highlight>) -> Option<Highlight> {
+        std::mem::replace(&mut self.highlight, highlight)
     }
 
     pub fn push(&mut self, span: usize, ch: char) {
@@ -720,6 +796,8 @@ impl Prepared {
                 });
             };
 
+        let mut wash = Wash::default();
+        let highlight_of = |span: usize| para.spans[span].highlight;
         for (i, segment) in segments.iter().enumerate() {
             for unit in &segment.units {
                 let text = para.text[unit.text.clone()].replace(SOFT_HYPHEN, "");
@@ -727,11 +805,13 @@ impl Prepared {
                 if matches!(unit.content, Content::Glyphs(_)) {
                     underline(unit.span, unit.face, pen, pen + unit.width, &mut items);
                 }
+                wash.add(highlight_of(unit.span), pen, pen + unit.width, baseline);
                 pen += unit.width;
             }
             if i + 1 == segments.len() {
                 if let Some(unit) = segment.hyphen.as_ref().filter(|_| hyphen) {
                     emit(unit, "-", pen, &mut items);
+                    wash.add(highlight_of(unit.span), pen, pen + unit.width, baseline);
                 }
                 break;
             }
@@ -750,8 +830,13 @@ impl Prepared {
             if let Some(unit) = last_text {
                 underline(segment.space_span, unit.face, pen, pen + gap, &mut items);
             }
+            wash.add(highlight_of(segment.space_span), pen, pen + gap, baseline);
             pen += gap;
         }
-        items
+        // Backgrounds are painted first, so that the text is on top of them.
+        wash.flush(baseline);
+        let mut painted = wash.rects;
+        painted.append(&mut items);
+        painted
     }
 }

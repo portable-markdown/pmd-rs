@@ -603,6 +603,9 @@ impl<'a> Flow<'a> {
                 id: attrs.id.as_deref(),
                 classes: &attrs.classes,
             });
+            // Section 6.8: an inline element's background is behind all of its text.
+            let own = text::highlight(&style, self.fonts)?;
+            let outer = own.map(|own| builder.set_highlight(Some(own)));
             let inner = builder.span(style, name == "code", self.fonts);
             if let Some(id) = &attrs.id {
                 builder.anchor(id);
@@ -614,6 +617,9 @@ impl<'a> Flow<'a> {
                     label.chars().for_each(|ch| builder.push(inner, ch));
                 }
                 _ => self.inlines(content, inner, builder, available)?,
+            }
+            if let Some(outer) = outer {
+                builder.set_highlight(outer);
             }
             self.cascade.leave();
         }
