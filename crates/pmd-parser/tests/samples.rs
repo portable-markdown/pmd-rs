@@ -17,6 +17,17 @@ fn minimal_sample_is_valid() {
 }
 
 #[test]
+fn form_sample_is_valid_and_its_answers_can_be_read() {
+    let src = fs::read_to_string(samples().join("form.pmd")).unwrap();
+    let doc = parse(&src).unwrap();
+    assert_eq!(check(&doc), []);
+    assert_eq!(doc.form_value("full-name"), Some("Ada Lovelace"));
+    assert_eq!(doc.form_value("lunch"), Some("vegetarian"));
+    assert_eq!(doc.form_value("organisation"), None);
+    assert!(to_json(&doc).contains(r#""form":[["full-name","Ada Lovelace"],"#));
+}
+
+#[test]
 fn report_sample_is_valid() {
     let src = fs::read_to_string(samples().join("report.pmd")).unwrap();
     let doc = parse(&src).unwrap();
