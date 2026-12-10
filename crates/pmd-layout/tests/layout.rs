@@ -103,7 +103,7 @@ fn layout_is_repeatable_down_to_the_glyph() {
     let first = try_layout(&src).unwrap();
     let second = try_layout(&src).unwrap();
     assert!(first.warnings.is_empty());
-    assert_eq!(first.pages.len(), 5);
+    assert_eq!(first.pages.len(), 6);
     assert_eq!(first.dump(true), second.dump(true));
 }
 

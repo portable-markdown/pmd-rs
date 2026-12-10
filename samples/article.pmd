@@ -7,6 +7,17 @@ lang: en
 
 *A sample for the first slice of the layout engine: headings, paragraphs, quotes, notes, code and page breaks.*
 
+::: contents
+## Contents
+
+| Section | Page |
+|:--|--:|
+| [Why fixed layout](#why) | :page{of=why} |
+| [How a line is broken](#how) | :page{of=how} |
+| [Pagination](#pagination) | :page{of=pagination} |
+| [The last paragraph group](#last) | :page{of=last} |
+:::
+
 ## Why fixed layout {#why}
 
 A contract, an invoice or a court filing is cited by page and line. If two programs break
@@ -192,7 +203,7 @@ The quick brown fox jumps over the lazy dog, and the five boxing wizards jump qu
 it. Sphinx of black quartz, judge my vow. Pack my box with five dozen liquor jugs, then
 waltz across the bad nymph's fjord before the quiz begins.
 
-### Paragraph group 16
+### Paragraph group 16 {#last}
 
 The quick brown fox jumps over the lazy dog, and the five boxing wizards jump quickly after
 it. Sphinx of black quartz, judge my vow. Pack my box with five dozen liquor jugs, then
@@ -221,6 +232,14 @@ pre { background-color: #f3f3f0; padding: 6pt 8pt; line-height: 1.3; }
 blockquote { font-style: italic; color: #444; }
 note { border-inline-start: 2pt solid #2e6e5a; padding: 6pt 10pt; background-color: #eef5f2; text-align: justify; }
 a { color: #1a4f8b; }
+
+/* The title and the contents are page i. The text starts on a new page, as page 1. */
+contents { page-label: lower-roman; }
+#why { break-before: page; page-label: decimal 1; }
+contents table { width: 100%; }
+contents th, contents td { padding: 3pt 0; border-bottom: 0.5pt solid #ccc; }
+contents a { text-decoration: none; }
+page { font-feature-settings: "tnum"; }
 %PMD:asset serif-regular font/ttf base64
 AAEAAAANAIAAAwBQR0RFRgilDXkAAFJIAAAAiEdQT1OAi0KCAABS0AAAEDxHU1VC+kzrfAAAYwwA
 AAH+T1MvMmtFAIEAAE5EAAAAYGNtYXBlrmWvAABOpAAAAG5nbHlmS9jewQAAANwAAEcYaGVhZCg0
