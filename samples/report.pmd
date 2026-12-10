@@ -63,6 +63,12 @@ GROUP BY region;
 @font-face { font-family: "Noto Serif"; src: url(asset:serif-bold); font-weight: 700; font-style: normal; }
 @font-face { font-family: "Noto Sans Mono"; src: url(asset:mono-regular); font-weight: 400; font-style: normal; }
 
+@page {
+  @top-right { content: meta(title); font-size: 9pt; color: #666; }
+  @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; color: #666; }
+}
+@page :first { @top-right { content: none; } }
+
 body { font-family: "Noto Serif"; }
 h1 { font-size: 20pt; }
 pre, code { font-family: "Noto Sans Mono"; font-size: 0.9em; }

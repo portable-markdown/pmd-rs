@@ -19,6 +19,12 @@ fn document(body: &str, style: &str) -> String {
     let article = article();
     let (_, tail) = article.split_once("\n%PMD:style\n").unwrap();
     let (base_style, fonts) = tail.split_once("\n%PMD:asset ").unwrap();
+    // Without the article's page footer, so a test sees only what it asks for.
+    let base_style: Vec<&str> = base_style
+        .lines()
+        .filter(|line| !line.starts_with("@page"))
+        .collect();
+    let base_style = base_style.join("\n");
     let images = "%PMD:asset box image/svg+xml utf8\n\
         <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>\n\
         %PMD:asset wide image/svg+xml utf8\n\
@@ -105,13 +111,20 @@ fn layout_is_repeatable_down_to_the_glyph() {
 fn every_page_stays_inside_the_content_area() {
     let layout = try_layout(&article()).unwrap();
     let page = layout.page;
+    let bottom = page.height - page.margin_bottom;
     for run in runs(&layout) {
         assert!(
             run.x >= page.margin_left,
             "`{}` starts left of the margin",
             run.text
         );
-        assert!(run.baseline > page.margin_top && run.baseline < page.height - page.margin_bottom);
+        assert!(run.baseline > page.margin_top);
+        // Only the footer, which is set in 9pt, is below the content area.
+        assert!(
+            run.baseline < bottom || run.size == 9_000,
+            "`{}` is below the page",
+            run.text
+        );
     }
 }
 

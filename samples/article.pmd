@@ -210,6 +210,8 @@ machines that have never met agree on every position, to the thousandth of a poi
 @font-face { font-family: "Noto Serif"; src: url(asset:serif-bold); font-weight: 700; font-style: normal; }
 @font-face { font-family: "Noto Sans Mono"; src: url(asset:mono-regular); font-weight: 400; font-style: normal; }
 
+@page { @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; color: #666; } }
+
 body { font-family: "Noto Serif"; font-size: 10.5pt; line-height: 1.45; }
 h1.title { font-size: 24pt; text-align: center; margin-bottom: 0.3em; }
 h2 { border-bottom: 0.5pt solid #999; padding-bottom: 2pt; }
