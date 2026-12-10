@@ -31,6 +31,16 @@ pub fn to_json(doc: &Document<'_>) -> String {
         };
         let _ = write!(s, ",\"encoding\":\"{encoding}\",\"line\":{}}}", asset.line);
     });
+    if let Some(form) = &doc.form {
+        s.push_str(",\"form\":");
+        list(&mut s, &form.entries, |s, (name, value)| {
+            s.push('[');
+            string(s, name);
+            s.push(',');
+            string(s, value);
+            s.push(']');
+        });
+    }
     let _ = write!(
         s,
         ",\"hasStyle\":{},\"hasLayout\":{},\"hasSignature\":{}}}",
@@ -223,7 +233,7 @@ mod tests {
 
     #[test]
     fn serializes_structure_and_escapes_strings() {
-        let src = "%PMD-0.1\n%PMD:meta\ntitle: A \"B\"\n%PMD:body\n# T {#t .c k=v}\n\na\\\n`b\\c`\n%PMD:asset p text/plain utf8\nx\n%PMD:end\n";
+        let src = "%PMD-0.1\n%PMD:meta\ntitle: A \"B\"\n%PMD:body\n# T {#t .c k=v}\n\na\\\n`b\\c`\n%PMD:asset p text/plain utf8\nx\n%PMD:form\nn: v\n%PMD:end\n";
         assert_eq!(
             to_json(&parse(src).unwrap()),
             concat!(
@@ -231,6 +241,7 @@ mod tests {
                 r#"{"line":5,"type":"heading","level":1,"id":"t","classes":["c"],"attrs":{"k":"v"},"content":[{"type":"text","text":"T"}]},"#,
                 r#"{"line":7,"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak"},{"type":"code","text":"b\\c"}]}"#,
                 r#"],"assets":[{"id":"p","mediaType":"text/plain","encoding":"utf8","line":9}],"#,
+                r#""form":[["n","v"]],"#,
                 r#""hasStyle":false,"hasLayout":false,"hasSignature":false}"#
             )
         );

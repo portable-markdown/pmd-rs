@@ -1,18 +1,25 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Attrs, Block, BlockKind, Document, Inline};
 use crate::error::Error;
 
 /// Checks the rules that need the whole document: ids are unique, links and
-/// images point at something inside the file, assets decode, and the meta
-/// keys that have a meaning hold what they should.
+/// images point at something inside the file, assets decode, the meta keys
+/// that have a meaning hold what they should, and the form section fits the
+/// fields of the body.
 pub fn check(doc: &Document<'_>) -> Vec<Error> {
     let mut errors = Vec::new();
     let mut ids = HashSet::new();
     collect_ids(&doc.body, &mut ids, &mut errors);
-    let mut checker = Checker { doc, ids, errors };
+    let mut checker = Checker {
+        doc,
+        ids,
+        fields: HashMap::new(),
+        errors,
+    };
     checker.meta();
     checker.blocks(&doc.body);
+    checker.form();
     for asset in &doc.assets {
         if let Err(e) = asset.bytes() {
             checker.errors.push(e);
@@ -85,9 +92,19 @@ fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut
     }
 }
 
+/// What a form field holds.
+enum Field<'d> {
+    Text,
+    Check,
+    /// The values of the choices in the group.
+    Choice(Vec<&'d str>),
+}
+
 struct Checker<'d, 'a> {
     doc: &'d Document<'a>,
     ids: HashSet<&'d str>,
+    /// The form fields of the body, by name.
+    fields: HashMap<&'d str, Field<'d>>,
     errors: Vec<Error>,
 }
 
@@ -155,7 +172,7 @@ impl<'d> Checker<'d, '_> {
         }
     }
 
-    fn inlines(&mut self, inlines: &[Inline], line: usize) {
+    fn inlines(&mut self, inlines: &'d [Inline], line: usize) {
         for inline in inlines {
             match inline {
                 Inline::Emph(content) | Inline::Strong(content) => self.inlines(content, line),
@@ -165,8 +182,10 @@ impl<'d> Checker<'d, '_> {
                     content,
                 } => {
                     self.attrs(attrs, line);
-                    if name == "page" {
-                        self.page_reference(attrs, content, line);
+                    match name.as_str() {
+                        "page" => self.page_reference(attrs, content, line),
+                        "field" | "check" | "choice" => self.field(name, attrs, content, line),
+                        _ => {}
                     }
                     self.inlines(content, line);
                 }
@@ -176,6 +195,80 @@ impl<'d> Checker<'d, '_> {
                 }
                 Inline::Image { target, .. } => self.target(target, true, line),
                 Inline::Text(_) | Inline::Code(_) | Inline::SoftBreak | Inline::HardBreak => {}
+            }
+        }
+    }
+
+    /// Section 3.4: `:field`, `:check` and `:choice`.
+    fn field(&mut self, kind: &str, attrs: &'d Attrs, content: &[Inline], line: usize) {
+        let pair = |key: &str| {
+            let found = attrs.pairs.iter().find(|(k, _)| k == key);
+            found.map(|(_, value)| value.as_str())
+        };
+        let problem = (|| {
+            if !content.is_empty() {
+                return Err(format!("a `{kind}` has no content"));
+            }
+            let name = pair("name")
+                .filter(|name| is_field_name(name))
+                .ok_or_else(|| {
+                    format!("a `{kind}` needs a `name` of lowercase letters, digits and hyphens")
+                })?;
+            let taken = || format!("the name `{name}` is used by more than one field");
+            if kind != "choice" {
+                let field = if kind == "check" {
+                    Field::Check
+                } else {
+                    Field::Text
+                };
+                return match self.fields.insert(name, field) {
+                    None => Ok(()),
+                    Some(_) => Err(taken()),
+                };
+            }
+            let value = pair("value")
+                .filter(|value| !value.is_empty())
+                .ok_or("a `choice` needs a `value`")?;
+            match self
+                .fields
+                .entry(name)
+                .or_insert_with(|| Field::Choice(Vec::new()))
+            {
+                Field::Choice(values) if values.contains(&value) => Err(format!(
+                    "two choices named `{name}` have the value `{value}`"
+                )),
+                Field::Choice(values) => {
+                    values.push(value);
+                    Ok(())
+                }
+                _ => Err(taken()),
+            }
+        })();
+        if let Err(message) = problem {
+            self.errors.push(Error::new(line, "bad-field", message));
+        }
+    }
+
+    /// Section 2.3: the values of the fields.
+    fn form(&mut self) {
+        let Some(form) = &self.doc.form else { return };
+        let mut seen = HashSet::new();
+        for (index, (name, value)) in form.entries.iter().enumerate() {
+            let problem = if !seen.insert(*name) {
+                Some(format!("`{name}` has more than one value"))
+            } else {
+                match self.fields.get(name) {
+                    None => Some(format!("the body has no field named `{name}`")),
+                    Some(Field::Text) => None,
+                    Some(Field::Check) => (!matches!(*value, "yes" | "no"))
+                        .then(|| format!("`{name}` is a check, so its value is `yes` or `no`")),
+                    Some(Field::Choice(values)) => (!values.contains(value))
+                        .then(|| format!("no choice named `{name}` has the value `{value}`")),
+                }
+            };
+            if let Some(message) = problem {
+                let line = form.line + 1 + index;
+                self.errors.push(Error::new(line, "bad-form", message));
             }
         }
     }
@@ -226,6 +319,14 @@ impl<'d> Checker<'d, '_> {
             self.errors.push(Error::new(line, code, message));
         }
     }
+}
+
+/// A field name: `[a-z][a-z0-9-]*`, as a meta key is.
+fn is_field_name(name: &str) -> bool {
+    name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A language tag, checked for its shape only: two or three letters, then
@@ -403,6 +504,43 @@ mod tests {
                 ("bad-directive", 12)
             ]
         );
+    }
+
+    #[test]
+    fn fields_have_names_and_the_form_section_fits_them() {
+        let body = "Name: :field{name=full-name .wide}\n\n:check{name=agree} I agree\n\n:choice{name=size value=s} S :choice{name=size value=\"extra large\"} XL";
+        assert_eq!(codes(body, ""), []);
+        let form = "%PMD:form\nfull-name: Ada Lovelace\nagree: yes\nsize: extra large\n";
+        assert_eq!(codes(body, form), []);
+        assert_eq!(codes(body, "%PMD:form\n"), []);
+
+        let bad = "%PMD:form\nagree: maybe\nsize: m\nother: x\nfull-name: A\nfull-name: B\n";
+        assert_eq!(
+            codes(body, bad),
+            [
+                ("bad-form", 10),
+                ("bad-form", 11),
+                ("bad-form", 12),
+                ("bad-form", 14)
+            ]
+        );
+
+        for (bad, count) in [
+            (":field[text]{name=a}", 1),
+            (":field{.wide}", 1),
+            (":field{name=Full_Name}", 1),
+            (":field{name=a} :field{name=a}", 1),
+            (":field{name=a} :check{name=a}", 1),
+            (":check{name=a} :choice{name=a value=x}", 1),
+            (":choice{name=a}", 1),
+            (":choice{name=a value=\"\"}", 1),
+            (":choice{name=a value=x} :choice{name=a value=x}", 1),
+            ("| h |\n|--|\n| *:check{name=a}* :check{name=a} |", 1),
+        ] {
+            let found = codes(bad, "");
+            assert_eq!(found.len(), count, "{bad}");
+            assert!(found.iter().all(|(code, _)| *code == "bad-field"), "{bad}");
+        }
     }
 
     #[test]

@@ -1,0 +1,10 @@
+%PMD-0.1
+%PMD:meta
+title: Two fields with one name
+%PMD:body
+# Sign up
+
+Name: :field{name=name}
+
+Email: :field{name=name}
+%PMD:end

@@ -36,6 +36,7 @@ Sections appear in this order:
 | `%PMD:style` | no | Reserved |
 | `%PMD:asset <id> <media-type> <encoding>` | no, repeatable | One embedded file |
 | `%PMD:layout` | no | Reserved |
+| `%PMD:form` | no | The values of the form fields |
 | `%PMD:signature <arguments>` | no | Reserved |
 | `%PMD:end` | yes | Nothing. It is the last line, followed by a newline |
 
@@ -66,6 +67,31 @@ An asset id matches `[a-z0-9][a-z0-9._-]*` and is unique in the file. The encodi
 - `base64`: standard alphabet, padded. Line breaks are ignored.
 
 The body refers to an asset as `asset:<id>`.
+
+### 2.3 Form
+
+The body can hold form fields (section 3.4). The form section holds what was filled in: one `name: value` entry per line, written as a meta entry is, with at most one entry for a name. A field with no entry is empty.
+
+| Field | Value |
+|:--|:--|
+| `:field` | The text typed into it, on one line. |
+| `:check` | `yes` if the box is ticked, `no` if it is not. |
+| `:choice` | The `value` of the one that is chosen. |
+
+```
+%PMD:body
+Name: :field{name=full-name}
+
+:check{name=terms} I accept the terms.
+
+Size: :choice{name=size value=s} small :choice{name=size value=l} large
+%PMD:form
+full-name: Ada Lovelace
+terms: yes
+size: l
+```
+
+Filling in a form changes the form section and nothing else. The body, the style and the assets stay the same bytes, so the pages do not move, and a program reads the answers without looking for them in the text.
 
 ## 3. Body
 
@@ -136,8 +162,13 @@ The motto is :span[liberté, égalité, fraternité]{lang=fr}.
 | Directive | Meaning |
 |:--|:--|
 | `:page{of=<id>}` | A page reference. It stands for the label of the page on which the element with that id starts, such as `12` or `iv`. It has no content. |
+| `:field{name=<name>}` | A form field for one line of text. |
+| `:check{name=<name>}` | A form field that is a box to tick. |
+| `:choice{name=<name> value=<value>}` | One option of a form field. The choices with one name are a group, and at most one of a group is chosen. |
 
 A page reference has no text of its own in the file: the label comes from layout, by the rules of `LAYOUT.md`. A program that reads the body without laying it out still learns which element the reference points to.
+
+A form field has no content. Its `name` matches `[a-z][a-z0-9-]*`, as a meta key does, and its value is in the form section (section 2.3). The text that tells a reader what to fill in is ordinary text beside the field.
 
 ### 3.5 Not in 0.1
 
@@ -153,6 +184,8 @@ A file that parses is valid when all of these also hold:
 - **Meta:** a key that allows one entry has at most one, a `date` is a date, and a `lang` is a language tag (`bad-meta`).
 - **Attributes:** a `lang` attribute is a language tag (`bad-attribute`).
 - **Internal links:** every `#id` target names an id in the body (`unknown-id`).
+- **Fields:** every `field`, `check` and `choice` inline directive has a `name` and no content, and a `choice` has a `value`. A name belongs to one `field`, to one `check`, or to the `choice`s of one group, whose values all differ (`bad-field`).
+- **Form:** every entry of the form section names a field of the body, and no name has two entries. The value of a check is `yes` or `no`, and the value of a group of choices is the `value` of one of them (`bad-form`).
 - **Page references:** every `page` inline directive has an `of` attribute and no content (`bad-directive`), and its `of` names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).
 
@@ -165,6 +198,7 @@ A file that parses is valid when all of these also hold:
 
 - **Name:** "Portable Markdown", PMD for short, with the extension `.pmd`. Other formats have used the extension, among them Adobe PageMaker documents, so the first line of the file identifies a PMD file, not the extension alone.
 - **Binary assets:** base64 adds a third to their size. A binary tail after the text would be smaller, but the file would no longer be plain text.
-- **Canonical form:** the exact bytes a signature covers.
+- **Canonical form:** the exact bytes a signature covers. A form is often filled in after its author signed it, so a signature must be able to cover the document without the form section, and a second one the document with it.
+- **More fields:** text of several lines, dates, lists to pick from, and fields that must be filled in.
 - **Style and layout:** `LAYOUT.md` is a draft of the style language and layout rules, proposed for 0.2.
 - **Layout lock:** how recorded line and page breaks are encoded.

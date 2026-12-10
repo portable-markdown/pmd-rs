@@ -1,11 +1,11 @@
-use crate::ast::{Asset, Document, Encoding, Raw, Signature};
+use crate::ast::{Asset, Document, Encoding, Form, Raw, Signature};
 use crate::block;
 use crate::error::Error;
 
 const MAGIC: &str = "%PMD-";
 const MARKER: &str = "%PMD:";
 const SUPPORTED: (u32, u32) = (0, 1);
-const ORDER: &str = "meta, body, style, asset…, layout, signature, end";
+const ORDER: &str = "meta, body, style, asset…, layout, form, signature, end";
 
 struct Section<'a> {
     /// Line of the section's marker.
@@ -53,7 +53,8 @@ impl<'a> Sections<'a> {
         let (name, args) = spec
             .split_once(' ')
             .map_or((spec, ""), |(n, a)| (n, a.trim()));
-        if matches!(name, "meta" | "body" | "style" | "layout" | "end") && !args.is_empty() {
+        if matches!(name, "meta" | "body" | "style" | "layout" | "form" | "end") && !args.is_empty()
+        {
             return Err(Error::new(
                 line,
                 "bad-marker",
@@ -153,7 +154,7 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
         pos: header_end + 1,
         line: 2,
     };
-    let meta = parse_meta(&sections.expect("meta")?)?;
+    let meta = parse_entries(&sections.expect("meta")?, "bad-meta")?;
     let body_section = sections.expect("body")?;
     let body = block::parse_body(body_section.content, body_section.line + 1)?;
     let mut doc = Document {
@@ -163,6 +164,7 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
         style: None,
         assets: Vec::new(),
         layout: None,
+        form: None,
         signature: None,
     };
 
@@ -175,7 +177,8 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
             "style" => 2,
             "asset" => 3,
             "layout" => 4,
-            "signature" => 5,
+            "form" => 5,
+            "signature" => 6,
             "end" => return Ok(doc),
             other => {
                 return Err(Error::new(
@@ -220,6 +223,12 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
                     text: section.content,
                 })
             }
+            5 => {
+                doc.form = Some(Form {
+                    line: section.line,
+                    entries: parse_entries(&section, "bad-form")?,
+                })
+            }
             _ => {
                 doc.signature = Some(Signature {
                     line: section.line,
@@ -245,7 +254,11 @@ fn parse_version(s: &str) -> Option<(u32, u32)> {
     Some((digits(major)?, digits(minor)?))
 }
 
-fn parse_meta<'a>(section: &Section<'a>) -> Result<Vec<(&'a str, &'a str)>, Error> {
+/// Reads the `key: value` lines of the meta section or of the form section.
+fn parse_entries<'a>(
+    section: &Section<'a>,
+    code: &'static str,
+) -> Result<Vec<(&'a str, &'a str)>, Error> {
     let mut out = Vec::new();
     if section.content.is_empty() {
         return Ok(out);
@@ -265,7 +278,7 @@ fn parse_meta<'a>(section: &Section<'a>) -> Result<Vec<(&'a str, &'a str)>, Erro
             None => {
                 return Err(Error::new(
                     section.line + 1 + i,
-                    "bad-meta",
+                    code,
                     "expected `key: value`, with a key of lowercase letters, digits and hyphens",
                 ));
             }
@@ -370,6 +383,39 @@ mod tests {
                 data: "c2ln"
             })
         );
+    }
+
+    #[test]
+    fn the_form_section_holds_one_value_a_line() {
+        let head = "%PMD-0.1\n%PMD:meta\n%PMD:body\n";
+        let src = format!(
+            "{head}%PMD:form\nname: Ada Lovelace\nagree: yes\n%PMD:signature x\n%PMD:end\n"
+        );
+        let doc = parse(&src);
+        let doc = doc.unwrap();
+        let form = doc.form.as_ref().unwrap();
+        assert_eq!(form.line, 4);
+        assert_eq!(form.entries, [("name", "Ada Lovelace"), ("agree", "yes")]);
+        assert_eq!(doc.form_value("agree"), Some("yes"));
+        assert_eq!(doc.form_value("other"), None);
+        assert_eq!(
+            parse(&format!("{head}%PMD:form\n%PMD:end\n"))
+                .unwrap()
+                .form
+                .unwrap()
+                .entries,
+            []
+        );
+
+        let code = |tail: &str| code_of(&format!("{head}{tail}%PMD:end\n"));
+        assert_eq!(
+            code("%PMD:form\nname: Ada\nNot an entry\n"),
+            ("bad-form", 6)
+        );
+        assert_eq!(code("%PMD:form\nname:\n"), ("bad-form", 5));
+        assert_eq!(code("%PMD:form x\n"), ("bad-marker", 4));
+        assert_eq!(code("%PMD:form\n%PMD:layout\n"), ("section-order", 5));
+        assert_eq!(code("%PMD:form\n%PMD:form\n"), ("section-order", 5));
     }
 
     #[test]

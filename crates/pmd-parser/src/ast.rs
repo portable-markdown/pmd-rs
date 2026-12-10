@@ -13,6 +13,8 @@ pub struct Document<'a> {
     pub assets: Vec<Asset<'a>>,
     /// Reserved in 0.1: kept as written, not interpreted.
     pub layout: Option<Raw<'a>>,
+    /// The values of the form fields, if the file has a form section.
+    pub form: Option<Form<'a>>,
     /// Reserved in 0.1: kept as written, not verified.
     pub signature: Option<Signature<'a>>,
 }
@@ -26,6 +28,20 @@ impl<'a> Document<'a> {
     pub fn asset(&self, id: &str) -> Option<&Asset<'a>> {
         self.assets.iter().find(|a| a.id == id)
     }
+
+    /// The value the form section gives the field `name`.
+    pub fn form_value(&self, name: &str) -> Option<&'a str> {
+        let entries = &self.form.as_ref()?.entries;
+        entries.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+    }
+}
+
+/// The form section: one value for each field that is filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Form<'a> {
+    /// Line of the section's marker. Entry `i` is on line `line + 1 + i`.
+    pub line: usize,
+    pub entries: Vec<(&'a str, &'a str)>,
 }
 
 /// An embedded file. `data` is the section text as written, not decoded.

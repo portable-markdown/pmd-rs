@@ -20,7 +20,9 @@ mod error;
 mod inline;
 mod json;
 
-pub use ast::{Align, Asset, Attrs, Block, BlockKind, Document, Encoding, Inline, Raw, Signature};
+pub use ast::{
+    Align, Asset, Attrs, Block, BlockKind, Document, Encoding, Form, Inline, Raw, Signature,
+};
 pub use check::check;
 pub use container::parse;
 pub use error::Error;
