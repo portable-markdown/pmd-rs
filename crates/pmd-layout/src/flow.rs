@@ -186,8 +186,36 @@ pub(crate) struct Flow<'a> {
     pub wanted: Vec<(String, usize)>,
     /// The id of the block about to be laid out as a box.
     id: Option<String>,
+    /// The comments that name a block, by the line the block starts on.
+    notes: HashMap<usize, Vec<Note<'a>>>,
+    /// The comments about the block about to be laid out as a box.
+    pinned: Vec<usize>,
+    /// The quoted passages still to be found in the text being gathered.
+    quotes: Vec<Note<'a>>,
     /// The line of the block whose text is being gathered.
     line: usize,
+}
+
+/// A comment that is about a block.
+#[derive(Clone, Copy)]
+struct Note<'a> {
+    /// Its place among the comments, from zero.
+    comment: usize,
+    /// The passage of the block it is about, if it names one.
+    quote: Option<&'a str>,
+    /// The line of the comment.
+    line: usize,
+}
+
+/// Whether no block inside `block` starts on the same line as it does. A
+/// comment that names a line is about the innermost block that starts there.
+fn innermost(block: &Block) -> bool {
+    let first = match &block.kind {
+        BlockKind::Quote(children) => children.first(),
+        BlockKind::List { items, .. } => items.first().and_then(|item| item.first()),
+        _ => None,
+    };
+    first.is_none_or(|first| first.line != block.line)
 }
 
 fn width_of(border: Option<Border>) -> Units {
@@ -278,6 +306,16 @@ impl<'a> Flow<'a> {
         shaper: Shaper,
         refs: &'a HashMap<String, String>,
     ) -> Self {
+        let mut notes: HashMap<usize, Vec<Note<'a>>> = HashMap::new();
+        for (comment, written) in doc.comment_list().into_iter().enumerate() {
+            if let Some(line) = written.at_line() {
+                notes.entry(doc.body_line(line)).or_default().push(Note {
+                    comment,
+                    quote: written.quote,
+                    line: written.line,
+                });
+            }
+        }
         Self {
             doc,
             fonts,
@@ -296,6 +334,9 @@ impl<'a> Flow<'a> {
             refs,
             wanted: Vec::new(),
             id: None,
+            notes,
+            pinned: Vec::new(),
+            quotes: Vec::new(),
             line: 0,
         }
     }
@@ -355,6 +396,7 @@ impl<'a> Flow<'a> {
             return Err(not_implemented(line, "right-to-left blocks"));
         }
         let id = self.id.take();
+        let pinned = take(&mut self.pinned);
         self.before = self.before.max(style.break_before);
         if let Some(label) = style.page_label {
             self.labels.push((self.rows.len(), label));
@@ -387,11 +429,22 @@ impl<'a> Flow<'a> {
             // An empty box still takes its place in the column.
             self.emit(0, Vec::new(), None);
         }
+        // Section 4.1: the top corner of the box, where the box starts.
+        let corner = lead_before - self.rows[first].lead;
+        for comment in pinned.into_iter().rev() {
+            let place = Item::Comment {
+                x: box_x,
+                y: corner,
+                width: 0,
+                height: 0,
+                comment,
+            };
+            self.rows[first].items.insert(0, place);
+        }
         if let Some(id) = id {
-            // Section 4.1: the top corner of the box, where the box starts.
             let anchor = Item::Anchor {
                 x: box_x,
-                y: lead_before - self.rows[first].lead,
+                y: corner,
                 id,
             };
             self.rows[first].items.insert(0, anchor);
@@ -457,6 +510,24 @@ impl<'a> Flow<'a> {
             });
             self.separate(previous_bottom, &style);
             self.id = attrs.id.clone();
+            let notes = self.notes.get(&line).filter(|_| innermost(block));
+            for note in notes.cloned().unwrap_or_default() {
+                let has_text = matches!(
+                    block.kind,
+                    BlockKind::Paragraph(_) | BlockKind::Heading { .. } | BlockKind::Table { .. }
+                );
+                match note.quote {
+                    None => self.pinned.push(note.comment),
+                    Some(_) if has_text => self.quotes.push(note),
+                    Some(_) => {
+                        return Err(Error::new(
+                            note.line,
+                            "bad-comment",
+                            "a `quote` needs a paragraph, a heading or a table",
+                        ));
+                    }
+                }
+            }
             match &block.kind {
                 BlockKind::Table { align, head, rows } => {
                     self.table(line, &style, area, align, head, rows)?
@@ -474,8 +545,30 @@ impl<'a> Flow<'a> {
                 })?,
             }
             self.cascade.leave();
+            if let Some(note) = self.quotes.first() {
+                let quote = note.quote.unwrap_or("");
+                let message = format!("the block does not have the text `{quote}`");
+                return Err(Error::new(note.line, "bad-comment", message));
+            }
             previous_bottom = Some(style.margin.bottom.unwrap_or(0));
         }
+        Ok(())
+    }
+
+    /// Section 6.9: finds the quoted passages of the comments about the block
+    /// whose text this is. Those found are marked, and the rest are kept for
+    /// the block's next text, which a table has.
+    fn mark_quotes(&mut self, para: &mut text::Para) -> Result<(), Problem> {
+        if self.quotes.is_empty() {
+            return Ok(());
+        }
+        let style = self.cascade.enter(plain("mark"));
+        self.cascade.leave();
+        let extent = text::extent(&style, self.fonts)?;
+        self.quotes.retain(|note| {
+            let quote = note.quote.unwrap_or("");
+            !para.mark(quote, note.comment, style.background, extent)
+        });
         Ok(())
     }
 
@@ -518,8 +611,9 @@ impl<'a> Flow<'a> {
                 }
             }
         }
-        let prepared =
-            text::prepare(builder.finish(), self.fonts, &mut self.shaper).map_err(fail)?;
+        let mut para = builder.finish();
+        self.mark_quotes(&mut para).map_err(fail)?;
+        let prepared = text::prepare(para, self.fonts, &mut self.shaper).map_err(fail)?;
         let block = prepared
             .layout(style, area.x, area.width, self.fonts)
             .map_err(fail)?;
@@ -614,7 +708,7 @@ impl<'a> Flow<'a> {
                 Inline::Code(text) => text.chars().for_each(|ch| builder.push(inner, ch)),
                 Inline::Directive { name, .. } if name == "page" => {
                     let label = self.reference(attrs, content)?;
-                    label.chars().for_each(|ch| builder.push(inner, ch));
+                    builder.generated(inner, &label);
                 }
                 _ => self.inlines(content, inner, builder, available)?,
             }
@@ -820,8 +914,10 @@ impl<'a> Flow<'a> {
         // Column widths are not known yet, so an image is sized against the table.
         self.inlines(inlines, root, &mut builder, table_width - start - end)
             .map_err(fail)?;
+        let mut para = builder.finish();
+        self.mark_quotes(&mut para).map_err(fail)?;
         self.cascade.leave();
-        let text = text::prepare(builder.finish(), self.fonts, &mut self.shaper).map_err(fail)?;
+        let text = text::prepare(para, self.fonts, &mut self.shaper).map_err(fail)?;
         let (min, max) = text.min_max(style.text_indent);
         Ok(Cell {
             min: min + start + end,

@@ -1200,3 +1200,186 @@ fn an_inline_background_follows_its_text_from_line_to_line() {
     assert_eq!(found[0].0 + found[0].2, found[1].0, "they meet with no gap");
     assert_eq!(found[1].0 + found[1].2, found[2].0);
 }
+
+/// A test document with a comments section holding `comments`.
+fn commented(body: &str, style: &str, comments: &str) -> Result<Layout, Error> {
+    let src = document(body, style);
+    let src = src
+        .strip_suffix("%PMD:end\n")
+        .expect("the document ends with the end marker");
+    try_layout(&format!("{src}%PMD:comments\n{comments}\n%PMD:end\n"))
+}
+
+/// Where each comment applies: its page, its box and its number.
+fn comments(layout: &Layout) -> Vec<(usize, i64, i64, i64, i64, usize)> {
+    let mut found = Vec::new();
+    for (index, items) in layout.pages.iter().enumerate() {
+        for item in items {
+            if let Item::Comment {
+                x,
+                y,
+                width,
+                height,
+                comment,
+            } = item
+            {
+                found.push((index, *x, *y, *width, *height, *comment));
+            }
+        }
+    }
+    found
+}
+
+const YELLOW: [u8; 3] = [0xff, 0xe9, 0x8a];
+
+#[test]
+fn a_comment_on_a_block_is_at_the_corner_of_its_box() {
+    let body = "# Head {#head}\n\ntext\n\n- one\n- two\n\n::: note\ninside\n:::";
+    let notes = ":: comment {by=A}\n\n:: comment {at=1 by=A}\n\n:: comment {at=5 by=A}\n\n:: comment {at=1 by=B}\n\n:: comment {at=8 by=A}";
+    let style = "note { margin-inline-start: 10pt; padding: 5pt; }";
+    let layout = commented(body, style, notes).unwrap();
+    let plain = lay(body, style);
+    let found = comments(&layout);
+    // The first comment is about the whole document, so it has no place.
+    let numbers: Vec<usize> = found.iter().map(|found| found.5).collect();
+    assert_eq!(numbers, [1, 3, 2, 4]);
+    let page = layout.page;
+    let head = anchors(&layout)[0];
+    assert_eq!((found[0].1, found[0].2), (head.1, head.2));
+    assert_eq!((found[0].3, found[0].4), (0, 0));
+    // A comment on a list's line is about the first paragraph of its first item.
+    assert_eq!(found[2].1, run(&layout, "one").x);
+    assert!(found[2].2 < run(&layout, "one").baseline);
+    assert_eq!(found[3].1, page.margin_left + 10_000);
+    // Nothing is painted for them, and nothing moves.
+    assert_eq!(coloured(&layout), coloured(&plain));
+    assert_eq!(runs(&layout), runs(&plain));
+    assert!(
+        layout
+            .dump(false)
+            .contains(&format!("comment {} {} 0 0 1\n", head.1, head.2))
+    );
+}
+
+#[test]
+fn a_quoted_passage_is_highlighted_where_it_is() {
+    let body = "Some plain text here.";
+    let notes = ":: comment {at=1 quote=\"plain text\" by=A}";
+    let layout = commented(body, "", notes).unwrap();
+    let plain = lay(body, "");
+    // The comment changes nothing but what is behind the text.
+    assert_eq!(runs(&layout), runs(&plain));
+    let (first, last, after) = (
+        run(&layout, "plain"),
+        run(&layout, "text"),
+        run(&layout, "here."),
+    );
+    let [(x, y, width, height, colour)] = coloured(&layout)[..] else {
+        panic!("one highlight");
+    };
+    assert_eq!(colour, YELLOW);
+    assert_eq!(x, first.x);
+    assert!(x + width > last.x && x + width < after.x);
+    assert!(y < first.baseline && y + height > first.baseline);
+    assert_eq!(comments(&layout), [(0, x, y, width, height, 0)]);
+    // The highlight is painted before the text.
+    let items = &layout.pages[0];
+    let highlight = items
+        .iter()
+        .position(|item| matches!(item, Item::Rect { .. }));
+    let text = items.iter().position(|item| matches!(item, Item::Text(_)));
+    assert!(highlight < text);
+
+    // A passage that starts and ends inside words is cut at its letters.
+    let inner = commented(body, "", ":: comment {at=1 quote=\"lain tex\" by=A}").unwrap();
+    let [(inner_x, _, inner_width, _, _)] = coloured(&inner)[..] else {
+        panic!("one highlight");
+    };
+    assert!(inner_x > x && inner_x < x + 8_000);
+    assert!(inner_x + inner_width < x + width && inner_x + inner_width > last.x);
+    assert_eq!(runs(&inner), runs(&plain));
+}
+
+#[test]
+fn a_quoted_passage_follows_its_text_from_line_to_line() {
+    let style = "narrow { width: 40pt; }\nmark { background-color: #00ff00; }";
+    let body = "::: narrow\naaaa bbbb cccc dddd\n:::";
+    let layout = commented(body, style, ":: comment {at=2 quote=\"bbbb cccc\" by=A}").unwrap();
+    let found = comments(&layout);
+    assert_eq!(found.len(), 2);
+    let (b, c) = (run(&layout, "bbbb"), run(&layout, "cccc"));
+    assert_eq!((found[0].1, found[1].1), (b.x, c.x));
+    assert_eq!(found[1].2 - found[0].2, c.baseline - b.baseline);
+    let colours: Vec<[u8; 3]> = coloured(&layout).iter().map(|found| found.4).collect();
+    assert_eq!(colours, [[0, 0xff, 0], [0, 0xff, 0]]);
+
+    // With no background for marks, the passage still has its place.
+    let clear = "narrow { width: 40pt; }\nmark { background-color: transparent; }";
+    let layout = commented(body, clear, ":: comment {at=2 quote=\"bbbb cccc\" by=A}").unwrap();
+    assert_eq!(coloured(&layout), []);
+    assert_eq!(comments(&layout).len(), 2);
+}
+
+#[test]
+fn a_quote_is_found_in_the_text_of_the_body_only() {
+    // The label of the page reference is `1`, but it is not text of the body.
+    let body = "see :page{of=t} then 1 more\n\n# T {#t}";
+    let layout = commented(body, "", ":: comment {at=1 quote=1 by=A}").unwrap();
+    let ones: Vec<i64> = runs(&layout)
+        .iter()
+        .filter(|run| run.text == "1")
+        .map(|run| run.x)
+        .collect();
+    assert_eq!(ones.len(), 2);
+    assert_eq!(comments(&layout)[0].1, ones[1]);
+
+    // Markup is not part of the text, and spaces count once.
+    let body = "a *b*   `c`\nd";
+    let layout = commented(body, "", ":: comment {at=1 quote=\"b c d\" by=A}").unwrap();
+    let found = comments(&layout);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, run(&layout, "b").x);
+    assert!(found[0].1 + found[0].3 > run(&layout, "d").x);
+}
+
+#[test]
+fn a_quote_in_a_table_is_in_the_first_cell_that_has_it() {
+    let body = "| a | b |\n|--|--|\n| one | two one |\n| one | x |";
+    let layout = commented(
+        body,
+        "",
+        ":: comment {at=1 quote=one by=A}\n\n:: comment {at=1 quote=\"two one\" by=B}\n\n:: comment {at=1 by=C}",
+    )
+    .unwrap();
+    let ones: Vec<i64> = runs(&layout)
+        .iter()
+        .filter(|run| run.text == "one")
+        .map(|run| run.x)
+        .collect();
+    let found = comments(&layout);
+    let place = |number: usize| found.iter().find(|found| found.5 == number).unwrap();
+    assert_eq!(found.len(), 3);
+    assert_eq!(place(0).1, ones[0]);
+    assert_eq!(place(1).1, run(&layout, "two").x);
+    assert_eq!(
+        place(2).3,
+        0,
+        "the comment on the whole table is at its corner"
+    );
+}
+
+#[test]
+fn a_comment_whose_passage_is_missing_is_an_error() {
+    let error = |notes: &str| {
+        commented("text\n\n```\ncode\n```", "", notes)
+            .err()
+            .unwrap()
+    };
+    let missing = error(":: comment {by=A}\n\n:: comment {at=1 quote=other by=A}");
+    // The document has 10 lines before its comments section.
+    assert_eq!((missing.code, missing.line > 10), ("bad-comment", true));
+    assert_eq!(
+        error(":: comment {at=3 quote=code by=A}").code,
+        "bad-comment"
+    );
+}

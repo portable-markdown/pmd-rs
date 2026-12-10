@@ -1,9 +1,9 @@
 //! Layout engine of the Portable Markdown.
 //!
 //! This implements `LAYOUT.md` for left-to-right text: every block and inline
-//! construct of the body, embedded fonts and images, form fields, pagination,
-//! page labels, page references and page margin boxes. Right-to-left text
-//! reports `not-implemented`.
+//! construct of the body, embedded fonts and images, form fields, the places
+//! of comments, pagination, page labels, page references and page margin
+//! boxes. Right-to-left text reports `not-implemented`.
 #![forbid(unsafe_code)]
 
 mod flow;
@@ -77,6 +77,16 @@ pub enum Item {
         y: Units,
         id: String,
     },
+    /// Where a comment applies: the top corner of the block it is about, with
+    /// no width or height, or the part of its quoted passage on one line.
+    /// `comment` counts the comments of the comments section from zero.
+    Comment {
+        x: Units,
+        y: Units,
+        width: Units,
+        height: Units,
+        comment: usize,
+    },
     /// The box of a form field. What the box shows is in the items after it.
     Field {
         x: Units,
@@ -100,6 +110,7 @@ impl Item {
             Item::Rect { x, y, .. }
             | Item::Image { x, y, .. }
             | Item::Anchor { x, y, .. }
+            | Item::Comment { x, y, .. }
             | Item::Field { x, y, .. } => {
                 *x += right;
                 *y += down;
@@ -330,7 +341,7 @@ fn lay_out_once(
             let painted = rows[header]
                 .items
                 .iter()
-                .filter(|item| !matches!(item, Item::Anchor { .. }));
+                .filter(|item| !matches!(item, Item::Anchor { .. } | Item::Comment { .. }));
             for mut item in painted.cloned() {
                 item.shift_down(page.margin_top);
                 items.push(item);
@@ -480,6 +491,15 @@ impl Layout {
                     }
                     Item::Anchor { x, y, id } => {
                         let _ = writeln!(out, "anchor {x} {y} {id:?}");
+                    }
+                    Item::Comment {
+                        x,
+                        y,
+                        width,
+                        height,
+                        comment,
+                    } => {
+                        let _ = writeln!(out, "comment {x} {y} {width} {height} {comment}");
                     }
                     Item::Field {
                         x,

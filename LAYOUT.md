@@ -330,6 +330,19 @@ An inline element with a `background-color` paints it behind its content, on eac
 
 The default stylesheet gives a background to an inline directive named `mark`, so `:mark[these words]` is a highlight.
 
+### 6.9 Comments
+
+The comments section (section 2.4 of `SPEC.md`) never moves anything: the body is laid out as if the section were not there. Layout then gives each comment its place on the pages, so that a viewer can show it there, and paints the passages that comments quote.
+
+- **A comment on a block:** its place is a point, the block's top corner as section 4.1 gives it for an anchor.
+- **A comment with a quote:** its place is a box on every line that holds part of the quoted passage. Across, the box runs from the left end of the passage's first glyph on the line to the right end of its last, with the spaces between them and without spaces that hang at the end of the line. Up and down, it runs as the background of an inline element named `mark` would, if one were written in that block or cell (section 6.8).
+- **Painting:** if that `mark` element has a `background-color`, each box is painted in it, after the backgrounds of the line's inline elements and before the line's text. The default stylesheet gives `mark` a background, so a quoted passage is highlighted unless the style says otherwise.
+- **Inside a ligature:** where a passage starts or ends inside a glyph that stands for several characters, its edge is at the left end of the next glyph.
+- **Text that layout makes:** the label of a page reference is not text of the body. A quote is never found in it.
+- **No place:** a comment about the whole document and a reply have no place of their own. A header row that is repeated (section 8.3) keeps the places in it on the page where the table starts.
+
+A quote that is not in its block's text is an error (`bad-comment`), as it is for the checker.
+
 ## 7. Lists and tables
 
 ### 7.1 Lists
@@ -483,5 +496,6 @@ The default stylesheet sets no `font-family`. A document's style must set one, a
 - **SVG profile:** the subset of SVG a renderer must paint identically.
 - **Leaders:** a row of dots between an entry in a table of contents and its page number.
 - **Links on the page:** the layout gives every id its anchor, but not yet the area that each link covers, which a viewer needs to make links work.
+- **Comments on paper:** comments have places on the pages but are not printed. A way to lay them out, in the margin or on pages of their own, is not specified.
 - **Footnotes and floats:** both break the rule that a block's position never depends on its page.
 - **Layout section:** how the computed lines, boxes and pages are recorded, including the visual order of runs on each line.

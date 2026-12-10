@@ -39,21 +39,41 @@ pub(crate) struct Highlight {
     pub below: Units,
 }
 
+/// How far the text of an inline element with this style reaches above the
+/// baseline and below it. Section 6.8: the ascent and the descent of the
+/// element's primary face.
+pub(crate) fn extent(style: &Style, fonts: &Fonts) -> Result<(Units, Units), Problem> {
+    let primary = fonts.candidates(style).first().copied();
+    let primary =
+        &fonts.faces[primary.ok_or_else(|| fonts.for_char(&[], style, ' ').unwrap_err())?];
+    Ok((
+        scale(primary.ascent, style.font_size, primary.units_per_em),
+        scale(primary.descent, style.font_size, primary.units_per_em),
+    ))
+}
+
 /// The background an inline element with this style paints behind its text.
-/// Section 6.8: it covers the ascent and the descent of the element's
-/// primary face.
 pub(crate) fn highlight(style: &Style, fonts: &Fonts) -> Result<Option<Highlight>, Problem> {
     let Some(color) = style.background else {
         return Ok(None);
     };
-    let primary = fonts.candidates(style).first().copied();
-    let primary =
-        &fonts.faces[primary.ok_or_else(|| fonts.for_char(&[], style, ' ').unwrap_err())?];
+    let (above, below) = extent(style, fonts)?;
     Ok(Some(Highlight {
         color,
-        above: scale(primary.ascent, style.font_size, primary.units_per_em),
-        below: scale(primary.descent, style.font_size, primary.units_per_em),
+        above,
+        below,
     }))
+}
+
+/// A passage of the block's text that a comment is about.
+struct Mark {
+    text: Range<usize>,
+    /// The index of the comment.
+    comment: usize,
+    /// The background of the passage, if it has one.
+    color: Option<Rgb>,
+    above: Units,
+    below: Units,
 }
 
 /// Gathers the backgrounds of one line, joining those that touch.
@@ -122,6 +142,10 @@ pub(crate) struct Para {
     /// The ids of inline elements, each with the byte offset where the
     /// element starts, in order.
     anchors: Vec<(usize, String)>,
+    /// Text that layout made, such as the label of a page reference. A
+    /// comment's quote never matches inside it.
+    generated: Vec<Range<usize>>,
+    marks: Vec<Mark>,
 }
 
 /// Builds a [`Para`], applying the space rules of section 6.1.
@@ -140,6 +164,8 @@ impl ParaBuilder {
             changes: Vec::new(),
             objects: Vec::new(),
             anchors: Vec::new(),
+            generated: Vec::new(),
+            marks: Vec::new(),
         };
         Self {
             para,
@@ -194,6 +220,13 @@ impl ParaBuilder {
         self.append(span, OBJECT);
     }
 
+    /// Adds text that layout made and the body does not have.
+    pub fn generated(&mut self, span: usize, text: &str) {
+        let from = self.para.text.len();
+        text.chars().for_each(|ch| self.push(span, ch));
+        self.para.generated.push(from..self.para.text.len());
+    }
+
     /// Marks the place where an inline element with an id starts.
     pub fn anchor(&mut self, id: &str) {
         self.para
@@ -225,6 +258,38 @@ impl ParaBuilder {
 }
 
 impl Para {
+    /// Marks the first place where the text has `quote`, for a comment, and
+    /// says whether there is one. `highlight` is the style of the mark.
+    pub fn mark(
+        &mut self,
+        quote: &str,
+        comment: usize,
+        color: Option<Rgb>,
+        (above, below): (Units, Units),
+    ) -> bool {
+        let mut from = 0;
+        while let Some(found) = self.text[from..].find(quote) {
+            let text = from + found..from + found + quote.len();
+            let made = |range: &Range<usize>| range.start < text.end && range.end > text.start;
+            if !quote.is_empty() && !self.generated.iter().any(made) {
+                self.marks.push(Mark {
+                    text,
+                    comment,
+                    color,
+                    above,
+                    below,
+                });
+                return true;
+            }
+            let step = self.text[text.start..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
+            from = text.start + step;
+        }
+        false
+    }
+
     fn span_at(&self, offset: usize) -> usize {
         let i = self.changes.partition_point(|&(at, _)| at <= offset);
         self.changes[i.saturating_sub(1)].1
@@ -240,7 +305,22 @@ impl Para {
 pub(crate) struct Shaped {
     /// Glyph id, then its position relative to the start of the string, y up.
     pub glyphs: Vec<(u32, i64, i64)>,
+    /// For each glyph, the byte offset of the text it starts at and how far
+    /// the pen has come when it is reached.
+    starts: Vec<(u32, i64)>,
     pub advance: i64,
+}
+
+impl Shaped {
+    /// How far along the string the text at byte `offset` starts. An offset
+    /// inside a ligature or another cluster gives the start of the next one.
+    fn x_at(&self, offset: usize) -> i64 {
+        let next = self
+            .starts
+            .iter()
+            .find(|(cluster, _)| *cluster as usize >= offset);
+        next.map_or(self.advance, |(_, pen)| *pen)
+    }
 }
 
 /// Shapes strings and remembers the results, since words repeat.
@@ -331,16 +411,19 @@ impl Shaper {
 
         let mut pen = 0i64;
         let mut glyphs = Vec::with_capacity(buffer.len());
+        let mut starts = Vec::with_capacity(buffer.len());
         for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
             glyphs.push((
                 info.glyph_id,
                 pen + i64::from(position.x_offset),
                 i64::from(position.y_offset),
             ));
+            starts.push((info.cluster, pen));
             pen += i64::from(position.x_advance);
         }
         let shaped = Rc::new(Shaped {
             glyphs,
+            starts,
             advance: pen,
         });
         self.cache
@@ -370,6 +453,8 @@ struct Unit {
 struct Segment {
     /// Where the segment's text ends, spaces included.
     end: usize,
+    /// Where the spaces that end the segment start.
+    gap_at: usize,
     units: Vec<Unit>,
     /// Width without the trailing spaces.
     width: Units,
@@ -428,6 +513,7 @@ fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segme
         let no_newline = whole.strip_suffix('\n').unwrap_or(whole);
         let content = no_newline.trim_end_matches(' ');
         let spaces = no_newline.len() - content.len();
+        let gap_at = start + content.len();
         let soft_hyphen = content.ends_with(SOFT_HYPHEN);
         let content = content.strip_suffix(SOFT_HYPHEN).unwrap_or(content);
 
@@ -503,6 +589,7 @@ fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segme
         let forced = line_end || opportunity == BreakOpportunity::Mandatory;
         out.push(Segment {
             end,
+            gap_at,
             units,
             width,
             spaces,
@@ -798,12 +885,44 @@ impl Prepared {
 
         let mut wash = Wash::default();
         let highlight_of = |span: usize| para.spans[span].highlight;
+        // For each comment's passage, where it starts and ends on this line.
+        let mut marked: Vec<Option<(Units, Units)>> = vec![None; para.marks.len()];
+        let mut cover = |mark: usize, from: Units, to: Units| {
+            let ends = marked[mark].get_or_insert((from, to));
+            *ends = (ends.0.min(from), ends.1.max(to));
+        };
         for (i, segment) in segments.iter().enumerate() {
             for unit in &segment.units {
                 let text = para.text[unit.text.clone()].replace(SOFT_HYPHEN, "");
                 emit(unit, &text, pen, &mut items);
-                if matches!(unit.content, Content::Glyphs(_)) {
+                if let Content::Glyphs(shaped) = &unit.content {
                     underline(unit.span, unit.face, pen, pen + unit.width, &mut items);
+                    for (index, mark) in para.marks.iter().enumerate() {
+                        let (from, to) = (mark.text.start, mark.text.end);
+                        if from >= unit.text.end || to <= unit.text.start {
+                            continue;
+                        }
+                        // Where a byte of the block's text is along this unit.
+                        let along = |offset: usize| {
+                            let before = &para.text[unit.text.start..offset];
+                            let hidden =
+                                before.matches(SOFT_HYPHEN).count() * SOFT_HYPHEN.len_utf8();
+                            let size = para.spans[unit.span].style.font_size;
+                            let units_per_em = fonts.faces[unit.face].units_per_em;
+                            scale(shaped.x_at(before.len() - hidden), size, units_per_em)
+                        };
+                        let left = if from <= unit.text.start {
+                            0
+                        } else {
+                            along(from)
+                        };
+                        let right = if to >= unit.text.end {
+                            unit.width
+                        } else {
+                            along(to)
+                        };
+                        cover(index, pen + left, pen + right);
+                    }
                 }
                 wash.add(highlight_of(unit.span), pen, pen + unit.width, baseline);
                 pen += unit.width;
@@ -831,11 +950,39 @@ impl Prepared {
                 underline(segment.space_span, unit.face, pen, pen + gap, &mut items);
             }
             wash.add(highlight_of(segment.space_span), pen, pen + gap, baseline);
+            for (index, mark) in para.marks.iter().enumerate() {
+                if mark.text.start <= segment.gap_at && segment.gap_at < mark.text.end {
+                    cover(index, pen, pen + gap);
+                }
+            }
             pen += gap;
         }
         // Backgrounds are painted first, so that the text is on top of them.
         wash.flush(baseline);
         let mut painted = wash.rects;
+        for (mark, ends) in para.marks.iter().zip(marked) {
+            let Some((from, to)) = ends.filter(|(from, to)| to > from) else {
+                continue;
+            };
+            let (x, y) = (from, baseline - mark.above);
+            let (width, height) = (to - from, mark.above + mark.below);
+            if let Some(color) = mark.color {
+                painted.push(Item::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                });
+            }
+            painted.push(Item::Comment {
+                x,
+                y,
+                width,
+                height,
+                comment: mark.comment,
+            });
+        }
         painted.append(&mut items);
         painted
     }
