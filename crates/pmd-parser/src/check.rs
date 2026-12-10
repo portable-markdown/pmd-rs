@@ -159,8 +159,15 @@ impl<'d> Checker<'d, '_> {
         for inline in inlines {
             match inline {
                 Inline::Emph(content) | Inline::Strong(content) => self.inlines(content, line),
-                Inline::Directive { attrs, content, .. } => {
+                Inline::Directive {
+                    name,
+                    attrs,
+                    content,
+                } => {
                     self.attrs(attrs, line);
+                    if name == "page" {
+                        self.page_reference(attrs, content, line);
+                    }
                     self.inlines(content, line);
                 }
                 Inline::Link { target, content } => {
@@ -170,6 +177,26 @@ impl<'d> Checker<'d, '_> {
                 Inline::Image { target, .. } => self.target(target, true, line),
                 Inline::Text(_) | Inline::Code(_) | Inline::SoftBreak | Inline::HardBreak => {}
             }
+        }
+    }
+
+    /// Section 3.4: `:page{of=<id>}`.
+    fn page_reference(&mut self, attrs: &Attrs, content: &[Inline], line: usize) {
+        let of = attrs.pairs.iter().find(|(key, _)| key == "of");
+        let problem = match of {
+            Some((_, id)) if content.is_empty() => (!self.ids.contains(id.as_str())).then(|| {
+                (
+                    "unknown-id",
+                    format!("nothing in the document has the id `{id}`"),
+                )
+            }),
+            _ => Some((
+                "bad-directive",
+                "a page reference is written `:page{of=<id>}`, with no content".to_string(),
+            )),
+        };
+        if let Some((code, message)) = problem {
+            self.errors.push(Error::new(line, code, message));
         }
     }
 
@@ -358,6 +385,22 @@ mod tests {
                 ("bad-attribute", 6),
                 ("bad-attribute", 7),
                 ("bad-attribute", 10)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_reference_names_an_id_and_holds_nothing() {
+        let good = "# A {#a}\n\nsee :page{of=a} and :page{of=b .wide}\n\n:span[x]{#b}";
+        assert_eq!(codes(good, ""), []);
+        let bad = "# A {#a}\n\n:page{of=c}\n\n:page[12]{of=a}\n\n:page{to=a}\n\n:page[]";
+        assert_eq!(
+            codes(bad, ""),
+            [
+                ("unknown-id", 6),
+                ("bad-directive", 8),
+                ("bad-directive", 10),
+                ("bad-directive", 12)
             ]
         );
     }
