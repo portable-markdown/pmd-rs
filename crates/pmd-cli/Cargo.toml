@@ -1,0 +1,13 @@
+[package]
+name = "pmd-cli"
+description = "Command-line tool for the Portable Markdown"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "pmd"
+path = "src/main.rs"
+
+[dependencies]
+pmd-layout = { path = "../pmd-layout" }
+pmd-parser = { path = "../pmd-parser" }
