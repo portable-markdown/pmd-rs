@@ -103,6 +103,14 @@ pub enum Record<'a> {
         height: i64,
         target: Cow<'a, str>,
     },
+    /// The block of the body that the `text`, `image`, `field` and `link`
+    /// records after it are of, up to the next `block` or `marker` record
+    /// or the end of the page: the block of text that starts on a line of
+    /// the body, or with `cell` a cell of the table row on that line. Line
+    /// 0 is no block.
+    Block { line: usize, cell: Option<usize> },
+    /// As `Block`, for the marker of the list item that starts on a line.
+    Marker { line: usize },
 }
 
 /// Writes a word: a space as `\s` and a backslash as `\\`.
@@ -356,6 +364,21 @@ impl<'a> Recorded<'a> {
                     })
                 })()
                 .ok_or_else(|| bad("expected `heading <x> <y> <number>`"))?,
+                "block" => (|| {
+                    let line = count(rest.first()?)?;
+                    let cell = match rest.len() {
+                        1 => None,
+                        2 if line > 0 => Some(count(rest[1])?),
+                        _ => return None,
+                    };
+                    Some(Record::Block { line, cell })
+                })()
+                .ok_or_else(|| bad("expected `block <line>`, `block <line> <cell>` or `block 0`"))?,
+                "marker" => (|| {
+                    let line = count(rest.first().filter(|_| rest.len() == 1)?)?;
+                    (line > 0).then_some(Record::Marker { line })
+                })()
+                .ok_or_else(|| bad("expected `marker <line>`"))?,
                 "link" => (|| {
                     let (x, y, width, height) = boxed(&rest)?;
                     let target = read_word(rest.get(4).filter(|_| rest.len() == 5)?)?;
@@ -465,6 +488,18 @@ impl<'a> Recorded<'a> {
                     Record::Heading { x, y, heading } => {
                         let _ = write!(out, "heading {x} {y} {heading}");
                     }
+                    Record::Block { line, cell: None } => {
+                        let _ = write!(out, "block {line}");
+                    }
+                    Record::Block {
+                        line,
+                        cell: Some(cell),
+                    } => {
+                        let _ = write!(out, "block {line} {cell}");
+                    }
+                    Record::Marker { line } => {
+                        let _ = write!(out, "marker {line}");
+                    }
                     Record::Link {
                         x,
                         y,
@@ -494,6 +529,7 @@ mod tests {
         field 1 2 3 4 full-name\nfield 1 2 3 4 size extra\\slarge\n\
         link 5 6 7 8 #top\nlink 5 6 7 8 https://example.org/a\\sb\n\
         heading 70866 70866 0\n\
+        block 12\nblock 14 2\nmarker 9\nblock 0\n\
         page 595276 841890 v";
 
     fn read(text: &str) -> Result<Recorded<'_>, Error> {
@@ -509,7 +545,7 @@ mod tests {
         let page = &recorded.pages[0];
         assert_eq!((page.line, page.width, page.height), (24, 595276, 841890));
         assert_eq!(page.label, "iv");
-        assert_eq!(page.records.len(), 13);
+        assert_eq!(page.records.len(), 17);
         assert_eq!(
             page.records[4],
             Record::Font {
@@ -540,6 +576,12 @@ mod tests {
             heading: 0,
         };
         assert_eq!(page.records[12], heading);
+        let block = |line, cell| Record::Block { line, cell };
+        assert_eq!(page.records[13..15], [block(12, None), block(14, Some(2))]);
+        assert_eq!(
+            page.records[15..],
+            [Record::Marker { line: 9 }, block(0, None)]
+        );
         assert!(recorded.pages[1].records.is_empty());
         assert_eq!(recorded.write(), SECTION);
     }
@@ -597,6 +639,13 @@ mod tests {
             "heading 0 0",
             "heading 0 0 -1",
             "heading 0 0 01",
+            "block",
+            "block 01",
+            "block 0 1",
+            "block 3 1 2",
+            "block -3",
+            "marker 0",
+            "marker 3 1",
             "link 0 0 1 1",
             "link 0 0 1 1 #a b",
             "link 0 0 1 -1 #a",

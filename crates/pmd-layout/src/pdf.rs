@@ -1362,6 +1362,7 @@ impl Layout {
                         .entry(*comment)
                         .or_default()
                         .push([*x, *y, *width, *height]),
+                    Item::Part(_) => {}
                     Item::Field {
                         x,
                         y,

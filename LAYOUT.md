@@ -216,6 +216,19 @@ Header rows that are repeated (section 8.3) keep their anchors on the page where
 
 A heading has a place as well, whether or not it has an id: the point where a block's anchor is. From the places of the headings a viewer makes an outline of the document, and goes to a heading that the reader picks there. Headings are counted from 0 in the order of the body, wherever they are: also in a quote, a list or a directive.
 
+### 4.2 Parts of the body
+
+The layout says which part of the body each word, image, form field and link of a page is of. A viewer can then go from a place on a page to the line of the body that says it, and a program can give the pages to a reader who cannot see them, in the order and with the structure of the body.
+
+A part is known by a line of the body, counted from 1 as the `at` of a comment counts (section 2.4 of `SPEC.md`):
+
+- **Blocks of text:** a heading, a paragraph, a code block and a caption are each known by the line they start on. No two of them start on one line.
+- **Cells:** a cell of a table is known by the line of its row and by its number in the row. Every place of a row counts, from 0, also a place that is part of another cell.
+- **Markers:** the marker of a list item is known by the line the item starts on. Where items start on one line, as in `- - a`, each marker is stated by itself, and that of the outer item comes first.
+- **No part:** what layout adds to a page is of no part of the body. That is the text of the margin boxes (section 3.6), and a header row where it is painted again (section 8.3).
+
+Rectangles are of no part: they are backgrounds, borders and lines, and say nothing.
+
 ## 5. Images
 
 An image is an embedded asset with the media type `image/png`, `image/jpeg` or `image/svg+xml`. An image whose size cannot be read, or whose width or height is zero, is an error (`bad-image`).
@@ -576,6 +589,8 @@ Places are measured from the top left corner of the page, across and down. A bas
 | `field <x> <y> <width> <height> <name>` | The box of a form field (section 5.1), whose font is the font in force. The record of a `choice` ends with one more word, the value it stands for. What the field shows, such as its border and its value, is in the records after it. |
 | `heading <x> <y> <n>` | The place of a heading (section 4.1). Headings are counted from 0 in the order of the body. Nothing is painted for it. |
 | `link <x> <y> <width> <height> <target>` | The part of a link on one line (section 6.10), and where the link leads: `#` and an id of the body, or a URL. Nothing is painted for it. |
+| `block <line>` | The part of the body that the words, images, form fields and links that follow on the page are of (section 4.2): the block of text that starts on that line of the body. `block <line> <cell>` is a cell of the table row on that line, and `block 0` is no part. A page starts with no part in force. Nothing is painted for it. |
+| `marker <line>` | As `block`, for the marker of the list item that starts on that line. |
 
 A feature is written `<tag>=<value>`, as in `tnum=1` or `liga=0`. A `font` record lists the features that `font-feature-settings` sets, after `liga=0 clig=0 calt=0` if the words are in `pre` or `code` (section 6.4). They apply in the order written, on top of the features that are on by default.
 
@@ -606,6 +621,7 @@ A layout has exactly one layout section, so that comparing two of them is compar
 - **Faces:** one `face` record for each `@font-face` rule of the style section, in the order of the rules, whether or not a word uses the face.
 - **Pages:** every page in order, each with every item that sections 4 to 8 place on it.
 - **Fonts:** a `font` record stands before the first word or form field of a page, and before every word or form field whose face, size, colour or features are not those of the font in force. There is no other `font` record.
+- **Parts:** a `block` record stands before every word, image, form field and link whose part of the body is not the part in force, and a `marker` record before the first word of every marker. There is no other such record. It stands before the `font` record, if the same word needs both.
 - **Words:** a word is added to the record before it if that record is a `text` record with the word's baseline and the word needs no `font` record. Otherwise it starts a `text` record.
 - **End:** there is no line after the last record.
 

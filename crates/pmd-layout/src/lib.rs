@@ -61,6 +61,23 @@ pub struct TextRun {
     pub glyphs: Vec<Glyph>,
 }
 
+/// The part of the body that something on a page is of. A line is a line of
+/// the body, counted from 1 as the `at` of a comment counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// No part of the body: what layout adds to a page, such as a margin
+    /// box or a header row that is painted again.
+    None,
+    /// The block of text that starts on this line: a heading, a paragraph,
+    /// a code block or a caption.
+    Text(usize),
+    /// A cell of the table row on this line. The cells of a row are counted
+    /// from zero.
+    Cell(usize, usize),
+    /// The marker of the list item that starts on this line.
+    Marker(usize),
+}
+
 /// Something painted on a page. Positions are measured from the page's top left corner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -128,6 +145,36 @@ pub enum Item {
         height: Units,
         target: String,
     },
+    /// The part of the body that the text, images, fields and links after
+    /// it are of, up to the next such item or the end of the page. A page
+    /// starts with what is of no part.
+    Part(Part),
+}
+
+/// Section 10.2 of `LAYOUT.md`: leaves a part only where it is needed,
+/// before the first thing that is of another part than the thing before it.
+/// Every marker is stated, since two markers may be of one line.
+fn settle_parts(items: Vec<Item>) -> Vec<Item> {
+    let (mut wanted, mut stated) = (Part::None, Part::None);
+    let mut again = false;
+    let mut settled = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Item::Part(part) => {
+                (wanted, again) = (part, matches!(part, Part::Marker(_)));
+                continue;
+            }
+            Item::Text(_) | Item::Image { .. } | Item::Field { .. } | Item::Link { .. }
+                if wanted != stated || again =>
+            {
+                settled.push(Item::Part(wanted));
+                (stated, again) = (wanted, false);
+            }
+            _ => {}
+        }
+        settled.push(item);
+    }
+    settled
 }
 
 impl Item {
@@ -152,6 +199,7 @@ impl Item {
                 run.x += right;
                 run.baseline += down;
             }
+            Item::Part(_) => {}
         }
     }
 }
@@ -371,12 +419,15 @@ fn lay_out_once(
         }
         let mut repeated_top = page.margin_top;
         for row in &rows[header] {
-            // The header's ids stay where the header first is.
-            let painted = row
-                .items
-                .iter()
-                .filter(|item| !matches!(item, Item::Anchor { .. } | Item::Comment { .. }));
-            for mut item in painted.cloned() {
+            // The header's ids stay where the header first is, and its cells
+            // are cells of the table there only.
+            let painted = |item: &&Item| {
+                !matches!(
+                    item,
+                    Item::Anchor { .. } | Item::Comment { .. } | Item::Part(_)
+                )
+            };
+            for mut item in row.items.iter().filter(painted).cloned() {
                 item.shift_down(repeated_top);
                 items.push(item);
             }
@@ -395,6 +446,8 @@ fn lay_out_once(
                 items.push(item);
             }
         }
+        // The margin boxes come after the body, and are no part of it.
+        items.push(Item::Part(Part::None));
         pages.push(items);
     }
     if pages.is_empty() {
@@ -443,7 +496,7 @@ fn lay_out_once(
         &mut warnings,
     )?;
     Ok(Pass {
-        pages,
+        pages: pages.into_iter().map(settle_parts).collect(),
         labels,
         warnings,
         images: images.list,
@@ -585,6 +638,19 @@ impl Layout {
                         height: *height,
                         target: Cow::Borrowed(target),
                     },
+                    Item::Part(Part::None) => Record::Block {
+                        line: 0,
+                        cell: None,
+                    },
+                    Item::Part(Part::Text(line)) => Record::Block {
+                        line: *line,
+                        cell: None,
+                    },
+                    Item::Part(Part::Cell(line, cell)) => Record::Block {
+                        line: *line,
+                        cell: Some(*cell),
+                    },
+                    Item::Part(Part::Marker(line)) => Record::Marker { line: *line },
                 };
                 records.push(record);
             }
@@ -779,6 +845,13 @@ pub fn paint(doc: &Document<'_>) -> Result<Layout, Error> {
                     height,
                     target: target.into_owned(),
                 },
+                Record::Block { line: 0, .. } => Item::Part(Part::None),
+                Record::Block { line, cell: None } => Item::Part(Part::Text(line)),
+                Record::Block {
+                    line,
+                    cell: Some(cell),
+                } => Item::Part(Part::Cell(line, cell)),
+                Record::Marker { line } => Item::Part(Part::Marker(line)),
             });
         }
         pages.push(items);

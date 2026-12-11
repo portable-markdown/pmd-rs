@@ -16,10 +16,10 @@ use pmd_style::{
     TextAlign, Units, div_round,
 };
 
-use crate::Item;
 use crate::fonts::Fonts;
 use crate::images::Images;
 use crate::text::{self, Paint, ParaBuilder, Placed, Prepared, Problem, Shaper};
+use crate::{Item, Part};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cut {
@@ -713,12 +713,19 @@ impl<'a> Flow<'a> {
         }
         let count = block.lines.len();
         let (orphans, widows) = (style.orphans as usize, style.widows as usize);
-        for (index, line) in block.lines.into_iter().enumerate() {
+        let part = Item::Part(Part::Text(self.body_line(line)));
+        for (index, mut line) in block.lines.into_iter().enumerate() {
             let inside = (index > 0).then(|| index >= orphans && count - index >= widows);
+            line.items.insert(0, part.clone());
             let row = self.emit(line.height, line.items, inside);
             self.rows[row].baseline = Some(line.baseline);
         }
         Ok(())
+    }
+
+    /// A line of the file as the body counts its lines, from 1.
+    fn body_line(&self, line: usize) -> usize {
+        line.saturating_sub(self.doc.body_line(0))
     }
 
     /// Adds inline content to a block's text. `available` is the width an
@@ -1004,7 +1011,10 @@ impl<'a> Flow<'a> {
         let end = content_x - style.font_size.div_euclid(2);
         let items = prepared.place_at(end - prepared.width(), baseline, self.fonts);
         // The marker comes first, so the row's items stay in reading order.
-        self.rows[row].items.splice(0..0, items);
+        let part = Item::Part(Part::Marker(self.body_line(line)));
+        self.rows[row]
+            .items
+            .splice(0..0, [part].into_iter().chain(items));
         Ok(())
     }
 
@@ -1333,6 +1343,8 @@ impl<'a> Flow<'a> {
                     let Some(place) = laid[first][column].take() else {
                         continue;
                     };
+                    let row_line = flow.body_line(grid[first].0.line);
+                    items.push(Item::Part(Part::Cell(row_line, column)));
                     let mut y = place.top - above(first);
                     for line in place.block.lines {
                         for mut item in line.items {

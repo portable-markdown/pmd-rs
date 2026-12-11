@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::{env, fs};
 
-use pmd_layout::{Item, Layout, TextRun, layout};
+use pmd_layout::{Item, Layout, Part, TextRun, layout};
 use pmd_parser::Error;
 
 fn samples() -> PathBuf {
@@ -791,6 +791,88 @@ fn images(layout: &Layout) -> Vec<(i64, i64, i64, i64)> {
 
 fn texts(layout: &Layout) -> Vec<&str> {
     runs(layout).iter().map(|run| run.text.as_str()).collect()
+}
+
+/// The words of a page, each with the part of the body it is of.
+fn parts(items: &[Item]) -> Vec<(Part, &str)> {
+    let mut part = Part::None;
+    let mut found = Vec::new();
+    for item in items {
+        match item {
+            Item::Part(next) => part = *next,
+            Item::Text(run) => found.push((part, run.text.as_str())),
+            _ => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn every_word_says_which_block_of_the_body_it_is_of() {
+    let body = "# Title\n\nSome *words*\nhere.\n\n- - inner\n- second\n\n\
+        | A | B |\n|:--|:--|\n| c | d |\n\n```\ncode\n```";
+    let layout = lay(body, "@page { @bottom-center { content: \"foot\"; } }");
+    let bullet = "\u{2022}";
+    assert_eq!(
+        parts(&layout.pages[0]),
+        [
+            (Part::Text(1), "Title"),
+            (Part::Text(3), "Some"),
+            (Part::Text(3), "words"),
+            (Part::Text(3), "here."),
+            // Two items start on one line: the outer one comes first.
+            (Part::Marker(6), bullet),
+            (Part::Marker(6), bullet),
+            (Part::Text(6), "inner"),
+            (Part::Marker(7), bullet),
+            (Part::Text(7), "second"),
+            (Part::Cell(9, 0), "A"),
+            (Part::Cell(9, 1), "B"),
+            (Part::Cell(11, 0), "c"),
+            (Part::Cell(11, 1), "d"),
+            (Part::Text(13), "code"),
+            // A margin box is no part of the body.
+            (Part::None, "foot"),
+        ]
+    );
+    // A part is stated once, where it starts, and not for every line. Each
+    // marker is stated, though two are of one line.
+    let stated = |part: Part| {
+        let items = layout.pages[0].iter();
+        items.filter(|item| **item == Item::Part(part)).count()
+    };
+    assert_eq!((stated(Part::Text(3)), stated(Part::Marker(6))), (1, 2));
+    let record = layout.record();
+    for line in [
+        "block 1",
+        "block 3",
+        "marker 7",
+        "block 6",
+        "block 9 1",
+        "block 0",
+    ] {
+        assert_eq!(record.matches(&format!("\n{line}\n")).count(), 1, "{line}");
+    }
+    let stated = record.lines().filter(|line| line.starts_with("block "));
+    assert_eq!(stated.count(), 10);
+}
+
+#[test]
+fn a_header_row_that_is_painted_again_is_no_part_of_the_body() {
+    let rows: String = (0..60).map(|i| format!("| row{i} | x |\n")).collect();
+    let layout = lay(&format!("| Head | y |\n|:--|:--|\n{rows}"), "");
+    assert_eq!(layout.pages.len(), 2);
+    let (first, second) = (parts(&layout.pages[0]), parts(&layout.pages[1]));
+    assert_eq!(
+        first[..3],
+        [
+            (Part::Cell(1, 0), "Head"),
+            (Part::Cell(1, 1), "y"),
+            (Part::Cell(3, 0), "row0")
+        ]
+    );
+    assert_eq!(second[..2], [(Part::None, "Head"), (Part::None, "y")]);
+    assert!(matches!(second[2], (Part::Cell(_, 0), row) if row.starts_with("row")));
 }
 
 #[test]
