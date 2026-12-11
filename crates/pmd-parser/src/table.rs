@@ -1,8 +1,12 @@
 //! The `table` directive: section 3.5 of `SPEC.md`.
 
+use std::collections::HashMap;
+use std::ops::Range;
+
 use crate::ast::{Align, Attrs, Block, BlockKind, Inline, TableRow};
 use crate::check::is_date;
 use crate::error::Error;
+use crate::formula::{Formula, Input, Names, Source, Stop};
 use crate::number::{MAX_DECIMALS, Number};
 
 /// A table of the body, with what a `table` directive around it says of it.
@@ -37,6 +41,8 @@ pub struct Column<'d> {
     pub kind: ColumnKind,
     /// What the column's numbers measure, such as `EUR` or `kg`.
     pub unit: Option<&'d str>,
+    /// The formula that the column's cells follow.
+    pub formula: Option<&'d str>,
     pub classes: &'d [String],
 }
 
@@ -75,6 +81,7 @@ fn column<'d>(line: usize, attrs: &'d Attrs) -> Result<Column<'d>, Error> {
         return Err(bad("a column has no id".into()));
     }
     let (mut name, mut kind, mut decimals, mut unit) = (None, None, None, None);
+    let mut formula = None;
     for (key, value) in &attrs.pairs {
         match key.as_str() {
             "name" if is_name(value) => name = Some(value.as_str()),
@@ -102,6 +109,7 @@ fn column<'d>(line: usize, attrs: &'d Attrs) -> Result<Column<'d>, Error> {
             }
             "unit" if !value.is_empty() => unit = Some(value.as_str()),
             "unit" => return Err(bad("`unit` is not empty".into())),
+            "is" => formula = Some(value.as_str()),
             _ => return Err(bad(format!("a column has no `{key}`"))),
         }
     }
@@ -112,11 +120,16 @@ fn column<'d>(line: usize, attrs: &'d Attrs) -> Result<Column<'d>, Error> {
         (kind, None, None) => kind,
         _ => return Err(bad("`decimals` and `unit` need `type=number`".into())),
     };
+    if formula.is_some() && !matches!(kind, ColumnKind::Number { .. }) {
+        let message = "a formula gives numbers, so its column needs `type=number`";
+        return Err(Error::new(line, "bad-formula", message));
+    }
     Ok(Column {
         line,
         name,
         kind,
         unit,
+        formula,
         classes: &attrs.classes,
     })
 }
@@ -217,8 +230,14 @@ impl<'d> Table<'d> {
         })
     }
 
-    /// Checks the cells of the rows below the header against their columns.
+    /// Checks the cells of the rows below the header against their columns,
+    /// and against the formulas of the columns and of the rows.
     pub(crate) fn check(&self, errors: &mut Vec<Error>) {
+        self.check_types(errors);
+        self.check_formulas(errors);
+    }
+
+    fn check_types(&self, errors: &mut Vec<Error>) {
         for row in self.rows {
             for (column, cell) in self.columns.iter().zip(&row.cells) {
                 let problem = match (column.kind, cell.text()) {
@@ -240,5 +259,515 @@ impl<'d> Table<'d> {
                 }
             }
         }
+    }
+}
+
+/// The value of `key` in the attribute block that ends `row`.
+fn pair<'d>(row: &'d TableRow, key: &str) -> Option<&'d str> {
+    let found = row.attrs.pairs.iter().find(|(k, _)| k == key);
+    found.map(|(_, value)| value.as_str())
+}
+
+/// One cell of a table, as the place where a formula is run.
+struct At<'s> {
+    /// What a formula reads from each cell, row after row.
+    inputs: &'s [Input],
+    /// How many columns the table has.
+    width: usize,
+    row: usize,
+    column: usize,
+    /// The rows that `above` stands for.
+    above: Range<usize>,
+}
+
+impl Source for At<'_> {
+    fn column(&self, column: usize) -> Input {
+        self.inputs[self.row * self.width + column]
+    }
+
+    fn row(&self, row: usize) -> Input {
+        self.inputs[row * self.width + self.column]
+    }
+
+    fn cell(&self, column: usize, row: usize) -> Input {
+        self.inputs[row * self.width + column]
+    }
+
+    fn above(&self) -> impl Iterator<Item = Input> {
+        let rows = self.above.clone();
+        rows.map(|row| self.inputs[row * self.width + self.column])
+    }
+}
+
+impl Table<'_> {
+    /// Section 3.5: every cell that a formula is about holds what the
+    /// formula gives. Formulas read the numbers as the cells hold them, so
+    /// each cell is checked on its own, in one pass.
+    fn check_formulas(&self, errors: &mut Vec<Error>) {
+        let width = self.align.len();
+        for row in self.head {
+            if pair(row, "name").is_some() || pair(row, "is").is_some() {
+                let message = "a header row has no `name` and no `is`";
+                errors.push(Error::new(row.line, "bad-table", message));
+            }
+        }
+        let mut columns: HashMap<&str, (usize, bool)> = HashMap::new();
+        for (index, column) in self.columns.iter().enumerate() {
+            if let Some(name) = column.name {
+                let numbers = matches!(column.kind, ColumnKind::Number { .. });
+                columns.insert(name, (index, numbers));
+            }
+        }
+        let mut rows: HashMap<&str, usize> = HashMap::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            let Some(name) = pair(row, "name") else {
+                continue;
+            };
+            let problem = if !is_name(name) {
+                Some(format!(
+                    "`{name}` is not a name such as `total` or `net_total`"
+                ))
+            } else if columns.contains_key(name) {
+                Some(format!("a row and a column are both named `{name}`"))
+            } else if rows.insert(name, index).is_some() {
+                Some(format!("two rows are named `{name}`"))
+            } else {
+                None
+            };
+            if let Some(message) = problem {
+                errors.push(Error::new(row.line, "bad-table", message));
+            }
+        }
+
+        let of_columns = self.columns.iter().any(|column| column.formula.is_some());
+        let of_rows = self.rows.iter().any(|row| pair(row, "is").is_some());
+        if !of_columns && !of_rows {
+            return;
+        }
+        let read = |text: &str, of_row: bool, line: usize| {
+            let names = Names {
+                columns: &columns,
+                rows: &rows,
+                of_row,
+            };
+            let formula = Formula::parse(text, &names);
+            formula.map_err(|message| Error::new(line, "bad-formula", message))
+        };
+        let mut by_column: Vec<Option<Formula>> = Vec::with_capacity(self.columns.len());
+        for column in &self.columns {
+            let formula = column.formula.map(|text| read(text, false, column.line));
+            by_column.push(match formula {
+                Some(Ok(formula)) => Some(formula),
+                Some(Err(error)) => {
+                    errors.push(error);
+                    None
+                }
+                None => None,
+            });
+        }
+        // A row whose formula cannot be read is still a row with a formula.
+        let mut by_row: Vec<Option<Option<Formula>>> = Vec::with_capacity(self.rows.len());
+        for row in self.rows {
+            let formula = pair(row, "is").map(|text| {
+                if self.columns.is_empty() {
+                    let message = "a formula needs the `column` lines of its table";
+                    return Err(Error::new(row.line, "bad-formula", message));
+                }
+                read(text, true, row.line)
+            });
+            by_row.push(formula.map(|formula| formula.map_err(|error| errors.push(error)).ok()));
+        }
+
+        // What a formula reads from each cell.
+        let decimals: Vec<Option<u32>> = (0..width)
+            .map(|index| match self.columns.get(index)?.kind {
+                ColumnKind::Number { decimals } => Some(decimals),
+                _ => None,
+            })
+            .collect();
+        let mut inputs = Vec::with_capacity(self.rows.len() * width);
+        for row in self.rows {
+            for (cell, decimals) in row.cells.iter().zip(&decimals) {
+                inputs.push(match (cell.text(), decimals) {
+                    (Some(""), Some(_)) => Input::Empty,
+                    (Some(text), Some(decimals)) => match Number::cell(text, *decimals) {
+                        Some(number) => Input::Number(number),
+                        None => Input::Unreadable,
+                    },
+                    _ => Input::Unreadable,
+                });
+            }
+        }
+
+        let mut stack = Vec::new();
+        // The first of the rows that `above` stands for in the next row with a formula.
+        let mut start = 0;
+        for (index, row) in self.rows.iter().enumerate() {
+            let mut compare = |formula: &Formula, column: usize, decimals: u32| {
+                let at = At {
+                    inputs: &inputs,
+                    width,
+                    row: index,
+                    column,
+                    above: start..index,
+                };
+                let held = row.cells[column].text().unwrap_or("");
+                let given = match formula.value(&at, &mut stack) {
+                    Ok(Some(number)) => number.write(decimals).map_err(|_| Stop::TooLarge),
+                    Ok(None) => Ok(String::new()),
+                    Err(stop) => Err(stop),
+                };
+                let place = match self.columns[column].name {
+                    Some(name) => format!("column `{name}`"),
+                    None => format!("column {}", column + 1),
+                };
+                let show = |text: &str| match text {
+                    "" => "nothing".to_string(),
+                    _ => format!("`{text}`"),
+                };
+                match given {
+                    Ok(given) if given == held => {}
+                    Ok(given) => {
+                        let message = format!(
+                            "{place}: the formula gives {}, and the cell holds {}",
+                            show(&given),
+                            show(held)
+                        );
+                        errors.push(Error::new(row.line, "wrong-value", message));
+                    }
+                    Err(Stop::TooLarge) => {
+                        let message =
+                            format!("{place}: a number in the formula has more than 18 digits");
+                        errors.push(Error::new(row.line, "bad-formula", message));
+                    }
+                    // The cell that cannot be read is reported as itself.
+                    Err(Stop::Unreadable) => {}
+                }
+            };
+            match &by_row[index] {
+                // A row's formula is about the numbers the row holds.
+                Some(formula) => {
+                    if let Some(formula) = formula {
+                        for (column, decimals) in decimals.iter().enumerate() {
+                            let filled = matches!(inputs[index * width + column], Input::Number(_));
+                            if let (Some(decimals), true) = (decimals, filled) {
+                                compare(formula, column, *decimals);
+                            }
+                        }
+                    }
+                    start = index + 1;
+                }
+                // A column's formula is about every other row.
+                None => {
+                    for (column, formula) in by_column.iter().enumerate() {
+                        let unreadable = inputs[index * width + column] == Input::Unreadable;
+                        if let (Some(formula), Some(decimals), false) =
+                            (formula, decimals[column], unreadable)
+                        {
+                            compare(formula, column, decimals);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{check, parse};
+
+    /// The errors of a document with this body, whose first line is line 4,
+    /// with what each says.
+    fn errors(body: &str) -> Vec<(&'static str, usize, String)> {
+        let src = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n{body}\n%PMD:end\n");
+        let errors = check(&parse(&src).unwrap());
+        let each = errors.into_iter();
+        each.map(|e| (e.code, e.line, e.message)).collect()
+    }
+
+    fn codes(body: &str) -> Vec<(&'static str, usize)> {
+        let each = errors(body).into_iter();
+        each.map(|(code, line, _)| (code, line)).collect()
+    }
+
+    /// Rows are on lines 12 to 16.
+    const INVOICE: &str = "\
+::: table
+:: column {name=item}
+:: column {name=qty type=number}
+:: column {name=price type=number decimals=2}
+:: column {name=net type=number decimals=2 is=\"qty * price\"}
+
+| Item | Qty | Price | Net |
+|--|--|--|--|
+| Paper | 12 | 4.50 | 54.00 |
+| Toner | 20 | 61.90 | 1238.00 |
+| Subtotal | | | 1292.00 | {name=subtotal is=\"sum(above)\"}
+| VAT 22% | | | 284.24 | {name=vat is=\"round(subtotal * 0.22, 2)\"}
+| Total | | | 1576.24 | {is=\"subtotal + vat\"}
+:::";
+
+    #[test]
+    fn a_table_whose_numbers_follow_its_formulas_is_valid() {
+        assert_eq!(errors(INVOICE), []);
+    }
+
+    #[test]
+    fn a_cell_that_does_not_hold_what_its_formula_gives_is_an_error() {
+        // The line's net is wrong, and so the subtotal no longer sums what is above it.
+        let found = errors(&INVOICE.replace("| 54.00 |", "| 54.10 |"));
+        assert_eq!(
+            found,
+            [
+                (
+                    "wrong-value",
+                    12,
+                    "column `net`: the formula gives `54.00`, and the cell holds `54.10`".into()
+                ),
+                (
+                    "wrong-value",
+                    14,
+                    "column `net`: the formula gives `1292.10`, and the cell holds `1292.00`"
+                        .into()
+                ),
+            ]
+        );
+        // Every formula reads the numbers as they are written, so a wrong
+        // subtotal is reported with each row that was worked out from the right one.
+        let found = codes(&INVOICE.replace("1292.00", "1293.00"));
+        assert_eq!(
+            found,
+            [
+                ("wrong-value", 14),
+                ("wrong-value", 15),
+                ("wrong-value", 16)
+            ]
+        );
+        assert_eq!(
+            codes(&INVOICE.replace("284.24", "284.25")),
+            [("wrong-value", 15), ("wrong-value", 16)]
+        );
+        // A cell that a column's formula is about may not be left empty.
+        let found = errors(&INVOICE.replace("| 54.00 |", "| |"));
+        assert_eq!(found[0].0, "wrong-value");
+        assert_eq!(
+            found[0].2,
+            "column `net`: the formula gives `54.00`, and the cell holds nothing"
+        );
+    }
+
+    #[test]
+    fn a_formula_with_no_value_wants_an_empty_cell() {
+        let table = |row: &str| {
+            format!(
+                "::: table\n:: column {{name=a type=number}}\n:: column {{name=b type=number}}\n\
+                 :: column {{type=number decimals=1 is=\"a / b\"}}\n| a | b | c |\n|--|--|--|\n{row}\n:::"
+            )
+        };
+        assert_eq!(codes(&table("| 1 | 4 | 0.3 |")), []);
+        assert_eq!(codes(&table("| 1 | 0 | |")), []);
+        assert_eq!(codes(&table("| | 4 | |")), []);
+        assert_eq!(codes(&table("| | | |")), []);
+        let found = errors(&table("| 1 | 0 | 0.0 |"));
+        assert_eq!(
+            found,
+            [(
+                "wrong-value",
+                10,
+                "column 3: the formula gives nothing, and the cell holds `0.0`".into()
+            )]
+        );
+        assert_eq!(codes(&table("| 1 | | 1.0 |")), [("wrong-value", 10)]);
+        // A cell that is not a number is reported once, as itself.
+        assert_eq!(codes(&table("| x | 4 | 0.3 |")), [("bad-cell", 10)]);
+        assert_eq!(codes(&table("| 1 | 4 | 0.25 |")), [("bad-cell", 10)]);
+    }
+
+    #[test]
+    fn a_result_is_rounded_once_with_halves_away_from_zero() {
+        let table = |a: &str, held: &str| {
+            format!(
+                "::: table\n:: column {{name=a type=number decimals=3}}\n\
+                 :: column {{type=number decimals=2 is=\"a / 3 * 3\"}}\n| a | b |\n|--|--|\n| {a} | {held} |\n:::"
+            )
+        };
+        for (a, held) in [
+            ("0.125", "0.13"),
+            ("-0.125", "-0.13"),
+            ("0.124", "0.12"),
+            ("2.675", "2.68"),
+            ("-0.004", "0.00"),
+            ("1.000", "1.00"),
+        ] {
+            assert_eq!(codes(&table(a, held)), [], "{a}");
+        }
+        assert_eq!(codes(&table("0.125", "0.12")), [("wrong-value", 9)]);
+        assert_eq!(codes(&table("1.000", "0.99")), [("wrong-value", 9)]);
+    }
+
+    #[test]
+    fn a_row_with_a_formula_is_checked_in_each_number_it_holds() {
+        let body = "\
+::: table
+:: column {name=region}
+:: column {name=y2025 type=number}
+:: column {name=y2026 type=number}
+:: column {name=change type=number decimals=1 unit=% is=\"(y2026 - y2025) / y2025 * 100\"}
+:: column {name=share type=number decimals=1 unit=% is=\"y2026 / y2026@all * 100\"}
+
+| Region | 2025 | 2026 | Change | Share |
+|--|--|--|--|--|
+| North | 120 | 135 | 12.5 | 58.4 |
+| South | 80 | 96 | 20.0 | 41.6 |
+| All | 200 | 231 | | 100.0 | {name=all is=\"sum(above)\"}
+| Mean | 100 | 115.5 | | | {is=\"all / 2\"}
+:::";
+        // The last row has a number that is not whole, in a column of whole numbers.
+        assert_eq!(codes(body), [("bad-cell", 16)]);
+        let body = body.replace("115.5", "116");
+        assert_eq!(codes(&body), []);
+        // 231 / 2 is 115.5, which goes up.
+        assert_eq!(codes(&body.replace("116", "115")), [("wrong-value", 16)]);
+        assert_eq!(codes(&body.replace("| 231 |", "| 230 |")).len(), 4);
+        // The row's formula is about the cells it fills: a sum of changes
+        // would have to be 32.5.
+        assert_eq!(
+            codes(&body.replace("| 231 | |", "| 231 | 16.3 |")),
+            [("wrong-value", 15)]
+        );
+        assert_eq!(codes(&body.replace("| 231 | |", "| 231 | 32.5 |")), []);
+    }
+
+    #[test]
+    fn above_stops_at_the_nearest_row_with_a_formula() {
+        let body = "\
+::: table
+:: column
+:: column {type=number}
+
+| Line | Amount |
+|--|--|
+| Revenue | |
+| Products | 100 |
+| Services | 50 |
+| Total revenue | 150 | {name=revenue is=\"sum(above)\"}
+| Costs | |
+| Staff | 80 |
+| Rent | 20 |
+| Total costs | 100 | {name=costs is=\"sum(above)\"}
+| Profit | 50 | {name=profit is=\"revenue - costs\"}
+| Largest cost | 80 | {is=\"max(above)\"}
+| Lines | 0 | {is=\"count(above)\"}
+:::";
+        // `max(above)` has no rows to read, so it has no value.
+        let found = errors(body);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].0, found[0].1), ("wrong-value", 19));
+        let body = body.replace("| Largest cost | 80 | {is=\"max(above)\"}\n", "");
+        assert_eq!(codes(&body), []);
+        assert_eq!(
+            codes(&body.replace("| 100 | {name=costs", "| 250 | {name=costs")).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn formulas_and_names_are_checked_before_any_number() {
+        let table = |column: &str, row: &str| {
+            format!(
+                "::: table\n:: column {{name=label}}\n:: column {{name=a type=number}}\n:: column {column}\n\n\
+                 | l | a | b |\n|--|--|--|\n| x | 1 | 1 |\n| y | 2 | 2 | {row}\n:::"
+            )
+        };
+        let plain = "{name=b type=number}";
+        assert_eq!(codes(&table(plain, "")), []);
+        assert_eq!(
+            codes(&table(plain, "{name=total is=\"sum(above) + 1\"}")),
+            []
+        );
+        for column in [
+            "{name=b type=number is=\"a +\"}",
+            "{name=b type=number is=\"c\"}",
+            "{name=b type=number is=\"label\"}",
+            "{name=b type=number is=\"sum(above)\"}",
+            "{name=b type=number is=\"\"}",
+            "{name=b is=\"a\"}",
+            "{name=b type=date is=\"a\"}",
+        ] {
+            assert_eq!(codes(&table(column, "")), [("bad-formula", 7)], "{column}");
+        }
+        for row in [
+            "{is=\"a\"}",
+            "{is=\"nowhere\"}",
+            "{is=\"sum(below)\"}",
+            "{is=\"2 *\"}",
+        ] {
+            assert_eq!(codes(&table(plain, row)), [("bad-formula", 12)], "{row}");
+        }
+        for row in ["{name=Total}", "{name=a}", "{name=net-total}"] {
+            assert_eq!(codes(&table(plain, row)), [("bad-table", 12)], "{row}");
+        }
+        let twice = "| x | 1 | 1 | {name=t}\n| y | 2 | 2 | {name=t}";
+        let body = table(plain, "").replace("| x | 1 | 1 |\n| y | 2 | 2 | ", twice);
+        assert_eq!(codes(&body), [("bad-table", 12)]);
+        let header = table(plain, "").replace("| l | a | b |", "| l | a | b | {is=\"a\"}");
+        assert_eq!(codes(&header), [("bad-table", 9)]);
+
+        // Without column lines there is nothing for a formula to be about.
+        let bare = "| a |\n|--|\n| 1 | {is=\"sum(above)\"}";
+        assert_eq!(codes(bare), [("bad-formula", 6)]);
+        assert_eq!(
+            codes(&format!("::: table\n{bare}\n:::")),
+            [("bad-formula", 7)]
+        );
+    }
+
+    #[test]
+    fn a_number_that_grows_past_eighteen_digits_is_an_error() {
+        let table = |a: &str, formula: &str, held: &str| {
+            format!(
+                "::: table\n:: column {{name=a type=number}}\n\
+                 :: column {{type=number is=\"{formula}\"}}\n| a | b |\n|--|--|\n| {a} | {held} |\n:::"
+            )
+        };
+        let large = "999999999999999999";
+        assert_eq!(codes(&table(large, "a - 1", "999999999999999998")), []);
+        let found = errors(&table(large, "a + 1", "1000000000000000000"));
+        // The cell is not a number, and that is all that is said of it.
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "bad-cell");
+        let found = errors(&table(large, "a + 1", ""));
+        assert_eq!(
+            found,
+            [(
+                "bad-formula",
+                9,
+                "column 2: a number in the formula has more than 18 digits".into()
+            )]
+        );
+        assert_eq!(
+            codes(&table(large, "a * a / a", large)),
+            [("bad-formula", 9)]
+        );
+    }
+
+    #[test]
+    fn many_rows_and_formulas_are_checked_in_one_pass() {
+        let started = std::time::Instant::now();
+        let mut body = String::from(
+            "::: table\n:: column {name=a type=number}\n:: column {name=b type=number decimals=2}\n\
+             :: column {type=number decimals=2 is=\"a * b + a / 7 - round(b, 1)\"}\n| a | b | c |\n|--|--|--|\n",
+        );
+        for row in 0..40_000 {
+            if row % 100 == 99 {
+                body.push_str("| | | | {is=\"sum(above) + max(above) - min(above)\"}\n");
+            } else {
+                body.push_str("| 3 | 2.25 | 4.88 |\n");
+            }
+        }
+        body.push_str(":::");
+        assert_eq!(codes(&body).len(), 0);
+        assert!(started.elapsed().as_secs() < 10);
     }
 }

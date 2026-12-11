@@ -17,6 +17,7 @@ mod block;
 mod check;
 mod container;
 mod error;
+mod formula;
 mod inline;
 mod json;
 mod number;

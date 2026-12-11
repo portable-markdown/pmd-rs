@@ -18,7 +18,7 @@ pub(crate) struct Number {
 
 /// A number whose numerator or denominator would be too large.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TooLarge;
+pub(crate) struct TooLarge;
 
 fn gcd(mut a: u64, mut b: u64) -> u64 {
     while b != 0 {
@@ -44,6 +44,8 @@ fn ten_to(exponent: u32) -> i128 {
 }
 
 impl Number {
+    pub const ZERO: Number = Number { num: 0, den: 1 };
+
     /// `num / den` in lowest terms. `den` is not zero.
     fn new(num: i128, den: i128) -> Result<Number, TooLarge> {
         let divisor = gcd_wide(num.unsigned_abs(), den.unsigned_abs()) as i128;
@@ -53,6 +55,13 @@ impl Number {
             return Err(TooLarge);
         }
         Ok(Number { num, den })
+    }
+
+    pub fn whole(value: i64) -> Number {
+        Number {
+            num: i128::from(value),
+            den: 1,
+        }
     }
 
     /// Reads digits with an optional point and more digits, as a formula
@@ -92,11 +101,78 @@ impl Number {
         }
     }
 
+    pub fn is_zero(self) -> bool {
+        self.num == 0
+    }
+
     pub fn negated(self) -> Number {
         Number {
             num: -self.num,
             den: self.den,
         }
+    }
+
+    pub fn abs(self) -> Number {
+        Number {
+            num: self.num.abs(),
+            den: self.den,
+        }
+    }
+
+    pub fn add(self, other: Number) -> Result<Number, TooLarge> {
+        Number::new(
+            self.num * other.den + other.num * self.den,
+            self.den * other.den,
+        )
+    }
+
+    pub fn sub(self, other: Number) -> Result<Number, TooLarge> {
+        self.add(other.negated())
+    }
+
+    pub fn mul(self, other: Number) -> Result<Number, TooLarge> {
+        Number::new(self.num * other.num, self.den * other.den)
+    }
+
+    /// `other` is not zero.
+    pub fn div(self, other: Number) -> Result<Number, TooLarge> {
+        Number::new(self.num * other.den, self.den * other.num)
+    }
+
+    pub fn less_than(self, other: Number) -> bool {
+        self.num * other.den < other.num * self.den
+    }
+
+    /// The nearest number with `decimals` digits after the point. A number
+    /// half way between two goes to the one further from zero.
+    pub fn round(self, decimals: u32) -> Result<Number, TooLarge> {
+        Number::new(self.coefficient(decimals), ten_to(decimals))
+    }
+
+    /// The rounded number times ten to the `decimals`, which is whole.
+    fn coefficient(self, decimals: u32) -> i128 {
+        let scaled = self.num.abs() * ten_to(decimals);
+        let (quotient, rest) = (scaled / self.den, scaled % self.den);
+        let rounded = quotient + i128::from(2 * rest >= self.den);
+        if self.num < 0 { -rounded } else { rounded }
+    }
+
+    /// Writes the number as a cell holds it, rounded to `decimals` digits
+    /// after the point. Fails if that takes more digits than a cell may have.
+    pub fn write(self, decimals: u32) -> Result<String, TooLarge> {
+        let coefficient = self.coefficient(decimals);
+        let digits = format!(
+            "{:0width$}",
+            coefficient.abs(),
+            width = decimals as usize + 1
+        );
+        if digits.len() > MAX_DIGITS {
+            return Err(TooLarge);
+        }
+        let (whole, fraction) = digits.split_at(digits.len() - decimals as usize);
+        let sign = if coefficient < 0 { "-" } else { "" };
+        let point = if decimals > 0 { "." } else { "" };
+        Ok(format!("{sign}{whole}{point}{fraction}"))
     }
 }
 
@@ -117,7 +193,7 @@ mod tests {
     fn a_cell_has_one_way_of_writing_each_number() {
         assert_eq!(Number::cell("1238.00", 2), Some(n("1238")));
         assert_eq!(Number::cell("-0.05", 2), Some(n("-0.05")));
-        assert_eq!(Number::cell("0", 0), Some(n("0")));
+        assert_eq!(Number::cell("0", 0), Some(Number::ZERO));
         assert_eq!(Number::cell("12", 0), Some(n("12")));
         for (text, decimals) in [
             ("1238", 2),
@@ -145,5 +221,55 @@ mod tests {
         assert!(Number::cell("1000000000000000000", 0).is_none());
         assert!(Number::cell("999999999.999999999", 9).is_some());
         assert!(Number::cell("9999999999.999999999", 9).is_none());
+    }
+
+    #[test]
+    fn arithmetic_is_exact() {
+        let third = Number::whole(1).div(Number::whole(3)).unwrap();
+        assert_eq!(third.mul(Number::whole(3)), Ok(Number::whole(1)));
+        let sum = n("0.1").add(n("0.2")).unwrap();
+        assert_eq!(sum, n("0.3"));
+        assert_eq!(sum.sub(n("0.3")), Ok(Number::ZERO));
+        assert_eq!(n("4.50").mul(n("12")), Ok(n("54")));
+        assert_eq!(n("1").div(n("-4")), Ok(n("-0.25")));
+        assert!(n("-0.25").less_than(n("0.1")));
+        assert!(!n("0.1").less_than(n("0.10")));
+        assert_eq!(n("-2.5").abs(), n("2.5"));
+    }
+
+    #[test]
+    fn rounding_sends_a_half_away_from_zero() {
+        let written = |text: &str, decimals: u32| n(text).write(decimals).unwrap();
+        assert_eq!(written("2.5", 0), "3");
+        assert_eq!(written("-2.5", 0), "-3");
+        assert_eq!(written("2.15", 1), "2.2");
+        assert_eq!(written("-1.475", 2), "-1.48");
+        assert_eq!(written("1.004", 2), "1.00");
+        assert_eq!(written("-0.004", 2), "0.00");
+        assert_eq!(written("0.5", 3), "0.500");
+        assert_eq!(written("12", 2), "12.00");
+        let third = Number::whole(1).div(Number::whole(3)).unwrap();
+        assert_eq!(third.write(4).unwrap(), "0.3333");
+        assert_eq!(third.round(2), Ok(n("0.33")));
+        assert_eq!(n("0.125").round(2), Ok(n("0.13")));
+    }
+
+    #[test]
+    fn a_number_that_grows_too_large_is_an_error() {
+        let large = n("999999999999999999");
+        assert_eq!(large.add(Number::whole(1)), Err(TooLarge));
+        assert_eq!(large.mul(Number::whole(2)), Err(TooLarge));
+        assert_eq!(large.sub(Number::whole(1)), Ok(n("999999999999999998")));
+        // A denominator counts as well.
+        let small = n("0.000001");
+        assert_eq!(small.mul(small), Ok(n("0.000000000001")));
+        assert_eq!(small.mul(small).unwrap().mul(small), Err(TooLarge));
+        // Lowest terms are what is measured, so this fits.
+        assert_eq!(large.mul(n("0.5")).unwrap().mul(n("2")), Ok(large));
+        // Writing can run out of digits where the fraction did not.
+        assert_eq!(large.write(1), Err(TooLarge));
+        assert_eq!(n("99999999.5").write(9).unwrap(), "99999999.500000000");
+        assert_eq!(n("999999999.5").write(9).unwrap(), "999999999.500000000");
+        assert_eq!(n("9999999999.5").write(9), Err(TooLarge));
     }
 }

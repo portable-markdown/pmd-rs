@@ -245,6 +245,7 @@ A `column` line has these attributes, all optional. It may have classes. It has 
 | `type` | What the column's cells hold: `text`, which is the default, `number` or `date`. |
 | `decimals` | For a number column, how many digits each number has after its decimal point: 0, which is the default, to 9. |
 | `unit` | For a number column, what its numbers measure, such as `EUR`, `kg` or `%`. PMD 0.1 does not interpret it. A currency is best given by its ISO 4217 code, and another unit by its UCUM code. |
+| `is` | For a number column, the formula that its cells follow, as described under Formulas below. |
 
 A column's type holds for its cells in the rows below the delimiter row. Header rows are text in every column. A cell that breaks these rules is an error (`bad-cell`):
 
@@ -253,6 +254,66 @@ A column's type holds for its cells in the rows below the delimiter row. Header 
 - **Date:** the cell is empty, or it holds one date and nothing else, written as the `date` meta key is.
 
 A number or a date is written as plain text: no emphasis around it and no escapes in it. A program can therefore read a typed column from the rows as they are written, and two tables with the same numbers have the same bytes. What a number looks like on the page, such as its decimal mark, is a matter of style (`LAYOUT.md`).
+
+#### Formulas
+
+A formula says how a number follows from other numbers of its table. The number is still written in its cell, so a program that shows the document works nothing out. The formula is a claim about the number, and a checker confirms it: a cell that does not hold what its formula gives is an error (`wrong-value`).
+
+```
+::: table
+:: column {name=item}
+:: column {name=qty type=number}
+:: column {name=price type=number decimals=2 unit=EUR}
+:: column {name=net type=number decimals=2 unit=EUR is="qty * price"}
+
+| Item | Qty | Unit price | Net |
+|:--|--:|--:|--:|
+| Paper, A4 | 12 | 4.50 | 54.00 |
+| Toner | 20 | 61.90 | 1238.00 |
+| Subtotal | | | 1292.00 | {name=subtotal is="sum(above)"}
+| VAT 22% | | | 284.24 | {name=vat is="round(subtotal * 0.22, 2)"}
+| Total | | | 1576.24 | {is="subtotal + vat"}
+:::
+```
+
+A formula is the value of an `is` attribute, in one of two places:
+
+- **On a `column` line:** the formula of a number column. It is about the column's cell in every row below the delimiter row that has no formula of its own.
+- **In the attribute block that ends a row:** the formula of a row below the delimiter row. It is about every cell of the row that is in a number column and is not empty. Such a row may also have a `name`, which matches `[a-z][a-z0-9_]*`. No two rows of a table have the same name, and no row has the name of a column (`bad-table`).
+
+A header row has no `name` and no `is` (`bad-table`). A row has a formula only in a `table` directive with `column` lines (`bad-formula`).
+
+A formula is written by this grammar. Spaces may stand between its parts, but not inside a number or a name.
+
+```
+formula  = term { ( "+" | "-" ) term }
+term     = factor { ( "*" | "/" ) factor }
+factor   = "-" factor | number | cell | function | "(" formula ")"
+number   = digits [ "." digits ]
+cell     = name [ "@" name ]
+function = ( "sum" | "count" | "min" | "max" ) "(" "above" ")"
+         | "abs" "(" formula ")"
+         | "round" "(" formula "," digit ")"
+```
+
+A `cell` names one cell, which must be in a number column:
+
+- **In a column's formula,** `name` is the cell of the column with that name, in the row being checked.
+- **In a row's formula,** `name` is the cell of the row with that name, in the column being checked.
+- **In both,** `column@row` is the cell of that column in that row.
+
+`above` is for a row's formula only. It stands for the cells of the column being checked, in the rows above the formula's row: back to the row after the nearest row above that has a formula, or to the first row below the delimiter row. In the example, the subtotal sums the two order lines.
+
+The value of a formula is worked out exactly:
+
+- **Numbers:** every value is a fraction, so `1 / 3 * 3` is exactly 1. A number written in a formula has at most 18 digits. Written in lowest terms, the numerator and the denominator of every value are below 10^18, the values in the middle of a formula included.
+- **No value:** a cell that is empty has no value. A formula that reads one has no value, and neither has one that divides by zero.
+- **Functions:** `sum` adds the cells of `above` that are not empty, and is 0 if there are none. `count` is how many there are. `min` and `max` are the least and the greatest of them, and have no value if there are none. `abs(x)` is `x` without its sign. `round(x, n)` is `x` rounded to `n` decimals.
+- **Rounding:** a formula's value is rounded once, at the end, to the `decimals` of the column of the cell being checked. A value exactly half way between two numbers goes to the one further from zero, so 0.125 is 0.13 with two decimals and -0.125 is -0.13. `round` rounds the same way.
+
+The cell must then hold exactly the rounded value, written as this section writes numbers. If the formula has no value, the cell must be empty. A formula that cannot be read, or that names a cell the table does not have, is an error (`bad-formula`). So is one that meets a number too large, in a value or in a rounded result of more than 18 digits.
+
+A formula reads the numbers as the cells hold them, not as other formulas would give them. In the example, the VAT is checked against the subtotal that the file states, and the subtotal against the two lines above it. Each cell is therefore checked by itself: no formula has to be worked out before another, and a document is valid exactly when every stated number agrees with its formula. Because every cell holds a number that is already rounded, a sum of cells never differs from its total by a rounding error.
 
 ### 3.6 Not in 0.1
 
@@ -271,7 +332,8 @@ A file that parses is valid when all of these also hold:
 - **Fields:** every `field`, `check` and `choice` inline directive has a `name` and no content, and a `choice` has a `value`. A name belongs to one `field`, to one `check`, or to the `choice`s of one group, whose values all differ (`bad-field`).
 - **Form:** every entry of the form section names a field of the body, and no name has two entries. The value of a check is `yes` or `no`, and the value of a group of choices is the `value` of one of them (`bad-form`).
 - **Comments:** the comments section follows the rules of section 2.4: only `comment` directives, each with a `by`, a `date` that is a date, an `at` that names a line where a block starts, a `quote` that is in that block's text, and a `re` that names another comment (`bad-comment`). Links and images in a comment are checked as those of the body are.
-- **Tables:** every `table` directive follows the rules of section 3.5: what it holds (`bad-table`), its `column` lines (`bad-column`) and the cells of its typed columns (`bad-cell`).
+- **Tables:** every `table` directive follows the rules of section 3.5: what it holds and how its rows are named (`bad-table`), its `column` lines (`bad-column`) and the cells of its typed columns (`bad-cell`).
+- **Formulas:** every formula follows the grammar of section 3.5 and names cells its table has (`bad-formula`), and every cell that a formula is about holds what the formula gives (`wrong-value`).
 - **Page references:** every `page` inline directive has an `of` attribute and no content (`bad-directive`), and its `of` names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).
 
@@ -279,6 +341,7 @@ A file that parses is valid when all of these also hold:
 
 - Quotes, list items and directives nest at most 32 deep (`too-deep`).
 - Emphasis, links and inline directives nest at most 32 deep. Deeper markers are text.
+- A formula is at most 255 bytes long, and its brackets and minus signs nest at most 32 deep (`bad-formula`).
 
 ## 6. Open questions
 
@@ -287,5 +350,7 @@ A file that parses is valid when all of these also hold:
 - **Canonical form:** the exact bytes a signature covers. A form is often filled in after its author signed it, so a signature must be able to cover the document without the form section, and a second one the document with it.
 - **More fields:** text of several lines, dates, lists to pick from, and fields that must be filled in.
 - **Comments and edits:** a comment finds its block by the line it starts on, so editing the body can leave comments pointing at the wrong block or at none. The checker reports those whose line or quote no longer matches. Whether a comment should also be able to name an id, which survives edits, is open.
+- **Formulas:** conditions, a reference to the row before, which a running balance needs, and sums over rows chosen by name. Whether a total may differ from its formula by a stated tolerance, as some invoicing rules allow, or must always state its rounding difference in a row of its own, as 0.1 requires.
+- **Units:** a column's `unit` is kept but not checked, and nothing is shown from it.
 - **Style and layout:** `LAYOUT.md` is a draft of the style language and layout rules, proposed for 0.2.
 - **Layout lock:** how recorded line and page breaks are encoded.

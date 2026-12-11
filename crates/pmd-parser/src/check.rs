@@ -21,6 +21,7 @@ pub fn check(doc: &Document<'_>) -> Vec<Error> {
         ids,
         fields: HashMap::new(),
         in_comments: false,
+        in_table: false,
         errors,
     };
     checker.meta();
@@ -117,6 +118,8 @@ struct Checker<'d, 'a> {
     fields: HashMap<&'d str, Field<'d>>,
     /// The blocks being checked are those of the comments section.
     in_comments: bool,
+    /// The blocks being checked are those of a `table` directive.
+    in_table: bool,
     errors: Vec<Error>,
 }
 
@@ -194,10 +197,27 @@ impl<'d> Checker<'d, '_> {
                     Ok(table) => table.check(&mut self.errors),
                     Err(error) => self.errors.push(error),
                 }
+            } else if let BlockKind::Table { head, rows, .. } = &block.kind
+                && !self.in_table
+            {
+                // Section 3.5: a formula needs a `table` directive around its table.
+                let with_formula = |row: &&crate::ast::TableRow| {
+                    row.attrs.pairs.iter().any(|(key, _)| key == "is")
+                };
+                for row in head.iter().chain(rows).filter(with_formula) {
+                    let message = "a formula needs a `table` directive with `column` lines";
+                    self.errors
+                        .push(Error::new(row.line, "bad-formula", message));
+                }
             }
             match &block.kind {
                 BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
                     self.inlines(content, block.line)
+                }
+                BlockKind::Directive { name, children, .. } if name == "table" => {
+                    self.in_table = true;
+                    self.blocks(children);
+                    self.in_table = false;
                 }
                 BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
                     self.blocks(children)
