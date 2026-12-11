@@ -21,16 +21,16 @@ The layout model is deliberately small: one column of blocks, flowing down pages
 
 ### 1.1 Layout version
 
-The rules in this document are layout version 1. The layout version is separate from the file format version, so that a file laid out under older rules can still be verified after the rules change. A file records the layout version it was laid out with in its `%PMD:layout` section, whose encoding is not yet specified.
+The rules in this document are layout version 1. The layout version is separate from the file format version, so that a file laid out under older rules can still be verified after the rules change. A file records the layout version it was laid out with in its `%PMD:layout` section (section 10).
 
 ### 1.2 Who implements what
 
 | Role | What it needs from this document |
 |:--|:--|
 | Reader | Nothing. A program that wants the content parses the body and ignores style. |
-| Compiler | Everything. It runs layout and records the result in the layout section. |
+| Compiler | Everything. It runs layout and records the result in the layout section (section 10). |
 | Verifier | Everything. It runs layout again and compares the result with the recorded one. |
-| Viewer | Fonts, shaping (section 6.4) and painting. It places lines and boxes where the layout section says, and does not break lines or pages itself. |
+| Viewer | Fonts, shaping (section 6.4), measuring (section 6.5) and the layout section. It paints each word and box where the section says. It does not read the style section, and it does not break lines, size boxes or cut pages. |
 
 ## 2. Units
 
@@ -527,7 +527,82 @@ page-break { break-before: page; }
 
 The default stylesheet sets no `font-family`. A document's style must set one, and must embed the faces its text uses: regular, and bold and italic wherever the body uses them.
 
-## 10. Open questions
+## 10. The layout section
+
+The `%PMD:layout` section records the pages that layout gives: where every word, box and image is. It is a copy of a result and never a source. Layout does not read it, and a program that wants the content of the document reads the body.
+
+The section is there for three readers:
+
+- **A viewer** paints the pages from it, and needs none of the rules that break lines, size boxes and cut pages.
+- **A verifier** lays the document out and compares. The file then carries proof that it looks the same wherever it is opened.
+- **A later reader** still sees the pages as their author did, even when the layout rules have moved on to another version.
+
+### 10.1 Records
+
+Each line of the section is one record: a name, then its values, with one space between each two. There are no other spaces, no empty lines and no comments.
+
+- **Number:** a whole number of units (section 2): digits, with `-` before them if it is below zero. There is no `+` and no zero before another digit, and zero is `0`.
+- **Colour:** six hexadecimal digits for red, green and blue, with letters in lower case.
+- **Word:** text with at least one character. A space in it is written `\s` and a backslash `\\`.
+
+Places are measured from the top left corner of the page, across and down. A baseline is given by how far down it is.
+
+| Record | What it says |
+|:--|:--|
+| `version <n>` | The layout version (section 1.1). It is the first line. |
+| `face <asset>` | A font face, by the id of its font asset. The faces follow the version, and are numbered from 0 in the order they stand in. |
+| `page <width> <height> <label>` | A page of that size starts. The label is the page's number as section 3.7 writes it. The records up to the next `page` are on this page. |
+| `rect <x> <y> <width> <height> <colour>` | A filled rectangle. Backgrounds, borders, underlines and the highlights of quoted passages are all rectangles. |
+| `font <face> <size> <colour> <features>` | The font of the words that follow on the page: the number of a face, the font size, the colour of the text, and then any number of features. |
+| `text <baseline> <x> <word> ...` | Words on one baseline, in the font in force. Each word comes after the place of its left end. |
+| `image <x> <y> <width> <height> <asset>` | An image asset, stretched to fill the rectangle. |
+| `anchor <x> <y> <id>` | The place of the element with that id (section 4.1). Nothing is painted for it. |
+| `comment <x> <y> <width> <height> <n>` | A place where a comment applies (section 6.9). Comments are counted from 0 in the order of the comments section. Nothing is painted for it. |
+| `field <x> <y> <width> <height> <name>` | The box of a form field (section 5.1). The record of a `choice` ends with one more word, the value it stands for. What the field shows, such as its border and its value, is in the records after it. |
+
+A feature is written `<tag>=<value>`, as in `tnum=1` or `liga=0`. A `font` record lists the features that `font-feature-settings` sets, after `liga=0 clig=0 calt=0` if the words are in `pre` or `code` (section 6.4). They apply in the order written, on top of the features that are on by default.
+
+A word is one shaping unit (section 6.4). A viewer shapes it by itself, from left to right, with the face and the features of the font in force, and places its glyphs by section 6.5 from the word's left end on the baseline. Nothing else is needed to paint the word as layout placed it.
+
+The records of a page are in painting order: a record is painted over the ones before it.
+
+This is the layout section of a page with a heading and one line of text:
+
+```
+%PMD:layout
+version 1
+face serif-regular
+face serif-bold
+page 595276 841890 1
+anchor 70866 70866 top
+font 1 20000 000000
+text 90626 70866 Invoice 150846 2026-0412
+font 0 11000 000000
+text 118834 70866 Due 93611 in 107086 30 124325 days.
+rect 70866 120466 66934 550 000000
+```
+
+### 10.2 One way to write a layout
+
+A layout has exactly one layout section, so that comparing two of them is comparing their bytes:
+
+- **Faces:** one `face` record for each `@font-face` rule of the style section, in the order of the rules, whether or not a word uses the face.
+- **Pages:** every page in order, each with every item that sections 4 to 8 place on it.
+- **Fonts:** a `font` record stands before the first word of a page, and before every word whose face, size, colour or features are not those of the word before it on the page. There is no other `font` record.
+- **Words:** a word is added to the record before it if that record is a `text` record with the word's baseline and the word needs no `font` record. Otherwise it starts a `text` record.
+- **End:** there is no line after the last record.
+
+### 10.3 Using the section
+
+A program that reads the section checks its form (`bad-layout`) and its version (`unsupported-layout`), and that every face names a font asset and every image an image asset (`bad-layout`). That much needs no layout.
+
+- **Verifying:** a verifier lays the document out, writes the section that this gives, and compares it with the section in the file. Any difference is an error (`stale-layout`).
+- **Viewing:** a viewer paints the records and takes them at their word. The words in the section repeat text of the body, so a file can be made whose section shows something that its body does not say. Only verifying finds that. A viewer that has not verified a file should not show it as verified, and a program that wants what the document says reads the body, never the section.
+- **Changing the file:** the section records the layout of the file as it is, with the values of its form and the places of its comments. A program that changes any other section records the layout again or takes the section out. Filling in a field moves nothing (section 5.1), so only the records of what that field shows change. A comment moves nothing either (section 6.9), and adds only its own `comment` and `rect` records.
+
+For running text the section is about two to three times as long as the text it places.
+
+## 11. Open questions
 
 - **Shaping reference:** section 6.4 leans on the OpenType specification, which leaves some behaviour to implementations. Until there is a conformance suite, the reference implementation's output is the tie-breaker.
 - **More scripts:** Arabic, which needs letter joining; other contextual scripts such as Devanagari; and dictionary-broken scripts such as Thai.
@@ -544,4 +619,5 @@ The default stylesheet sets no `font-family`. A document's style must set one, a
 - **Links on the page:** the layout gives every id its anchor, but not yet the area that each link covers, which a viewer needs to make links work.
 - **Comments on paper:** comments have places on the pages but are not printed. A way to lay them out, in the margin or on pages of their own, is not specified.
 - **Footnotes and floats:** both break the rule that a block's position never depends on its page.
-- **Layout section:** how the computed lines, boxes and pages are recorded, including the visual order of runs on each line.
+- **Records of right-to-left text:** a `text` record gives the left end of each word. How it gives the direction a word is shaped in is not specified, since right-to-left layout is not implemented.
+- **Layout section and signatures:** the section changes when a form is filled in or a comment is added. A signature made before that cannot cover those records, unless they are kept apart from the rest.

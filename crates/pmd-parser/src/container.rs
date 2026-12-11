@@ -115,6 +115,42 @@ impl<'a> Sections<'a> {
     }
 }
 
+/// The file `src` with `layout` as its layout section: in place of the one
+/// it has, or added where the order of the sections puts it. With `None` the
+/// file is given back with no layout section. `layout` is the section's
+/// text with no line break after its last line.
+///
+/// A signature in the file covers the bytes it was made for, so it does not
+/// hold for what this gives back.
+pub fn with_layout(src: &str, layout: Option<&str>) -> Result<String, Error> {
+    parse(src)?;
+    let header_end = src.find('\n').unwrap_or(src.len());
+    let mut sections = Sections {
+        src,
+        pos: header_end + 1,
+        line: 2,
+    };
+    // Where the layout section is, or where it goes.
+    let (start, end) = loop {
+        let at = sections.pos;
+        match sections.next()?.name {
+            "layout" => break (at, sections.pos),
+            "form" | "comments" | "signature" | "end" => break (at, at),
+            _ => {}
+        }
+    };
+    let mut out = String::with_capacity(src.len() + layout.map_or(0, |text| text.len() + 16));
+    out.push_str(&src[..start]);
+    if let Some(layout) = layout {
+        out.push_str(MARKER);
+        out.push_str("layout\n");
+        out.push_str(layout);
+        out.push('\n');
+    }
+    out.push_str(&src[end..]);
+    Ok(out)
+}
+
 /// Parses a PMD file. Checks that need the whole document, such as links to
 /// missing assets, are in [`crate::check`].
 pub fn parse(src: &str) -> Result<Document<'_>, Error> {
@@ -344,6 +380,32 @@ mod tests {
     fn code_of(src: &str) -> (&'static str, usize) {
         let e = parse(src).unwrap_err();
         (e.code, e.line)
+    }
+
+    #[test]
+    fn a_layout_section_is_added_replaced_and_taken_out() {
+        let added = with_layout(MINIMAL, Some("version 1\npage 1 1 1")).unwrap();
+        assert_eq!(
+            added,
+            "%PMD-0.1\n%PMD:meta\ntitle: T\n%PMD:body\ntext\n%PMD:layout\nversion 1\npage 1 1 1\n%PMD:end\n"
+        );
+        let doc = parse(&added).unwrap();
+        assert_eq!(doc.layout.unwrap().text, "version 1\npage 1 1 1");
+        assert_eq!(with_layout(&added, None).unwrap(), MINIMAL);
+        assert_eq!(with_layout(MINIMAL, None).unwrap(), MINIMAL);
+
+        // It goes after the assets and before the form.
+        let full = "%PMD-0.1\n%PMD:meta\n%PMD:body\ntext\n%PMD:style\np {}\n%PMD:asset a text/plain utf8\nx\n%PMD:layout\nold\n%PMD:form\nn: v\n%PMD:end\n";
+        let replaced = with_layout(full, Some("new")).unwrap();
+        assert_eq!(replaced, full.replace("old", "new"));
+        let without = with_layout(full, None).unwrap();
+        assert_eq!(without, full.replace("%PMD:layout\nold\n", ""));
+        assert_eq!(with_layout(&without, Some("old")).unwrap(), full);
+        // A file that is not a PMD file is not changed.
+        assert_eq!(
+            with_layout("text", Some("new")).unwrap_err().code,
+            "bad-header"
+        );
     }
 
     #[test]

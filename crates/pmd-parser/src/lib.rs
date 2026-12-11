@@ -21,6 +21,7 @@ mod formula;
 mod inline;
 mod json;
 mod number;
+mod recorded;
 mod table;
 mod text;
 
@@ -29,8 +30,9 @@ pub use ast::{
     Inline, Join, Raw, Signature, TableRow,
 };
 pub use check::check;
-pub use container::parse;
+pub use container::{parse, with_layout};
 pub use error::Error;
 pub use json::to_json;
+pub use recorded::{LAYOUT_VERSION, Record, Recorded, RecordedPage, Rgb};
 pub use table::{Caption, Column, ColumnKind, Span, Spans, Table};
 pub use text::text_of;

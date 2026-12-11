@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Attrs, Block, BlockKind, Document, Inline};
 use crate::error::Error;
+use crate::recorded::{Record, Recorded};
 use crate::table::Table;
 use crate::text::text_of;
 
@@ -28,6 +29,7 @@ pub fn check(doc: &Document<'_>) -> Vec<Error> {
     checker.blocks(&doc.body);
     checker.form();
     checker.comments();
+    checker.layout();
     for asset in &doc.assets {
         if let Err(e) = asset.bytes() {
             checker.errors.push(e);
@@ -318,6 +320,40 @@ impl<'d> Checker<'d, '_> {
     }
 
     /// Section 2.3: the values of the fields.
+    /// The layout section is well formed, and the assets it names are there.
+    /// Whether it is the layout of this document is for a program that lays
+    /// the document out: section 10 of `LAYOUT.md`.
+    fn layout(&mut self) {
+        let Some(raw) = &self.doc.layout else {
+            return;
+        };
+        let recorded = match Recorded::read(raw) {
+            Ok(recorded) => recorded,
+            Err(error) => return self.errors.push(error),
+        };
+        let kind = |id: &str| self.doc.asset(id).map(|asset| asset.media_type);
+        let mut problems = Vec::new();
+        for (index, face) in recorded.faces.iter().enumerate() {
+            if !matches!(kind(face), Some("font/ttf" | "font/otf")) {
+                let message = format!("face {index}: no font asset has the id `{face}`");
+                problems.push((raw.line + 2 + index, message));
+            }
+        }
+        for page in &recorded.pages {
+            for record in &page.records {
+                if let Record::Image { asset, .. } = record
+                    && !kind(asset).is_some_and(|kind| kind.starts_with("image/"))
+                {
+                    let message = format!("no image asset has the id `{asset}`");
+                    problems.push((page.line, message));
+                }
+            }
+        }
+        let errors = problems.into_iter();
+        self.errors
+            .extend(errors.map(|(line, message)| Error::new(line, "bad-layout", message)));
+    }
+
     fn form(&mut self) {
         let Some(form) = &self.doc.form else { return };
         let mut seen = HashSet::new();
@@ -604,6 +640,28 @@ mod tests {
             .into_iter()
             .map(|e| (e.code, e.line))
             .collect()
+    }
+
+    #[test]
+    fn a_layout_section_is_well_formed_and_names_assets_of_the_file() {
+        let assets = "%PMD:asset f font/ttf base64\naGk=\n%PMD:asset p image/png base64\naGk=\n";
+        let layout = |records: &str| format!("{assets}%PMD:layout\nversion 1\n{records}\n");
+        let good = layout("face f\npage 10 10 1\nimage 0 0 1 1 p\nfont 0 1000 000000\ntext 5 0 a");
+        assert_eq!(codes("a", &good), []);
+        // The marker is on line 9, so the first face is on line 11.
+        assert_eq!(
+            codes("a", &layout("face p\nface g\npage 10 10 1")),
+            [("bad-layout", 11), ("bad-layout", 12)]
+        );
+        assert_eq!(
+            codes("a", &layout("face f\npage 10 10 1\nimage 0 0 1 1 f")),
+            [("bad-layout", 12)]
+        );
+        assert_eq!(codes("a", &layout("page 10 10")), [("bad-layout", 11)]);
+        assert_eq!(
+            codes("a", "%PMD:layout\nversion 7\n"),
+            [("unsupported-layout", 6)]
+        );
     }
 
     #[test]

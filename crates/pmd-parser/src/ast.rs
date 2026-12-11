@@ -8,10 +8,10 @@ pub struct Document<'a> {
     /// Metadata entries in file order. Keys may repeat.
     pub meta: Vec<(&'a str, &'a str)>,
     pub body: Vec<Block>,
-    /// Reserved in 0.1: kept as written, not interpreted.
+    /// Kept as written. `LAYOUT.md` says how it is read.
     pub style: Option<Raw<'a>>,
     pub assets: Vec<Asset<'a>>,
-    /// Reserved in 0.1: kept as written, not interpreted.
+    /// Kept as written. [`crate::Recorded::read`] reads it.
     pub layout: Option<Raw<'a>>,
     /// The values of the form fields, if the file has a form section.
     pub form: Option<Form<'a>>,

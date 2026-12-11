@@ -4,7 +4,7 @@ Status: draft. Anything here may change before 1.0.
 
 A PMD file is one UTF-8 text file that holds a document's content, styles, assets, page layout and signature. A program reads its structure directly, with no extraction step, and a person can read the raw text.
 
-Version 0.1 specifies the container and the body dialect. The style, layout and signature sections are reserved: a 0.1 parser keeps their text and does not interpret it.
+Version 0.1 specifies the container and the body dialect. The style and layout sections are specified in `LAYOUT.md`, which is proposed for 0.2. The signature section is reserved: a parser keeps its text and does not interpret it.
 
 ## 1. Encoding
 
@@ -33,9 +33,9 @@ Sections appear in this order:
 |:--|:--|:--|
 | `%PMD:meta` | yes | Metadata |
 | `%PMD:body` | yes | The document |
-| `%PMD:style` | no | Reserved |
+| `%PMD:style` | no | How the document looks (`LAYOUT.md`) |
 | `%PMD:asset <id> <media-type> <encoding>` | no, repeatable | One embedded file |
-| `%PMD:layout` | no | Reserved |
+| `%PMD:layout` | no | Where layout put every word and box (section 10 of `LAYOUT.md`) |
 | `%PMD:form` | no | The values of the form fields |
 | `%PMD:comments` | no | What readers wrote about the document |
 | `%PMD:signature <arguments>` | no | Reserved |
@@ -357,6 +357,7 @@ A file that parses is valid when all of these also hold:
 - **Comments:** the comments section follows the rules of section 2.4: only `comment` directives, each with a `by`, a `date` that is a date, an `at` that names a line where a block starts, a `quote` that is in that block's text, and a `re` that names another comment (`bad-comment`). Links and images in a comment are checked as those of the body are.
 - **Tables:** every `table` directive follows the rules of section 3.5: what it holds, how its rows are named and how its cells are joined (`bad-table`), its `column` lines (`bad-column`) and the cells of its typed columns (`bad-cell`).
 - **Formulas:** every formula follows the grammar of section 3.5 and names cells its table has (`bad-formula`), and every cell that a formula is about holds what the formula gives (`wrong-value`).
+- **Layout:** a layout section is written as section 10 of `LAYOUT.md` says (`bad-layout`), for a layout version the program knows (`unsupported-layout`), and the faces and images it names are assets of the file (`bad-layout`). Whether it is the layout of the document is for a program that lays the document out (`stale-layout`).
 - **Page references:** every `page` inline directive has an `of` attribute and no content (`bad-directive`), and its `of` names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).
 
@@ -377,4 +378,4 @@ A file that parses is valid when all of these also hold:
 - **Units:** a column's `unit` is kept but not checked, and nothing is shown from it.
 - **Table data:** whether a table's rows may also be given as CSV, for tables that a program writes and nobody reads in the source. 0.1 has pipe rows only, so that there is one way to write a table.
 - **Style and layout:** `LAYOUT.md` is a draft of the style language and layout rules, proposed for 0.2.
-- **Layout lock:** how recorded line and page breaks are encoded.
+- **Layout and later changes:** filling in the form or adding a comment makes the layout section stale. Whether the records that come from those two sections should stand apart from the rest, so that a signature can cover the rest, is open.
