@@ -1,4 +1,4 @@
-use crate::ast::{Align, Attrs, Block, BlockKind};
+use crate::ast::{Align, Attrs, Block, BlockKind, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
 use crate::error::Error;
 use crate::inline::parse_inlines;
@@ -368,8 +368,13 @@ fn parse_list(lines: &[Line<'_>], start: usize, depth: usize) -> Result<(BlockKi
     ))
 }
 
-/// Splits `| a | b |` into trimmed cells. `\|` does not split.
-fn split_row(t: &str) -> Option<Vec<&str>> {
+/// Splits `| a | b |` into trimmed cells. `\|` does not split. An attribute
+/// block may follow the last pipe.
+///
+/// A block is tried only after a pipe, and a failed try stops at the first
+/// thing that is not attribute syntax, which is no later than the next pipe
+/// outside a quoted value. So the tries on one line add up to its length.
+fn split_row(t: &str) -> Option<(Vec<&str>, Attrs)> {
     let t = t.trim_end();
     let b = t.as_bytes();
     if b.len() < 2 || b[0] != b'|' {
@@ -385,16 +390,26 @@ fn split_row(t: &str) -> Option<Vec<&str>> {
                 cells.push(t[start..i].trim());
                 start = i + 1;
                 i += 1;
+                let rest = t[start..].trim_start();
+                if rest.starts_with('{')
+                    && let Some(attrs) = parse_attrs(rest)
+                {
+                    return Some((cells, attrs));
+                }
             }
             _ => i += 1,
         }
     }
-    (start == b.len()).then_some(cells)
+    (start == b.len()).then_some((cells, Attrs::default()))
 }
 
 /// Parses `|:---|---:|` into column alignments.
 fn delimiter_row(t: &str) -> Option<Vec<Align>> {
-    split_row(t)?
+    let (cells, attrs) = split_row(t)?;
+    if attrs != Attrs::default() {
+        return None;
+    }
+    cells
         .iter()
         .map(|cell| {
             let left = cell.starts_with(':');
@@ -417,24 +432,40 @@ fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), E
     fn bad(line: usize, message: String) -> Error {
         Error::new(line, "bad-table", message)
     }
-    fn cells<'a>(l: Line<'a>) -> Result<Vec<&'a str>, Error> {
-        split_row(l.text).ok_or_else(|| bad(l.no, "table rows start and end with `|`".to_string()))
-    }
-    let inlines = |row: Vec<&str>| row.into_iter().map(parse_inlines).collect::<Vec<_>>();
+    let row = |l: Line<'_>, columns: Option<usize>| -> Result<TableRow, Error> {
+        let (cells, attrs) = split_row(l.text).ok_or_else(|| {
+            let message = "a table row starts with `|`, and ends with `|` or with an attribute block after it";
+            bad(l.no, message.to_string())
+        })?;
+        if let Some(columns) = columns
+            && cells.len() != columns
+        {
+            let message = format!(
+                "row has {} cells but the table has {columns} columns",
+                cells.len()
+            );
+            return Err(bad(l.no, message));
+        }
+        Ok(TableRow {
+            line: l.no,
+            attrs,
+            cells: cells.into_iter().map(parse_inlines).collect(),
+        })
+    };
 
-    let head = cells(lines[start])?;
+    let head = row(lines[start], None)?;
     let align = delimiter_row(lines[start + 1].text).ok_or_else(|| {
         bad(
             lines[start + 1].no,
             "expected a delimiter row such as `|---|---|`".to_string(),
         )
     })?;
-    if head.len() != align.len() {
+    if head.cells.len() != align.len() {
         return Err(bad(
             lines[start].no,
             format!(
                 "header has {} cells but the delimiter row has {}",
-                head.len(),
+                head.cells.len(),
                 align.len()
             ),
         ));
@@ -442,28 +473,10 @@ fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), E
     let mut rows = Vec::new();
     let mut j = start + 2;
     while j < lines.len() && lines[j].text.starts_with('|') {
-        let row = cells(lines[j])?;
-        if row.len() != align.len() {
-            return Err(bad(
-                lines[j].no,
-                format!(
-                    "row has {} cells but the table has {} columns",
-                    row.len(),
-                    align.len()
-                ),
-            ));
-        }
-        rows.push(inlines(row));
+        rows.push(row(lines[j], Some(align.len()))?);
         j += 1;
     }
-    Ok((
-        BlockKind::Table {
-            align,
-            head: inlines(head),
-            rows,
-        },
-        j,
-    ))
+    Ok((BlockKind::Table { align, head, rows }, j))
 }
 
 #[cfg(test)]
@@ -617,18 +630,58 @@ mod tests {
             align,
             &[Align::None, Align::Left, Align::Right, Align::Center]
         );
-        assert_eq!(head.len(), 4);
+        assert_eq!((head.line, head.cells.len()), (1, 4));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].line, 3);
         assert_eq!(
-            rows,
-            &[vec![
+            rows[0].cells,
+            [
                 vec![t("1")],
                 vec![t("x | y")],
                 vec![Inline::Code("z".to_string())],
                 vec![]
-            ]]
+            ]
         );
         assert_eq!(blocks[1], para("text"));
         assert_eq!(kinds("| just text"), [para("| just text")]);
+    }
+
+    #[test]
+    fn a_table_row_may_end_with_an_attribute_block() {
+        let src =
+            "| a | b | {.head}\n|---|---|\n| 1 | {x} |\n| 2 | 3 | {#sum .total note=\"a | b\"}\n";
+        let blocks = kinds(src);
+        let BlockKind::Table { head, rows, .. } = &blocks[0] else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(head.attrs.classes, ["head"]);
+        // A block that is not the last thing on the line is a cell's text.
+        assert_eq!(rows[0].attrs, Attrs::default());
+        assert_eq!(rows[0].cells[1], [t("{x}")]);
+        let attrs = &rows[1].attrs;
+        assert_eq!(
+            (attrs.id.as_deref(), attrs.classes.as_slice()),
+            (Some("sum"), ["total".to_string()].as_slice())
+        );
+        assert_eq!(attrs.pairs, [("note".to_string(), "a | b".to_string())]);
+        assert_eq!(rows[1].cells.len(), 2);
+
+        // The delimiter row has none, and a block needs a pipe before it.
+        let blocks = kinds("| a |\n|---| {.x}\n");
+        assert!(matches!(blocks[0], BlockKind::Paragraph(_)));
+        assert_eq!(code_of("| a |\n|---|\n| 1 | {.x} y"), ("bad-table", 3));
+        assert_eq!(code_of("| a |\n|---|\n| 1 | {.x"), ("bad-table", 3));
+    }
+
+    #[test]
+    fn many_attribute_blocks_that_fail_do_not_slow_a_row_down() {
+        let started = std::time::Instant::now();
+        for piece in ["| {a=\"", "| {.a ", "| {a=\"x\" ", "| {"] {
+            let row = piece.repeat(20_000);
+            let src = format!("| a |\n|---|\n{row}\n");
+            assert_eq!(parse_body(&src, 1).unwrap_err().code, "bad-table");
+        }
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]

@@ -148,7 +148,7 @@ A block starts at the first column of its container. Blank lines separate blocks
 | Quote | Lines beginning with `>`. The content is blocks. |
 | Bulleted list | Items beginning with `- `. |
 | Ordered list | Items beginning with one to nine digits and `. `. The first number is the list's start. |
-| Table | Rows that start and end with a pipe. The second row is a delimiter row such as `\|:--\|--:\|`, which sets the column count and alignment. |
+| Table | Rows that start and end with a pipe. The second row is a delimiter row such as `\|:--\|--:\|`, which sets the column count and alignment. An attribute block may follow the last pipe of any other row. |
 | Rule | A line that is exactly `---`. |
 | Directive | `::: name {attributes}`, closed by a line of three or more colons. The content is blocks. Directives nest. |
 | Leaf directive | `:: name {attributes}` on one line, with no content. |
@@ -217,7 +217,7 @@ Raw HTML, setext headings, `~~~` fences, `_` emphasis, link titles, reference li
 
 A file that parses is valid when all of these also hold:
 
-- **Ids:** no two headings or directives, inline ones included, share an id (`duplicate-id`). The ids of comments count with those of the body.
+- **Ids:** no two headings, directives or table rows share an id, inline directives included (`duplicate-id`). The ids of comments count with those of the body.
 - **Images:** every image target is `asset:<id>` (`external-image`).
 - **Assets:** every `asset:<id>` target names an asset in the file (`unknown-asset`), and every base64 asset decodes (`bad-base64`).
 - **Meta:** a key that allows one entry has at most one, a `date` is a date, and a `lang` is a language tag (`bad-meta`).

@@ -89,8 +89,11 @@ fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut
                 items.iter().for_each(|item| collect_ids(item, ids, errors))
             }
             BlockKind::Table { head, rows, .. } => {
-                for cell in head.iter().chain(rows.iter().flatten()) {
-                    inline_ids(cell, block.line, ids, errors);
+                for row in std::iter::once(head).chain(rows) {
+                    add(&row.attrs.id, row.line, ids, errors);
+                    for cell in &row.cells {
+                        inline_ids(cell, row.line, ids, errors);
+                    }
                 }
             }
             BlockKind::Code { .. } | BlockKind::Rule => {}
@@ -188,8 +191,11 @@ impl<'d> Checker<'d, '_> {
                 }
                 BlockKind::List { items, .. } => items.iter().for_each(|item| self.blocks(item)),
                 BlockKind::Table { head, rows, .. } => {
-                    for cell in head.iter().chain(rows.iter().flatten()) {
-                        self.inlines(cell, block.line);
+                    for row in std::iter::once(head).chain(rows) {
+                        self.attrs(&row.attrs, row.line);
+                        for cell in &row.cells {
+                            self.inlines(cell, row.line);
+                        }
                     }
                 }
                 BlockKind::Code { .. } | BlockKind::Rule => {}
@@ -354,7 +360,8 @@ impl<'d> Checker<'d, '_> {
                             Some(text_of(content).contains(quote))
                         }
                         BlockKind::Table { head, rows, .. } => {
-                            let mut cells = head.iter().chain(rows.iter().flatten());
+                            let rows = std::iter::once(head).chain(rows);
+                            let mut cells = rows.flat_map(|row| &row.cells);
                             Some(cells.any(|cell| text_of(cell).contains(quote)))
                         }
                         _ => None,
@@ -580,8 +587,8 @@ mod tests {
             codes(body, ""),
             [
                 ("duplicate-id", 6),
-                ("duplicate-id", 8),
-                ("unknown-id", 8),
+                ("duplicate-id", 10),
+                ("unknown-id", 10),
                 ("relative-link", 12)
             ]
         );

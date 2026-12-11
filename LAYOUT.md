@@ -83,7 +83,7 @@ Style applies to a tree of elements built from the body.
 
 Three inline directives are form fields, and their elements are `field`, `check` and `choice` (section 5.1).
 
-An element takes its id and classes from its attribute block. A directive of any kind may not use the name of another element in this table (`reserved-name`).
+An element takes its id and classes from its attribute block, and a table row from the block that ends it. A directive of any kind may not use the name of another element in this table (`reserved-name`).
 
 Every element has a fixed role: `em`, `strong`, `code`, `a`, `img` and the element of an inline directive are inline, and every other element is a block. There is no `display` property. One name may serve a directive and an inline directive. A selector with that name matches both, and each takes from the rule the properties that apply to its role.
 
@@ -203,6 +203,7 @@ Borders are drawn inside the box's border area. Backgrounds cover the content an
 Every element with an id has an anchor: the point on a page where the element starts. A viewer goes there when a link to `#id` is followed, and a page reference (section 8.4) gives the label of the page it is on.
 
 - **Blocks:** the anchor is the top corner of the block's border box, on its start side, on the page where the box starts.
+- **Table rows:** the anchor is the top corner of the row, on its start side.
 - **Inline elements:** the anchor is at the top of the line that holds the element's first character, at the start edge of the content area of the block or cell the line is in. An element with no content takes the character after it in the block. If no character is after it, its anchor is on the block's last line.
 - **No text:** in a block whose only content is inline elements with no content, the anchors are where the top of the block's first line would be.
 

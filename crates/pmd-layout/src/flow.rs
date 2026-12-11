@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::mem::take;
 use std::ops::Range;
 
-use pmd_parser::{Align, Attrs, Block, BlockKind, Document, Error, Inline};
+use pmd_parser::{Align, Attrs, Block, BlockKind, Document, Error, Inline, TableRow};
 use pmd_style::{
     Border, Break, Cascade, Direction, Element, ListStyle, PageLabel, Rgb, Size, Style, TextAlign,
     Units, div_round,
@@ -934,30 +934,29 @@ impl<'a> Flow<'a> {
         style: &Style,
         area: Area,
         align: &[Align],
-        head: &[Vec<Inline>],
-        body: &[Vec<Vec<Inline>>],
+        head: &TableRow,
+        body: &[TableRow],
     ) -> Result<(), Error> {
         if style.direction == Direction::Rtl {
             return Err(not_implemented(line, "right-to-left blocks"));
         }
         let limit = content_width(style, area);
 
-        // The header is on the table's first line and the delimiter row on its second.
-        let source = std::iter::once((line, "th", head)).chain(
-            body.iter()
-                .enumerate()
-                .map(|(i, row)| (line + 2 + i, "td", row.as_slice())),
-        );
-        let mut grid: Vec<(usize, Style, Vec<Cell>)> = Vec::with_capacity(body.len() + 1);
-        for (row_line, name, cells) in source {
-            let row_style = self.cascade.enter(plain("tr"));
-            let mut row = Vec::with_capacity(cells.len());
-            for (column, inlines) in cells.iter().enumerate() {
+        let source = std::iter::once(("th", head)).chain(body.iter().map(|row| ("td", row)));
+        let mut grid: Vec<(&TableRow, Style, Vec<Cell>)> = Vec::with_capacity(body.len() + 1);
+        for (name, source) in source {
+            let row_style = self.cascade.enter(Element {
+                name: "tr",
+                id: source.attrs.id.as_deref(),
+                classes: &source.attrs.classes,
+            });
+            let mut row = Vec::with_capacity(source.cells.len());
+            for (column, inlines) in source.cells.iter().enumerate() {
                 let align = align.get(column).copied().unwrap_or(Align::None);
-                row.push(self.cell(row_line, name, align, inlines, limit)?);
+                row.push(self.cell(source.line, name, align, inlines, limit)?);
             }
             self.cascade.leave();
-            grid.push((row_line, row_style, row));
+            grid.push((source, row_style, row));
         }
 
         let columns = align.len();
@@ -984,8 +983,8 @@ impl<'a> Flow<'a> {
         sized.width = Size::Length(widths.iter().sum());
         self.boxed(line, &sized, area, |flow, inner| {
             let mut header = None;
-            for (index, (row_line, row_style, cells)) in grid.iter().enumerate() {
-                let fail = |(code, message): Problem| Error::new(*row_line, code, message);
+            for (index, (source, row_style, cells)) in grid.iter().enumerate() {
+                let fail = |(code, message): Problem| Error::new(source.line, code, message);
                 let mut height = 0;
                 let mut laid = Vec::with_capacity(cells.len());
                 let mut x = inner.x;
@@ -1006,6 +1005,14 @@ impl<'a> Flow<'a> {
 
                 // Every cell is as tall as the row. Boxes go under all the text.
                 let mut items = Vec::new();
+                if let Some(id) = &source.attrs.id {
+                    // Section 4.1: a row's anchor is its top start corner.
+                    items.push(Item::Anchor {
+                        x: inner.x,
+                        y: 0,
+                        id: id.clone(),
+                    });
+                }
                 paint_box(
                     &mut items,
                     (inner.x, inner.width),

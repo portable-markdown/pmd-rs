@@ -195,8 +195,8 @@ pub enum BlockKind {
     },
     Table {
         align: Vec<Align>,
-        head: Vec<Vec<Inline>>,
-        rows: Vec<Vec<Vec<Inline>>>,
+        head: TableRow,
+        rows: Vec<TableRow>,
     },
     Rule,
     /// A leaf directive (`:: name`) has no children.
@@ -205,6 +205,16 @@ pub enum BlockKind {
         attrs: Attrs,
         children: Vec<Block>,
     },
+}
+
+/// One row of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableRow {
+    /// 1-based line in the file.
+    pub line: usize,
+    /// The attribute block after the row's last pipe.
+    pub attrs: Attrs,
+    pub cells: Vec<Vec<Inline>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

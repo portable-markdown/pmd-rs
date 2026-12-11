@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::ast::{Align, Attrs, Block, BlockKind, Document, Encoding, Inline};
+use crate::ast::{Align, Attrs, Block, BlockKind, Document, Encoding, Inline, TableRow};
 
 /// Serializes a document as compact JSON. Assets are listed without their data.
 pub fn to_json(doc: &Document<'_>) -> String {
@@ -163,9 +163,9 @@ fn block(s: &mut String, b: &Block) {
                 )
             });
             s.push_str(",\"head\":");
-            list(s, head, |s, cell| inlines(s, cell));
+            table_row(s, head);
             s.push_str(",\"rows\":");
-            list(s, rows, |s, row| list(s, row, |s, cell| inlines(s, cell)));
+            list(s, rows, table_row);
         }
         BlockKind::Rule => s.push_str("\"rule\""),
         BlockKind::Directive {
@@ -180,6 +180,14 @@ fn block(s: &mut String, b: &Block) {
             blocks(s, children);
         }
     }
+    s.push('}');
+}
+
+fn table_row(s: &mut String, row: &TableRow) {
+    let _ = write!(s, "{{\"line\":{}", row.line);
+    attributes(s, &row.attrs);
+    s.push_str(",\"cells\":");
+    list(s, &row.cells, |s, cell| inlines(s, cell));
     s.push('}');
 }
 

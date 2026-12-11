@@ -23,7 +23,7 @@ mod text;
 
 pub use ast::{
     Align, Asset, Attrs, Block, BlockKind, Comment, Comments, Document, Encoding, Form, Inline,
-    Raw, Signature,
+    Raw, Signature, TableRow,
 };
 pub use check::check;
 pub use container::parse;

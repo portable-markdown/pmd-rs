@@ -540,6 +540,21 @@ fn cells_have_boxes_as_tall_as_their_row() {
 }
 
 #[test]
+fn a_row_takes_its_id_and_classes_from_the_block_that_ends_it() {
+    let layout = lay(
+        "| a |\n|:--|\n| b |\n| c | {#sum .total}\n\nsee [the sum](#sum)",
+        "th, td { padding: 0; } tr.total { background-color: #eeeeee; }",
+    );
+    let grey = |rect: &(i64, i64, i64, i64, [u8; 3])| rect.4 == [0xee; 3];
+    let backgrounds: Vec<_> = coloured(&layout).into_iter().filter(grey).collect();
+    assert_eq!(backgrounds.len(), 1);
+    let (x, y, ..) = backgrounds[0];
+    assert_eq!(x, run(&layout, "c").x);
+    // The row's anchor is its top start corner, where its background starts.
+    assert_eq!(anchors(&layout), [(0, x, y, "sum")]);
+}
+
+#[test]
 fn a_table_cut_by_a_page_repeats_its_header() {
     let rows: String = (0..60).map(|i| format!("| row{i} | x |\n")).collect();
     let layout = lay(&format!("| Head | y |\n|:--|:--|\n{rows}"), "");
