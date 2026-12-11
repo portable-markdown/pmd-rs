@@ -1,0 +1,11 @@
+%PMD-0.1
+%PMD:meta
+title: Invalid sample
+%PMD:body
+::: table
+:: column {name=qty type=number decimals=12}
+| Qty |
+|--|
+| 3 |
+:::
+%PMD:end

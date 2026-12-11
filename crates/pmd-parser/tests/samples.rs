@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use pmd_parser::{BlockKind, Encoding, check, parse, to_json};
+use pmd_parser::{BlockKind, ColumnKind, Encoding, Table, check, parse, to_json};
 
 fn samples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples")
@@ -110,6 +110,50 @@ fn report_sample_is_valid() {
     assert!(json.contains(r#""type":"directive","name":"figure","id":"fig-revenue""#));
 }
 
+#[test]
+fn invoice_sample_is_valid_and_its_numbers_can_be_read() {
+    let src = fs::read_to_string(samples().join("invoice.pmd")).unwrap();
+    let doc = parse(&src).unwrap();
+    assert_eq!(check(&doc), []);
+
+    let BlockKind::Directive {
+        attrs, children, ..
+    } = &doc.body[3].kind
+    else {
+        panic!("the fourth block is the table of order lines")
+    };
+    let table = Table::read(doc.body[3].line, attrs, children).unwrap();
+    let names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
+    assert_eq!(
+        names,
+        [Some("item"), Some("qty"), Some("price"), Some("net")]
+    );
+    assert_eq!(table.columns[3].kind, ColumnKind::Number { decimals: 2 });
+    assert_eq!(table.columns[3].unit, Some("EUR"));
+    // A typed cell is read as it is written, with no parsing of what is shown.
+    let net = &table.columns[3];
+    let nets: Vec<_> = table
+        .rows
+        .iter()
+        .map(|row| net.number(&row.cells[3]))
+        .collect();
+    assert_eq!(nets[0], Some("5400.00"));
+    assert_eq!(nets.last(), Some(&Some("8127.64")));
+    // The label of a total takes the places of the quantity and the price.
+    let spans = table.spans().unwrap().expect("the table has joined cells");
+    let total = spans.rows.last().unwrap();
+    assert_eq!(
+        (total[0].columns, total[1].columns, total[3].columns),
+        (3, 0, 1)
+    );
+
+    // A total that does not follow from the lines is caught.
+    let wrong = src.replace("|  8127.64 |", "|  8127.65 |");
+    let errors = check(&parse(&wrong).unwrap());
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, "wrong-value");
+}
+
 /// Each file in `samples/invalid` is named after the error it must produce.
 #[test]
 fn invalid_samples_fail_with_the_error_in_their_name() {
@@ -125,5 +169,5 @@ fn invalid_samples_fail_with_the_error_in_their_name() {
         assert_eq!(codes, [expected], "{}", path.display());
         seen += 1;
     }
-    assert!(seen >= 12, "only {seen} invalid samples found");
+    assert!(seen >= 16, "only {seen} invalid samples found");
 }

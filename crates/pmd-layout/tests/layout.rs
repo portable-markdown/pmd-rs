@@ -103,6 +103,11 @@ fn form_matches_the_recorded_layout() {
 }
 
 #[test]
+fn invoice_matches_the_recorded_layout() {
+    matches_the_recorded_layout("invoice");
+}
+
+#[test]
 fn layout_is_repeatable_down_to_the_glyph() {
     let src = article();
     let first = try_layout(&src).unwrap();
