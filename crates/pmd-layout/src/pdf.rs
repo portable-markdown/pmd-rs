@@ -7,6 +7,8 @@
 //! searched and copied from.
 //! JPEG and PNG images are written as they are, and the shapes of an SVG
 //! image are drawn: see `drawing.rs` for the part of SVG that is read.
+//! Links work: one to an id goes to the place of that id, and one to a URL
+//! opens it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -790,6 +792,32 @@ fn write_image(objects: &mut Objects, image: &crate::Image) -> Result<usize, Err
     }
 }
 
+/// What a link does in a PDF: it goes to a place of the file that has a
+/// name, or it opens a URL. A link to an asset does nothing.
+fn link_action(target: &str) -> Option<String> {
+    if let Some(id) = target.strip_prefix('#') {
+        return Some(format!("/Dest {}", text_string(id)));
+    }
+    if target.starts_with("asset:") {
+        return None;
+    }
+    // A URL is written in ASCII, with any other byte as its number.
+    let mut url = String::with_capacity(target.len());
+    for byte in target.bytes() {
+        match byte {
+            b'(' | b')' | b'\\' => {
+                url.push('\\');
+                url.push(char::from(byte));
+            }
+            0x21..=0x7e => url.push(char::from(byte)),
+            _ => {
+                let _ = write!(url, "%{byte:02X}");
+            }
+        }
+    }
+    Some(format!("/A << /S /URI /URI ({url}) >>"))
+}
+
 /// A date of the meta section as PDF writes dates.
 fn pdf_date(date: &str) -> String {
     let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
@@ -844,6 +872,7 @@ impl Layout {
         let mut places: BTreeMap<&str, String> = BTreeMap::new();
         for items in &self.pages {
             let page = objects.reserve();
+            let mut links = String::new();
             let mut content = Content {
                 out: String::new(),
                 height: self.page.height,
@@ -879,16 +908,41 @@ impl Layout {
                         let place = format!("[{page} 0 R /XYZ {} {top} null]", pt(*x));
                         places.entry(id).or_insert(place);
                     }
-                    Item::Comment { .. } | Item::Field { .. } | Item::Link { .. } => {}
+                    Item::Link {
+                        x,
+                        y,
+                        width,
+                        height,
+                        target,
+                    } => {
+                        let Some(action) = link_action(target) else {
+                            continue;
+                        };
+                        let (top, bottom) =
+                            (self.page.height - *y, self.page.height - *y - *height);
+                        let link = objects.add(format!(
+                            "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
+                            pt(*x),
+                            pt(bottom),
+                            pt(*x + *width),
+                            pt(top)
+                        ));
+                        let _ = write!(links, "{link} 0 R ");
+                    }
+                    Item::Comment { .. } | Item::Field { .. } => {}
                 }
             }
             content.text(false);
             let stream = objects.packed("", content.out.trim_end().as_bytes());
+            let links = match links.is_empty() {
+                true => links,
+                false => format!(" /Annots [{links}]"),
+            };
             objects.set(
                 page,
                 format!(
                     "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {} {}] \
-                     /Resources {resources} 0 R /Contents {stream} 0 R >>",
+                     /Resources {resources} 0 R /Contents {stream} 0 R{links} >>",
                     pt(self.page.width),
                     pt(self.page.height)
                 ),
@@ -1350,6 +1404,20 @@ mod tests {
             "{shapes}"
         );
         assert!(shapes.ends_with("h\nf\nQ\nQ"), "{shapes}");
+    }
+
+    #[test]
+    fn a_link_goes_to_a_place_of_the_file_or_opens_a_url() {
+        assert_eq!(link_action("#total").unwrap(), "/Dest (total)");
+        assert_eq!(
+            link_action("#caf\u{e9}").unwrap(),
+            "/Dest <FEFF00630061006600E9>"
+        );
+        assert_eq!(
+            link_action("https://example.org/a (b)?q=caf\u{e9}").unwrap(),
+            "/A << /S /URI /URI (https://example.org/a%20\\(b\\)?q=caf%C3%A9) >>"
+        );
+        assert_eq!(link_action("asset:chart"), None);
     }
 
     #[test]

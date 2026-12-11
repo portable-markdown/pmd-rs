@@ -157,9 +157,9 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
     let doc = pmd_parser::parse(&src).unwrap();
     let laid = layout(&doc).unwrap();
     let pdf = laid.pdf(&doc).unwrap();
-    // The catalogue, the pages, the information, the resources, a page and
-    // its content, and five objects for each of three fonts.
-    assert_eq!(pdf_objects(&pdf), 4 + 2 + 3 * 5);
+    // The catalogue, the pages, the information, the resources, a page with
+    // its content and its one link, and five objects for each of three fonts.
+    assert_eq!(pdf_objects(&pdf), 4 + 3 + 3 * 5);
     for part in [
         "/Type /Pages /Count 1 ",
         "/MediaBox [0 0 595.276 841.89]",
@@ -176,6 +176,9 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
         // The ids of the document are places that a link to the PDF can name.
         "(order) [",
         "(total) [",
+        // The link at the foot of the page leads to its top.
+        "/Subtype /Link /Rect [",
+        "/Dest (top) >>",
     ] {
         assert!(find_in(&pdf, part).is_some(), "{part}");
     }
@@ -264,6 +267,26 @@ fn a_link_has_a_place_on_every_line_it_is_on() {
     assert_eq!(pmd_parser::check(&doc), []);
     let painted = pmd_layout::paint(&doc).unwrap();
     assert_eq!(links(&painted.pages[0]), links(&lay(body, "").pages[0]));
+}
+
+#[test]
+fn a_pdf_has_the_links_of_its_pages() {
+    let src = document(
+        "# Top {#top}\n\nSee [the site](https://example.org/a) and [the top](#top).",
+        "",
+    );
+    let doc = pmd_parser::parse(&src).unwrap();
+    let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
+    pdf_objects(&pdf);
+    for part in [
+        " /Annots [",
+        "/Subtype /Link /Rect [",
+        "/Border [0 0 0] /A << /S /URI /URI (https://example.org/a) >>",
+        "/Border [0 0 0] /Dest (top) >>",
+        "(top) [",
+    ] {
+        assert!(find_in(&pdf, part).is_some(), "{part}");
+    }
 }
 
 #[test]
