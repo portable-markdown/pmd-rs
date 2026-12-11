@@ -1,4 +1,4 @@
-use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow};
+use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
 use crate::error::Error;
 use crate::inline::parse_inlines;
@@ -116,7 +116,10 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
                         format!("`{name}` directive is never closed"),
                     )
                 })?;
-                let children = parse_blocks(&lines[i + 1..close], depth + 1)?;
+                let mut children = parse_blocks(&lines[i + 1..close], depth + 1)?;
+                if name == "table" {
+                    children.iter_mut().for_each(join_cells);
+                }
                 i = close + 1;
                 BlockKind::Directive {
                     name,
@@ -459,7 +462,27 @@ fn cell(text: &str) -> Cell {
         [Inline::Text(read)] => read == text,
         _ => false,
     };
-    Cell { content, plain }
+    Cell {
+        content,
+        plain,
+        join: None,
+    }
+}
+
+/// In a `table` directive, a cell that holds only `<` or `^` joins the cell
+/// before it or above it: section 3.5 of `SPEC.md`.
+fn join_cells(block: &mut Block) {
+    let BlockKind::Table { head, rows, .. } = &mut block.kind else {
+        return;
+    };
+    for cell in head.iter_mut().chain(rows).flat_map(|row| &mut row.cells) {
+        cell.join = match cell.text() {
+            Some("<") => Some(Join::Before),
+            Some("^") => Some(Join::Above),
+            _ => continue,
+        };
+        cell.content.clear();
+    }
 }
 
 fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), Error> {

@@ -255,6 +255,29 @@ A column's type holds for its cells in the rows below the delimiter row. Header 
 
 A number or a date is written as plain text: no emphasis around it and no escapes in it. A program can therefore read a typed column from the rows as they are written, and two tables with the same numbers have the same bytes. What a number looks like on the page, such as its decimal mark, is a matter of style (`LAYOUT.md`).
 
+#### Joined cells
+
+A cell can take the room of several places of the table, across columns, down rows, or both. Each of the other places it takes holds only `<`, which joins the cell before it in its row, or only `^`, which joins the cell above it in its column.
+
+```
+::: table {header-columns=1}
+| Region | 2025 | <   | 2026 | <   |
+| ^      | Net  | VAT | Net  | VAT |
+|:--|--:|--:|--:|--:|
+| North  | 120  | 26  | 140  | 31  |
+| South  | 80   | 18  | no figures | < |
+:::
+```
+
+Here `Region` is two rows tall, each year is two columns wide, and so is `no figures`.
+
+- **Where:** only in the table of a `table` directive. In a table with no directive around it, a cell that holds `<` or `^` holds that text.
+- **As text:** in a `table` directive, a cell that is to show `<` or `^` and nothing else is written with an escape: `\<` or `\^`.
+- **Chains:** a place that joins a place which itself joins a cell belongs to that cell. A cell two columns wide and two rows tall has `<` after it, and below it a `^` followed by a `<` or by another `^`.
+- **Shape:** the places of a cell make a rectangle with the cell in its first row and first column (`bad-table`). A `<` is never the first cell of a row (`bad-table`).
+- **Header rows:** no cell is partly in the header rows and partly below them. A `^` is neither in the first header row nor in the first row below the delimiter row (`bad-table`).
+- **Types and formulas:** a place that joins a cell holds no text, no number and no date. A formula reads it as an empty cell, and a column's formula is not about it. A cell that takes several columns is held to the type of the first of them, and takes its alignment and classes from that column's line.
+
 #### Formulas
 
 A formula says how a number follows from other numbers of its table. The number is still written in its cell, so a program that shows the document works nothing out. The formula is a claim about the number, and a checker confirms it: a cell that does not hold what its formula gives is an error (`wrong-value`).
@@ -332,7 +355,7 @@ A file that parses is valid when all of these also hold:
 - **Fields:** every `field`, `check` and `choice` inline directive has a `name` and no content, and a `choice` has a `value`. A name belongs to one `field`, to one `check`, or to the `choice`s of one group, whose values all differ (`bad-field`).
 - **Form:** every entry of the form section names a field of the body, and no name has two entries. The value of a check is `yes` or `no`, and the value of a group of choices is the `value` of one of them (`bad-form`).
 - **Comments:** the comments section follows the rules of section 2.4: only `comment` directives, each with a `by`, a `date` that is a date, an `at` that names a line where a block starts, a `quote` that is in that block's text, and a `re` that names another comment (`bad-comment`). Links and images in a comment are checked as those of the body are.
-- **Tables:** every `table` directive follows the rules of section 3.5: what it holds and how its rows are named (`bad-table`), its `column` lines (`bad-column`) and the cells of its typed columns (`bad-cell`).
+- **Tables:** every `table` directive follows the rules of section 3.5: what it holds, how its rows are named and how its cells are joined (`bad-table`), its `column` lines (`bad-column`) and the cells of its typed columns (`bad-cell`).
 - **Formulas:** every formula follows the grammar of section 3.5 and names cells its table has (`bad-formula`), and every cell that a formula is about holds what the formula gives (`wrong-value`).
 - **Page references:** every `page` inline directive has an `of` attribute and no content (`bad-directive`), and its `of` names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).

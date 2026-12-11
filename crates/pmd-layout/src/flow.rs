@@ -8,7 +8,8 @@ use std::mem::take;
 use std::ops::Range;
 
 use pmd_parser::{
-    Align, Attrs, Block, BlockKind, Caption, ColumnKind, Document, Error, Inline, Table, TableRow,
+    Align, Attrs, Block, BlockKind, Caption, ColumnKind, Document, Error, Inline, Span, Table,
+    TableRow,
 };
 use pmd_style::{
     Border, Break, Cascade, Direction, Element, ListStyle, PageLabel, Rgb, Sides, Size, Style,
@@ -158,6 +159,28 @@ struct Cell {
     /// The least and the greatest width the cell wants, with its padding and borders.
     min: Units,
     max: Units,
+    /// How many columns and rows the cell takes.
+    columns: usize,
+    rows: usize,
+}
+
+/// What a cell covers when no other is joined to it.
+const ALONE: Span = Span {
+    columns: 1,
+    rows: 1,
+};
+
+/// Section 7.2: makes the columns of a cell that takes several of them at
+/// least `needed` wide together. What is missing is shared equally.
+fn widen(widths: &mut [Units], needed: Units) {
+    let missing = needed - widths.iter().sum::<Units>();
+    if missing <= 0 || widths.is_empty() {
+        return;
+    }
+    let count = widths.len() as Units;
+    for (index, width) in widths.iter_mut().enumerate() {
+        *width += missing / count + Units::from((index as Units) < missing % count);
+    }
 }
 
 /// Lays the body out as one continuous column of rows.
@@ -975,6 +998,8 @@ impl<'a> Flow<'a> {
             max: max.max(min) + start + end,
             style,
             text,
+            columns: 1,
+            rows: 1,
         })
     }
 
@@ -1014,11 +1039,18 @@ impl<'a> Flow<'a> {
         }
         let limit = content_width(style, area);
 
+        // What each cell covers, row by row, if any cell is joined to another.
+        let spans = table.spans()?;
+        let rows = spans.iter().flat_map(|spans| {
+            let rows = spans.head.iter().chain(&spans.rows);
+            rows.map(Vec::as_slice)
+        });
+        let spans: Vec<&[Span]> = rows.collect();
         let source = head.iter().map(|row| ("th", row));
         let source = source.chain(body.iter().map(|row| ("td", row)));
-        let mut grid: Vec<(&TableRow, Style, Vec<Cell>)> =
+        let mut grid: Vec<(&TableRow, Style, Vec<Option<Cell>>)> =
             Vec::with_capacity(head.len() + body.len());
-        for (name, source) in source {
+        for (index, (name, source)) in source.enumerate() {
             let row_style = self.cascade.enter(Element {
                 name: "tr",
                 id: source.attrs.id.as_deref(),
@@ -1026,6 +1058,12 @@ impl<'a> Flow<'a> {
             });
             let mut row = Vec::with_capacity(source.cells.len());
             for (column, cell) in source.cells.iter().enumerate() {
+                let span = spans.get(index).map_or(ALONE, |row| row[column]);
+                if span.columns == 0 {
+                    // The place is part of another cell.
+                    row.push(None);
+                    continue;
+                }
                 let declared = table.columns.get(column);
                 // A column of numbers aligns to the end unless the rows say otherwise.
                 let align = match (align[column], declared.map(|column| column.kind)) {
@@ -1045,22 +1083,36 @@ impl<'a> Flow<'a> {
                 let number = declared
                     .filter(|_| name == "td")
                     .and_then(|column| column.number(cell));
-                row.push(self.cell(source.line, element, align, &cell.content, number, limit)?);
+                let mut cell =
+                    self.cell(source.line, element, align, &cell.content, number, limit)?;
+                (cell.columns, cell.rows) = (span.columns as usize, span.rows as usize);
+                row.push(Some(cell));
             }
             self.cascade.leave();
             grid.push((source, row_style, row));
         }
 
+        // Cells of one column say what it wants. Cells of several then widen
+        // their columns, in the order of the rows.
         let columns = align.len();
-        let widest = |pick: fn(&Cell) -> Units| -> Vec<Units> {
-            (0..columns)
-                .map(|column| {
-                    let cells = grid.iter().filter_map(|(_, _, row)| row.get(column));
-                    cells.map(pick).max().unwrap_or(0)
-                })
-                .collect()
+        let (mut min, mut max) = (vec![0; columns], vec![0; columns]);
+        let cells = || {
+            let rows = grid.iter().flat_map(|(_, _, row)| row.iter().enumerate());
+            rows.filter_map(|(column, cell)| Some((column, cell.as_ref()?)))
         };
-        let (min, max) = (widest(|cell| cell.min), widest(|cell| cell.max));
+        for (column, cell) in cells().filter(|(_, cell)| cell.columns == 1) {
+            min[column] = min[column].max(cell.min);
+            max[column] = max[column].max(cell.max);
+        }
+        for (column, cell) in cells().filter(|(_, cell)| cell.columns > 1) {
+            widen(&mut min[column..column + cell.columns], cell.min);
+        }
+        for (min, max) in min.iter().zip(&mut max) {
+            *max = (*max).max(*min);
+        }
+        for (column, cell) in cells().filter(|(_, cell)| cell.columns > 1) {
+            widen(&mut max[column..column + cell.columns], cell.max);
+        }
         let (widths, overfull) = column_widths(&min, &max, limit, style.width != Size::Auto);
         if overfull {
             self.warnings.push(Error::new(
@@ -1120,33 +1172,79 @@ impl<'a> Flow<'a> {
         style: &Style,
         area: Area,
         header_rows: usize,
-        grid: &[(&TableRow, Style, Vec<Cell>)],
+        grid: &[(&TableRow, Style, Vec<Option<Cell>>)],
         widths: &[Units],
     ) -> Result<(), Error> {
         self.boxed(line, style, area, |flow, inner| {
-            let first = flow.rows.len();
-            let header = first..first + header_rows;
-            for (index, (source, row_style, cells)) in grid.iter().enumerate() {
+            // Each cell's lines, and the height of each row. A cell of one row
+            // makes its row as tall as it is. A cell of several rows then
+            // makes the last of them taller, if they are not tall enough.
+            struct Laid {
+                x: Units,
+                width: Units,
+                top: Units,
+                height: Units,
+                block: text::TextBlock,
+            }
+            let mut heights = vec![0; grid.len()];
+            let mut laid: Vec<Vec<Option<Laid>>> = Vec::with_capacity(grid.len());
+            // The cells that end in each row, by the row and the column they start in.
+            let mut ending: Vec<Vec<(usize, usize)>> = vec![Vec::new(); grid.len()];
+            // Whether a cell takes both this row and the one before it.
+            let mut tied = vec![false; grid.len()];
+            for (index, (source, _, cells)) in grid.iter().enumerate() {
                 let fail = |(code, message): Problem| Error::new(source.line, code, message);
-                let mut height = 0;
-                let mut laid = Vec::with_capacity(cells.len());
+                let mut row = Vec::with_capacity(cells.len());
                 let mut x = inner.x;
-                for (cell, &width) in cells.iter().zip(widths) {
+                for (column, cell) in cells.iter().enumerate() {
+                    let start = x;
+                    x += widths[column];
+                    let Some(cell) = cell else {
+                        row.push(None);
+                        continue;
+                    };
                     let style = &cell.style;
-                    let (start, end) = edges(style);
+                    let width: Units = widths[column..column + cell.columns].iter().sum();
+                    let (before, after) = edges(style);
                     let top = width_of(style.border.top) + style.padding.top;
                     let bottom = style.padding.bottom + width_of(style.border.bottom);
                     let block = cell
                         .text
-                        .layout(style, x + start, width - start - end, flow.fonts)
+                        .layout(style, start + before, width - before - after, flow.fonts)
                         .map_err(fail)?;
                     let content: Units = block.lines.iter().map(|line| line.height).sum();
-                    height = height.max(top + content + bottom);
-                    laid.push((x, width, top, block));
-                    x += width;
+                    let height = top + content + bottom;
+                    if cell.rows == 1 {
+                        heights[index] = heights[index].max(height);
+                    }
+                    let last = index + cell.rows - 1;
+                    ending[last].push((index, column));
+                    tied[index + 1..=last].fill(true);
+                    row.push(Some(Laid {
+                        x: start,
+                        width,
+                        top,
+                        height,
+                        block,
+                    }));
                 }
+                laid.push(row);
+            }
+            for (last, cells) in ending.iter_mut().enumerate() {
+                cells.sort_by_key(|&(_, column)| column);
+                for &(first, column) in cells.iter().filter(|&&(first, _)| first < last) {
+                    let needed = laid[first][column].as_ref().map_or(0, |cell| cell.height);
+                    let have: Units = heights[first..=last].iter().sum();
+                    heights[last] += (needed - have).max(0);
+                }
+            }
 
-                // Every cell is as tall as the row. Boxes go under all the text.
+            let first = flow.rows.len();
+            let header = first..first + header_rows;
+            for (index, (source, row_style, _)) in grid.iter().enumerate() {
+                let height = heights[index];
+                // A cell is painted with the last of its rows, over the rows
+                // above that one. Boxes go under all the text.
                 let mut items = Vec::new();
                 if let Some(id) = &source.attrs.id {
                     // Section 4.1: a row's anchor is its top start corner.
@@ -1163,19 +1261,26 @@ impl<'a> Flow<'a> {
                     row_style.background,
                     Borders::default(),
                 );
-                for (cell, &(x, width, _, _)) in cells.iter().zip(&laid) {
-                    let style = &cell.style;
+                let above = |first: usize| -> Units { heights[first..index].iter().sum() };
+                for &(first, column) in &ending[index] {
+                    let (Some(cell), Some(place)) = (&grid[first].2[column], &laid[first][column])
+                    else {
+                        continue;
+                    };
                     paint_box(
                         &mut items,
-                        (x, width),
-                        (0, height),
-                        style.background,
-                        Borders::of(style),
+                        (place.x, place.width),
+                        (-above(first), height),
+                        cell.style.background,
+                        Borders::of(&cell.style),
                     );
                 }
-                for (_, _, top, block) in laid {
-                    let mut y = top;
-                    for line in block.lines {
+                for &(first, column) in &ending[index] {
+                    let Some(place) = laid[first][column].take() else {
+                        continue;
+                    };
+                    let mut y = place.top - above(first);
+                    for line in place.block.lines {
                         for mut item in line.items {
                             item.shift_down(y);
                             items.push(item);
@@ -1184,9 +1289,9 @@ impl<'a> Flow<'a> {
                     }
                 }
 
-                // A cut may fall between rows, but not between the header rows
-                // or between the last of them and the row after it.
-                let inside = (index > 0).then_some(index > header_rows);
+                // A cut may fall between rows, but not between the header rows,
+                // between the last of them and the row after it, or inside a cell.
+                let inside = (index > 0).then_some(index > header_rows && !tied[index]);
                 let row = flow.emit(height, items, inside);
                 if header.contains(&row) {
                     flow.rows[row].header = true;

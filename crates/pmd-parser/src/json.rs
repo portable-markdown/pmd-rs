@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::ast::{Align, Attrs, Block, BlockKind, Document, Encoding, Inline, TableRow};
+use crate::ast::{Align, Attrs, Block, BlockKind, Document, Encoding, Inline, Join, TableRow};
 
 /// Serializes a document as compact JSON. Assets are listed without their data.
 pub fn to_json(doc: &Document<'_>) -> String {
@@ -187,7 +187,11 @@ fn table_row(s: &mut String, row: &TableRow) {
     let _ = write!(s, "{{\"line\":{}", row.line);
     attributes(s, &row.attrs);
     s.push_str(",\"cells\":");
-    list(s, &row.cells, |s, cell| inlines(s, &cell.content));
+    list(s, &row.cells, |s, cell| match cell.join {
+        Some(Join::Before) => s.push_str("{\"join\":\"before\"}"),
+        Some(Join::Above) => s.push_str("{\"join\":\"above\"}"),
+        None => inlines(s, &cell.content),
+    });
     s.push('}');
 }
 
@@ -242,6 +246,14 @@ fn inline(s: &mut String, i: &Inline) {
 #[cfg(test)]
 mod tests {
     use crate::{parse, to_json};
+
+    #[test]
+    fn a_joined_place_says_which_cell_it_joins() {
+        let src = "%PMD-0.1\n%PMD:meta\n%PMD:body\n::: table\n| a | < |\n|--|--|\n| b | c |\n| ^ | \\^ |\n:::\n%PMD:end\n";
+        let json = to_json(&parse(src).unwrap());
+        assert!(json.contains(r#""cells":[[{"type":"text","text":"a"}],{"join":"before"}]"#));
+        assert!(json.contains(r#""cells":[{"join":"above"},[{"type":"text","text":"^"}]]"#));
+    }
 
     #[test]
     fn serializes_structure_and_escapes_strings() {

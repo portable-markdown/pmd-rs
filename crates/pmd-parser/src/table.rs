@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow};
+use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, Join, TableRow};
 use crate::check::is_date;
 use crate::error::Error;
 use crate::formula::{Formula, Input, Names, Source, Stop};
@@ -245,6 +245,9 @@ impl<'d> Table<'d> {
     /// Checks the cells of the rows below the header against their columns,
     /// and against the formulas of the columns and of the rows.
     pub(crate) fn check(&self, errors: &mut Vec<Error>) {
+        if let Err(error) = self.spans() {
+            errors.push(error);
+        }
         self.check_types(errors);
         self.check_formulas(errors);
     }
@@ -271,6 +274,95 @@ impl<'d> Table<'d> {
                 }
             }
         }
+    }
+}
+
+/// The columns and the rows that a cell covers. Both are zero at a place
+/// that belongs to another cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub columns: u32,
+    pub rows: u32,
+}
+
+/// What each cell of a table covers, row by row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spans {
+    pub head: Vec<Vec<Span>>,
+    pub rows: Vec<Vec<Span>>,
+}
+
+/// What each cell of `rows` covers. No cell of them joins a cell outside them.
+fn spans(rows: &[TableRow], width: usize) -> Result<Vec<Vec<Span>>, Error> {
+    let bad = |row: &TableRow, message: String| Error::new(row.line, "bad-table", message);
+    // The cell that each place belongs to, by its row and its column.
+    let mut owners: Vec<(u32, u32)> = Vec::with_capacity(rows.len() * width);
+    let mut spans = vec![
+        vec![
+            Span {
+                columns: 0,
+                rows: 0
+            };
+            width
+        ];
+        rows.len()
+    ];
+    // How many places each cell has.
+    let mut places = vec![0u64; rows.len() * width];
+    for (at, row) in rows.iter().enumerate() {
+        for (column, cell) in row.cells.iter().enumerate() {
+            let owner = match cell.join {
+                None => (at as u32, column as u32),
+                Some(Join::Before) if column == 0 => {
+                    let message = "`<` joins the cell before it, and this row starts with it";
+                    return Err(bad(row, message.into()));
+                }
+                Some(Join::Above) if at == 0 => {
+                    let message = "`^` joins the cell above it, and there is no row above \
+                        this one that it can reach";
+                    return Err(bad(row, message.into()));
+                }
+                Some(Join::Before) => owners[at * width + column - 1],
+                Some(Join::Above) => owners[(at - 1) * width + column],
+            };
+            owners.push(owner);
+            let (top, start) = (owner.0 as usize, owner.1 as usize);
+            let span = &mut spans[top][start];
+            span.columns = span.columns.max((column - start + 1) as u32);
+            span.rows = span.rows.max((at - top + 1) as u32);
+            places[top * width + start] += 1;
+        }
+    }
+    for (at, row) in rows.iter().enumerate() {
+        for (column, span) in spans[at].iter().enumerate() {
+            if u64::from(span.columns) * u64::from(span.rows) != places[at * width + column] {
+                let message = format!(
+                    "the cells joined to the cell in column {} do not make a rectangle",
+                    column + 1
+                );
+                return Err(bad(row, message));
+            }
+        }
+    }
+    Ok(spans)
+}
+
+impl Table<'_> {
+    /// What each cell covers, if any cell of the table joins another.
+    /// Header rows and the rows below them are apart: no cell is in both.
+    pub fn spans(&self) -> Result<Option<Spans>, Error> {
+        let joined = |rows: &[TableRow]| {
+            let mut cells = rows.iter().flat_map(|row| &row.cells);
+            cells.any(|cell| cell.join.is_some())
+        };
+        if !joined(self.head) && !joined(self.rows) {
+            return Ok(None);
+        }
+        let width = self.align.len();
+        Ok(Some(Spans {
+            head: spans(self.head, width)?,
+            rows: spans(self.rows, width)?,
+        }))
     }
 }
 
@@ -472,9 +564,11 @@ impl Table<'_> {
                 // A column's formula is about every other row.
                 None => {
                     for (column, formula) in by_column.iter().enumerate() {
-                        let unreadable = inputs[index * width + column] == Input::Unreadable;
+                        // A place that belongs to another cell has no value to hold.
+                        let skipped = inputs[index * width + column] == Input::Unreadable
+                            || row.cells[column].join.is_some();
                         if let (Some(formula), Some(decimals), false) =
-                            (formula, decimals[column], unreadable)
+                            (formula, decimals[column], skipped)
                         {
                             compare(formula, column, decimals);
                         }
@@ -487,6 +581,7 @@ impl Table<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::{check, parse};
 
     /// The errors of a document with this body, whose first line is line 4,
@@ -519,6 +614,104 @@ mod tests {
 | VAT 22% | | | 284.24 | {name=vat is=\"round(subtotal * 0.22, 2)\"}
 | Total | | | 1576.24 | {is=\"subtotal + vat\"}
 :::";
+
+    /// What each cell of the table in `rows` covers, as columns then rows:
+    /// the header rows, then the rows below them.
+    fn covered(rows: &str) -> Result<Vec<Vec<(u32, u32)>>, String> {
+        let src = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n::: table\n{rows}\n:::\n%PMD:end\n");
+        let doc = parse(&src).unwrap();
+        let BlockKind::Directive {
+            attrs, children, ..
+        } = &doc.body[0].kind
+        else {
+            panic!("the body is a directive");
+        };
+        let table = Table::read(4, attrs, children).unwrap();
+        let spans = table.spans().map_err(|error| {
+            assert_eq!(error.code, "bad-table");
+            format!("{}: {}", error.line, error.message)
+        })?;
+        let Spans { head, rows } = spans.expect("the table has joined cells");
+        let all = head.into_iter().chain(rows);
+        let pairs = |row: Vec<Span>| row.iter().map(|span| (span.columns, span.rows)).collect();
+        Ok(all.map(pairs).collect())
+    }
+
+    #[test]
+    fn a_cell_takes_the_places_that_join_it() {
+        let found = covered(
+            "| a | b | < | c |\n| ^ | d | e | ^ |\n|--|--|--|--|\n\
+             | f | < | < | g |\n| h | i | < | ^ |\n| ^ | ^ | ^ | j |\n| k | ^ | < | l |",
+        );
+        assert_eq!(
+            found.unwrap(),
+            [
+                [(1, 2), (2, 1), (0, 0), (1, 2)],
+                [(0, 0), (1, 1), (1, 1), (0, 0)],
+                [(3, 1), (0, 0), (0, 0), (1, 2)],
+                [(1, 2), (2, 3), (0, 0), (0, 0)],
+                [(0, 0), (0, 0), (0, 0), (1, 1)],
+                [(1, 1), (0, 0), (0, 0), (1, 1)],
+            ]
+        );
+        // A place below a wide cell may join the cell above it or the place before it.
+        let square = covered("| a | b |\n|--|--|\n| c | < |\n| ^ | < |\n| d | e |");
+        assert_eq!(square.unwrap()[1..3], [[(2, 2), (0, 0)], [(0, 0), (0, 0)]]);
+        // A table with no such place has nothing to work out.
+        let src =
+            "%PMD-0.1\n%PMD:meta\n%PMD:body\n::: table\n| a |\n|--|\n| \\< |\n:::\n%PMD:end\n";
+        let doc = parse(src).unwrap();
+        let BlockKind::Directive {
+            attrs, children, ..
+        } = &doc.body[0].kind
+        else {
+            panic!("the body is a directive");
+        };
+        assert_eq!(Table::read(4, attrs, children).unwrap().spans(), Ok(None));
+    }
+
+    #[test]
+    fn joined_places_make_a_rectangle_inside_the_header_or_below_it() {
+        let problem = |rows: &str| covered(rows).unwrap_err();
+        // Nothing is before the first cell of a row, or above the first row.
+        assert!(problem("| a | b |\n|--|--|\n| < | c |").starts_with("7: `<` joins"));
+        assert!(problem("| ^ | b |\n|--|--|\n| a | c |").starts_with("5: `^` joins"));
+        // The first row below the header rows cannot reach into them.
+        assert!(problem("| a | b |\n|--|--|\n| c | ^ |").starts_with("7: `^` joins"));
+        // An L is not a rectangle, and neither is a cell that reaches under another.
+        let l = problem("| a | b |\n|--|--|\n| c | < |\n| ^ | d |");
+        assert_eq!(
+            l,
+            "7: the cells joined to the cell in column 1 do not make a rectangle"
+        );
+        let under = problem("| a | b |\n|--|--|\n| c | < |\n| d | ^ |");
+        assert!(under.starts_with("7: the cells joined"));
+
+        // The checker says the same, and a table with no directive has no such places.
+        let joined = "| a | b |\n|--|--|\n| < | c |";
+        assert_eq!(
+            codes(&format!("::: table\n{joined}\n:::")),
+            [("bad-table", 7)]
+        );
+        assert_eq!(codes(joined), []);
+    }
+
+    #[test]
+    fn a_joined_place_holds_no_number() {
+        // The second line's net is part of the cell above it, so the column's
+        // formula is not about it. The total's label takes the places of two numbers.
+        let table = "::: table\n:: column {name=item}\n:: column {name=qty type=number}\n\
+            :: column {name=price type=number decimals=2}\n\
+            :: column {name=net type=number decimals=2 is=\"qty * price\"}\n\n\
+            | Item | Qty | Price | Net |\n|--|--|--|--|\n| Paper | 12 | 4.50 | 54.00 |\n\
+            | Free sample | 1 | 2.00 | ^ |\n\
+            | Total | < | < | 54.00 | {name=total is=\"sum(above)\"}\n:::";
+        assert_eq!(errors(table), []);
+        // A formula that reads such a place has no value.
+        let found = errors(&table.replace("sum(above)", "sum(above) + qty@total"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].2.contains("gives nothing"), "{found:?}");
+    }
 
     #[test]
     fn a_table_whose_numbers_follow_its_formulas_is_valid() {

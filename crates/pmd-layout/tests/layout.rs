@@ -1088,6 +1088,117 @@ fn a_quote_in_a_number_marks_the_number_as_it_is_shown() {
     assert_eq!(place("1,234").unwrap_err().code, "bad-comment");
 }
 
+/// The grey boxes of a layout, in the order they are painted.
+fn grey(layout: &Layout) -> Vec<(i64, i64, i64, i64)> {
+    let all = coloured(layout).into_iter();
+    let grey = all.filter(|rect| rect.4 == [0xee; 3]);
+    grey.map(|(x, y, width, height, _)| (x, y, width, height))
+        .collect()
+}
+
+const CELLS: &str = "th, td { padding: 0; } td { background-color: #eeeeee; }";
+
+#[test]
+fn a_cell_of_several_columns_is_as_wide_as_all_of_them() {
+    let plain = lay(
+        "::: table\n| aa | b | c |\n|--|--|--|\n| x | y | z |\n:::",
+        CELLS,
+    );
+    let rows = "| wide wide wide wide | < | zz |\n| x | y | z |";
+    let joined = lay(
+        &format!("::: table\n| aa | b | c |\n|--|--|--|\n{rows}\n:::"),
+        CELLS,
+    );
+    assert!(!texts(&joined).contains(&"<"), "the place holds no text");
+
+    let [wide, zz, x, y, _] = grey(&joined)[..] else {
+        panic!("four cells and a wide one");
+    };
+    assert_eq!((wide.0, wide.2), (x.0, x.2 + y.2));
+    assert_eq!(zz.0, wide.0 + wide.2);
+    assert_eq!(zz.3, wide.3);
+    // What the wide cell needs beyond its two columns is shared equally by them.
+    let before = grey(&plain);
+    let grown = (x.2 - before[0].2, y.2 - before[1].2);
+    assert!(
+        grown.1 > 0 && (0..=1).contains(&(grown.0 - grown.1)),
+        "{grown:?}"
+    );
+
+    // A wide cell that fits its columns changes nothing.
+    let rows = "| wide wide wide wide | y | z |\n| w | < | < |";
+    let fits = lay(
+        &format!("::: table\n| aa | b | c |\n|--|--|--|\n{rows}\n:::"),
+        CELLS,
+    );
+    let [first, y, z, w] = grey(&fits)[..] else {
+        panic!("three cells and a wide one");
+    };
+    assert_eq!((w.0, w.2), (first.0, first.2 + y.2 + z.2));
+}
+
+#[test]
+fn a_cell_of_several_rows_is_as_tall_as_all_of_them() {
+    let table = "| a | b |\n|--|--|\n| tall | one |\n| ^ | two |\n| x | y |\n:::";
+    let layout = lay(&format!("::: table\n{table}"), CELLS);
+    // A cell is painted with the last of its rows.
+    let [one, tall, two, x, _] = grey(&layout)[..] else {
+        panic!("five cells");
+    };
+    assert_eq!((tall.1, tall.3), (one.1, one.3 + two.3));
+    assert_eq!(tall.0 + tall.2, one.0);
+    assert_eq!(two.1, one.1 + one.3);
+    assert_eq!(x.1, two.1 + two.3);
+    assert_eq!(one.3, two.3);
+    // Its text starts at the top of the first of them.
+    assert_eq!(run(&layout, "tall").baseline, run(&layout, "one").baseline);
+
+    // If the cell needs more than its rows have, the last of them grows.
+    let style = format!("{CELLS} th {{ font-size: 40pt; }}");
+    let layout = lay(&format!("::: table {{header-columns=1}}\n{table}"), &style);
+    let [one, two, _] = grey(&layout)[..] else {
+        panic!("three cells that are not headers");
+    };
+    assert!(two.3 > one.3);
+    assert!(one.3 + two.3 >= 40_000);
+    let baseline = run(&layout, "tall").baseline;
+    assert!(one.1 < baseline && baseline < two.1 + two.3);
+}
+
+#[test]
+fn no_page_is_cut_inside_a_cell_of_several_rows() {
+    let pairs: String = (0..40)
+        .map(|i| format!("| pair{i} | a{i} |\n| ^ | b{i} |\n"))
+        .collect();
+    // With or without the row that comes first, some page would end between
+    // the two rows of a pair.
+    for first in ["", "| single | row |\n"] {
+        let layout = lay(
+            &format!("::: table\n| Head | y |\n|--|--|\n{first}{pairs}:::"),
+            "",
+        );
+        assert!(layout.pages.len() >= 2);
+        for index in 0..layout.pages.len() {
+            let texts = page_texts(&layout, index);
+            let count = |start: &str| texts.iter().filter(|text| text.starts_with(start)).count();
+            assert_eq!(count("a"), count("b"), "page {index}");
+            assert_eq!(count("a"), count("pair"), "page {index}");
+            assert_eq!(count("Head"), 1, "page {index}");
+        }
+    }
+}
+
+#[test]
+fn places_that_join_no_cell_are_an_error() {
+    let table = |rows: &str| format!("::: table\n| a | b |\n|--|--|\n{rows}\n:::");
+    assert_eq!(code_of(&table("| < | c |"), ""), "bad-table");
+    assert_eq!(code_of(&table("| c | ^ |"), ""), "bad-table");
+    assert_eq!(code_of(&table("| c | < |\n| ^ | d |"), ""), "bad-table");
+    // With no directive around the table, the cells hold text.
+    let layout = lay("| a | b |\n|--|--|\n| < | ^ |", "");
+    assert!(texts(&layout).contains(&"<") && texts(&layout).contains(&"^"));
+}
+
 #[test]
 fn a_caption_is_as_wide_as_its_table_and_stays_with_it() {
     let words = "caption ".repeat(12);

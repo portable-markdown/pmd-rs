@@ -225,6 +225,18 @@ pub struct Cell {
     /// The cell is written as the text it holds, with no markup and no
     /// escapes, or is empty.
     pub plain: bool,
+    /// Set if the cell is no cell of its own, but more room for another one:
+    /// section 3.5 of `SPEC.md`. Its content is then empty.
+    pub join: Option<Join>,
+}
+
+/// The cell that a place of a table belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Join {
+    /// The cell before it in its row, written `<`.
+    Before,
+    /// The cell above it in its column, written `^`.
+    Above,
 }
 
 impl Cell {

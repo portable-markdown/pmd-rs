@@ -382,9 +382,18 @@ Let `W` be the table's `width`, or the container's content width if it is `auto`
 
 Shares round down, and the first columns take one extra unit each until the remainder is used.
 
+A cell that takes several columns (section 3.5 of `SPEC.md`) does not count toward the minimum and maximum of any one of them. Such cells are looked at after all the others, row by row from the top and along each row from its start:
+
+1. **Minimums:** if the cell's minimum is more than the minimums of its columns together, the difference is shared equally among those columns.
+2. **Maximums:** every column's maximum is then raised to its minimum if it is less. If the cell's maximum is more than the maximums of its columns together, the difference is shared equally in the same way, again row by row.
+
+All the minimums are settled before any maximum is. The cell is as wide as its columns together.
+
 The table's content width is the sum of its column widths, so a table whose `width` is `auto` is only as wide as its columns need. It is then placed like any block with a width (section 4): `auto` margins centre it.
 
-A row is as tall as its tallest cell, and every cell in it is that tall. Cell content is aligned to the top of the row. Cells sit side by side with no gap and no overlap. Each cell draws its borders inside its own box, so two borders on a shared edge lie next to each other and are not merged.
+A row is as tall as the tallest of its cells that take one row, and every such cell is that tall. A row with no such cell has no height yet. A cell that takes several rows is as tall as its rows together. If it needs more than that, the last of its rows grows by what is missing. Such cells are looked at in the order of the row they end in, from the top, and along that row from its start. Cell content is aligned to the top of the cell.
+
+A place that is part of another cell has no box, no text and no borders of its own. A cell of several columns or rows has the style of a cell in its first column and first row. It is painted with the last of its rows, and so over the backgrounds of the rows above that one. Cells sit side by side with no gap and no overlap. Each cell draws its borders inside its own box, so two borders on a shared edge lie next to each other and are not merged.
 
 The caption of a `table` directive is a block of text. It is above the table's box if it comes before the table in the body, and below it if it comes after. Its container starts where the table's border box starts and is as wide, so a caption wraps at the width of its table. The table's margins are around the two together, and the space between them is the caption's margin on that side. The table's borders, padding and background do not take in the caption. The table's `width` is that of its columns, as it is without a caption.
 
@@ -430,6 +439,7 @@ A cut may fall:
 A cut may not fall:
 
 - inside a line, an image or a table row;
+- between two rows that one cell takes;
 - inside an element with `break-inside: avoid`;
 - after an element with `break-after: avoid`, or before one with `break-before: avoid`;
 - between a table's header rows, or between the last of them and the row after it;

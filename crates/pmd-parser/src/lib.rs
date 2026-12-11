@@ -26,11 +26,11 @@ mod text;
 
 pub use ast::{
     Align, Asset, Attrs, Block, BlockKind, Cell, Comment, Comments, Document, Encoding, Form,
-    Inline, Raw, Signature, TableRow,
+    Inline, Join, Raw, Signature, TableRow,
 };
 pub use check::check;
 pub use container::parse;
 pub use error::Error;
 pub use json::to_json;
-pub use table::{Caption, Column, ColumnKind, Table};
+pub use table::{Caption, Column, ColumnKind, Span, Spans, Table};
 pub use text::text_of;
