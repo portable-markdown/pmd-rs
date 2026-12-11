@@ -112,6 +112,24 @@ pub extern "C" fn pmd_recorded() -> u32 {
     reply(|state| state.viewer.recorded().map(String::into_bytes))
 }
 
+/// The open file with a form field filled in: [`Viewer::fill`]. The room of
+/// `pmd_input` holds the name of the field, a line end and the value.
+#[unsafe(no_mangle)]
+pub extern "C" fn pmd_fill() -> u32 {
+    reply(|state| {
+        let input = std::mem::take(&mut state.input);
+        let input = String::from_utf8(input).map_err(|_| "the value is not UTF-8 text")?;
+        let (name, value) = input.split_once('\n').unwrap_or((&input, ""));
+        state.viewer.fill(name, value).map(String::into_bytes)
+    })
+}
+
+/// The open file with its tables worked out again: [`Viewer::recalculate`].
+#[unsafe(no_mangle)]
+pub extern "C" fn pmd_recalculate() -> u32 {
+    reply(|state| state.viewer.recalculate().map(String::into_bytes))
+}
+
 /// The layout section that the pages give: [`Viewer::record`].
 #[unsafe(no_mangle)]
 pub extern "C" fn pmd_record() -> u32 {

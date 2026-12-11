@@ -142,13 +142,48 @@ impl Viewer {
 
     /// What a reader selects and follows on a page, as JSON: every word
     /// with its left end, its baseline, its size, its face and its text,
-    /// and every part of a link with its box and what it leads to. Lengths
-    /// are in points from the top left corner of the page.
+    /// every part of a link with its box and what it leads to, and every
+    /// form field with its name, its kind, the value it stands for if it is
+    /// a choice, what the form section gives it, its box, and the face and
+    /// the size of what is typed into it. Lengths are in points from the
+    /// top left corner of the page.
     pub fn text(&self, index: usize) -> Option<String> {
         let items = self.layout.as_ref()?.pages.get(index)?;
-        let (mut words, mut links) = (String::new(), String::new());
+        let doc = pmd_parser::parse(&self.source).ok()?;
+        let kinds = doc.field_list();
+        let (mut words, mut links, mut fields) = (String::new(), String::new(), String::new());
         for item in items {
             match item {
+                Item::Field {
+                    x,
+                    y,
+                    width,
+                    height,
+                    name,
+                    value,
+                    face,
+                    size,
+                    ..
+                } => {
+                    let Some(field) = kinds.iter().find(|field| field.name == name) else {
+                        continue;
+                    };
+                    fields.push_str(if fields.is_empty() { "[" } else { ",[" });
+                    string(&mut fields, name);
+                    fields.push(',');
+                    string(&mut fields, field.kind);
+                    for text in [value.as_deref(), doc.form_value(name)] {
+                        fields.push(',');
+                        match text {
+                            Some(text) => string(&mut fields, text),
+                            None => fields.push_str("null"),
+                        }
+                    }
+                    pts(&mut fields, &[*x, *y, *width, *height]);
+                    let _ = write!(fields, ",{face}");
+                    pts(&mut fields, &[*size]);
+                    fields.push(']');
+                }
                 Item::Text(run) => {
                     words.push_str(if words.is_empty() { "[" } else { ",[" });
                     let _ = write!(words, "{}", run.face);
@@ -172,7 +207,9 @@ impl Viewer {
                 _ => {}
             }
         }
-        Some(format!("{{\"words\":[{words}],\"links\":[{links}]}}"))
+        Some(format!(
+            "{{\"words\":[{words}],\"links\":[{links}],\"fields\":[{fields}]}}"
+        ))
     }
 
     /// The font file of a face, as the document embeds it. Faces are
@@ -206,6 +243,19 @@ impl Viewer {
     /// The layout section that the pages give.
     pub fn record(&self) -> Option<String> {
         Some(self.layout.as_ref()?.record())
+    }
+
+    /// The file with `value` as what its form section gives the field
+    /// `name`, and nothing else changed. An empty value leaves the field
+    /// with no entry. The open file stays as it is.
+    pub fn fill(&self, name: &str, value: &str) -> Result<String, String> {
+        pmd_parser::with_field(&self.source, name, Some(value)).map_err(|e| e.to_string())
+    }
+
+    /// The file with every cell that a formula is about holding what the
+    /// formula gives. The open file stays as it is.
+    pub fn recalculate(&self) -> Result<String, String> {
+        pmd_parser::recalculated(&self.source).map_err(|e| e.to_string())
     }
 }
 
@@ -327,6 +377,52 @@ mod tests {
         assert_eq!((viewer.face(3).is_some(), viewer.face(4)), (true, None));
         assert!(viewer.pdf().unwrap().starts_with(b"%PDF-1.7\n"));
         assert!(viewer.json().unwrap().starts_with('{'));
+    }
+
+    #[test]
+    fn a_form_says_where_its_fields_are_and_is_filled_in() {
+        let mut viewer = Viewer::default();
+        viewer.open(sample("form"));
+        let text = viewer.text(0).unwrap();
+        let fields = &text[text.find("\"fields\":").unwrap()..];
+        // A field has its name, its kind, the value it stands for, the
+        // value it holds, its box, and the face and size of its text.
+        assert!(
+            fields.starts_with("\"fields\":[[\"full-name\",\"field\",null,\"Ada Lovelace\","),
+            "{fields}"
+        );
+        assert!(
+            fields.contains("[\"organisation\",\"field\",null,null,"),
+            "{fields}"
+        );
+        assert!(
+            fields.contains("[\"day-2\",\"check\",null,\"no\","),
+            "{fields}"
+        );
+        assert!(
+            fields.contains("[\"lunch\",\"choice\",\"none\",\"vegetarian\","),
+            "{fields}"
+        );
+
+        let filled = viewer.fill("organisation", "Analytical Engines").unwrap();
+        assert!(
+            filled.contains("\nlunch: vegetarian\norganisation: Analytical Engines\n%PMD:end\n")
+        );
+        let info = viewer.open(filled);
+        assert!(info.contains("\"valid\":true,"), "{info}");
+        let text = viewer.text(0).unwrap();
+        assert!(text.contains(",\"Analytical\"],["), "{text}");
+    }
+
+    #[test]
+    fn a_table_is_worked_out_again_after_a_change() {
+        let mut viewer = Viewer::default();
+        let changed = sample("invoice").replace("|   20 |      61.90 |", "|   21 |      61.90 |");
+        let info = viewer.open(changed);
+        assert!(info.contains("\"code\":\"wrong-value\""), "{info}");
+        let info = viewer.open(viewer.recalculate().unwrap());
+        assert!(info.contains("\"valid\":true,"), "{info}");
+        assert!(viewer.text(0).unwrap().contains(",\"8.203,16\"]"));
     }
 
     #[test]
