@@ -1,9 +1,10 @@
 //! Writes a layout as a PDF file, for readers who have no PMD viewer. The
 //! PDF is a copy of the pages, not part of the format.
 //!
-//! The file is PDF 1.7. Text is set in the document's own fonts, which are
-//! embedded whole, glyph by glyph as layout placed them. Each font carries
-//! the text its glyphs stand for, so the PDF can be searched and copied from.
+//! The file is PDF 1.7. Text is set in the document's own fonts, glyph by
+//! glyph as layout placed them. Of each font the PDF holds the outlines of
+//! the glyphs in use, and the text those glyphs stand for, so the PDF can be
+//! searched and copied from.
 //! JPEG and PNG images are written as they are, and the shapes of an SVG
 //! image are drawn: see `drawing.rs` for the part of SVG that is read.
 
@@ -14,6 +15,7 @@ use pmd_parser::{Document, Error};
 use pmd_style::{Rgb, Units, div_round};
 
 use crate::drawing::{self, Drawing, Refusal, number};
+use crate::subset::subset;
 use crate::{Item, Layout, TextRun, flate};
 
 fn not_implemented(what: String) -> Error {
@@ -123,12 +125,12 @@ impl Objects {
 }
 
 /// The tables of a font file that the PDF's font dictionaries are read from.
-struct Sfnt<'a> {
-    data: &'a [u8],
+pub(crate) struct Sfnt<'a> {
+    pub data: &'a [u8],
 }
 
 impl<'a> Sfnt<'a> {
-    fn table(&self, tag: &[u8; 4]) -> Option<&'a [u8]> {
+    pub fn table(&self, tag: &[u8; 4]) -> Option<&'a [u8]> {
         let count = usize::from(u16_at(self.data, 4)?);
         (0..count).find_map(|index| {
             let record = self.data.get(12 + 16 * index..28 + 16 * index)?;
@@ -138,20 +140,20 @@ impl<'a> Sfnt<'a> {
     }
 
     /// Whether the outlines are in a `CFF` table, not a `glyf` table.
-    fn cff(&self) -> bool {
+    pub fn cff(&self) -> bool {
         self.data.starts_with(b"OTTO")
     }
 }
 
-fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn u16_at(data: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn i16_at(data: &[u8], at: usize) -> Option<i16> {
+pub(crate) fn i16_at(data: &[u8], at: usize) -> Option<i16> {
     u16_at(data, at).map(|value| value as i16)
 }
 
-fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn u32_at(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
@@ -399,7 +401,16 @@ fn write_font(objects: &mut Objects, font: &FontUse, asset: &str) -> usize {
     let angle = post.and_then(|table| i16_at(table, 4)).unwrap_or(0);
     // Every font here is used by glyph number, which PDF calls symbolic.
     let flags = 4 + if angle != 0 { 64 } else { 0 };
-    let name = font_name(asset);
+    // Only the outlines in use go in the file, where they can be told apart.
+    // A name that starts with six letters says so.
+    let subset = subset(&font.bytes, font.used.keys().copied());
+    let (name, bytes) = match &subset {
+        Some(subset) => (
+            format!("{}+{}", subset.tag, font_name(asset)),
+            &subset.bytes,
+        ),
+        None => (font_name(asset), &font.bytes),
+    };
 
     let (file_key, file_dict, kind, map) = if sfnt.cff() {
         (
@@ -409,7 +420,7 @@ fn write_font(objects: &mut Objects, font: &FontUse, asset: &str) -> usize {
             "",
         )
     } else {
-        let length = format!("/Length1 {}", font.bytes.len());
+        let length = format!("/Length1 {}", bytes.len());
         (
             "FontFile2",
             length,
@@ -417,7 +428,7 @@ fn write_font(objects: &mut Objects, font: &FontUse, asset: &str) -> usize {
             " /CIDToGIDMap /Identity",
         )
     };
-    let file = objects.packed(&file_dict, &font.bytes);
+    let file = objects.packed(&file_dict, bytes);
     let descriptor = objects.add(format!(
         "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} \
          /FontBBox [{} {} {} {}] /ItalicAngle {angle} /Ascent {ascent} /Descent {descent} \

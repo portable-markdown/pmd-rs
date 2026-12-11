@@ -168,8 +168,10 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
         "/CreationDate (D:20261201)",
         "/Lang (en)",
         "/PageLabels << /Nums [0 << /P (1) >> ]",
-        "/BaseFont /serif-bold /Encoding /Identity-H",
-        "/Subtype /CIDFontType2 /BaseFont /serif-italic",
+        // A font's name follows six letters that stand for its glyphs in use.
+        "+serif-bold /Encoding /Identity-H",
+        "/Subtype /CIDFontType2 /BaseFont /",
+        "+serif-italic /CIDSystemInfo",
         "/CIDToGIDMap /Identity",
         // The ids of the document are places that a link to the PDF can name.
         "(order) [",
@@ -191,8 +193,8 @@ fn a_pdf_holds_only_the_fonts_its_pages_use() {
     let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
     pdf_objects(&pdf);
     // Faces that no page uses are left out: here the italic and the bold.
-    assert!(find_in(&pdf, "/BaseFont /serif-italic").is_none());
-    assert!(find_in(&pdf, "/BaseFont /serif-regular").is_some());
+    assert!(find_in(&pdf, "+serif-italic ").is_none());
+    assert!(find_in(&pdf, "+serif-regular ").is_some());
     let files = b"/FontFile2 ";
     let fonts = pdf.windows(files.len()).filter(|part| part == files);
     let fonts = fonts.count();
