@@ -41,6 +41,17 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 
 `pdf` and `svg` paint from the layout section if the file has one. `recalc` and `fill` record the layout again if the file has a layout section, and write nothing if the file they would write is not valid.
 
+## On the web
+
+The `pmd-web` crate compiles to a WebAssembly module that imports nothing:
+
+```
+rustup target add wasm32-unknown-unknown
+cargo build -p pmd-web --target wasm32-unknown-unknown --release
+```
+
+The repository of the same name, [`pmd-web`](https://github.com/portable-markdown/pmd-web), builds on it: JavaScript that opens a file with the module, and the `<pmd-view>` element, which shows a file on a web page. The site at [portablemarkdown.com](https://portablemarkdown.com) is the [`site`](https://github.com/portable-markdown/site) repository.
+
 ## Tests
 
 ```
