@@ -30,6 +30,16 @@ fn bad(id: &str, why: &str) -> Problem {
 }
 
 impl Images {
+    /// The place in the list of the image with this asset id, which is read
+    /// if it is not there yet.
+    pub fn index(&mut self, doc: &Document<'_>, id: &str) -> Result<usize, Problem> {
+        if let Some(index) = self.list.iter().position(|image| image.id == id) {
+            return Ok(index);
+        }
+        self.list.push(load(doc, id)?);
+        Ok(self.list.len() - 1)
+    }
+
     /// Finds the image a target names and works out the size it takes, given
     /// the `img` element's style and the width available to it.
     pub fn place(
@@ -45,13 +55,7 @@ impl Images {
                 format!("image `{target}` is not an embedded asset"),
             ));
         };
-        let image = match self.list.iter().position(|image| image.id == id) {
-            Some(index) => index,
-            None => {
-                self.list.push(load(doc, id)?);
-                self.list.len() - 1
-            }
-        };
+        let image = self.index(doc, id)?;
         let (natural_width, natural_height) = (self.list[image].width, self.list[image].height);
         let ratio =
             |a: Units, b: Units, c: Units| div_round(i128::from(a) * i128::from(b), i128::from(c));

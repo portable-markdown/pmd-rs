@@ -75,16 +75,29 @@ fn matches_the_recorded_layout(name: &str) {
     let src = fs::read_to_string(samples().join(format!("{name}.pmd"))).unwrap();
     let layout = try_layout(&src).unwrap();
     assert!(layout.warnings.is_empty());
-    let dump = layout.dump(false);
+    let record = layout.record();
     let path = samples().join(format!("{name}.layout"));
     if env::var_os("PMD_BLESS").is_some() {
-        fs::write(&path, &dump).unwrap();
+        fs::write(&path, format!("{record}\n")).unwrap();
     }
     let recorded = fs::read_to_string(&path).unwrap();
-    for (number, (got, want)) in dump.lines().zip(recorded.lines()).enumerate() {
+    for (number, (got, want)) in record.lines().zip(recorded.lines()).enumerate() {
         assert_eq!(got, want, "line {} of the layout differs", number + 1);
     }
-    assert_eq!(dump.lines().count(), recorded.lines().count());
+    assert_eq!(record.lines().count(), recorded.lines().count());
+
+    // With its layout recorded, the file is still valid, the section is
+    // confirmed, and a viewer that only reads the section paints the same
+    // pages, down to the glyph.
+    let with_section = pmd_parser::with_layout(&src, Some(&record)).unwrap();
+    let doc = pmd_parser::parse(&with_section).unwrap();
+    assert_eq!(pmd_parser::check(&doc), []);
+    let section = doc.layout.as_ref().unwrap();
+    assert_eq!(try_layout(&with_section).unwrap().confirm(section), Ok(()));
+    let painted = pmd_layout::paint(&doc).unwrap();
+    assert_eq!(painted.pages, layout.pages);
+    assert_eq!(painted.labels, layout.labels);
+    assert_eq!(painted.record(), record);
 }
 
 #[test]
@@ -108,13 +121,79 @@ fn invoice_matches_the_recorded_layout() {
 }
 
 #[test]
+fn a_layout_section_that_is_not_the_layout_of_its_document_is_stale() {
+    let src = document("One line of text.\n\nAnother.", "");
+    let record = try_layout(&src).unwrap().record();
+    let recorded = pmd_parser::with_layout(&src, Some(&record)).unwrap();
+
+    // The body changes and the section stays as it was.
+    let changed = recorded.replace("\nAnother.\n", "\nAnother one.\n");
+    let doc = pmd_parser::parse(&changed).unwrap();
+    assert_eq!(pmd_parser::check(&doc), [], "the section is well formed");
+    let section = doc.layout.as_ref().unwrap();
+    let error = layout(&doc).unwrap().confirm(section).unwrap_err();
+    assert_eq!(error.code, "stale-layout");
+    let stale = |line: &&str| line.starts_with("text ") && line.ends_with(" Another.");
+    let line = changed.lines().position(|line| stale(&line)).unwrap() + 1;
+    assert_eq!(error.line, line, "{error}");
+    // A viewer paints what the section says, so it shows the old text.
+    let painted = pmd_layout::paint(&doc).unwrap();
+    assert!(texts(&painted).contains(&"Another."));
+    assert!(!texts(&painted).contains(&"one."));
+
+    // A section that stops early or goes on is stale as well.
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    let confirm = |text: &str| laid.confirm(&pmd_parser::Raw { line: 100, text });
+    assert_eq!(confirm(&record), Ok(()));
+    let (short, _) = record.rsplit_once('\n').unwrap();
+    assert_eq!(
+        confirm(short).unwrap_err().line,
+        100 + record.lines().count()
+    );
+    let long = format!("{record}\nrect 0 0 1 1 000000");
+    assert_eq!(
+        confirm(&long).unwrap_err().line,
+        101 + record.lines().count()
+    );
+
+    // With no section there is nothing to paint from.
+    assert_eq!(pmd_layout::paint(&doc).err().unwrap().code, "no-layout");
+}
+
+#[test]
+fn a_record_says_all_that_shaping_a_word_needs() {
+    // A space in a word is written with an escape.
+    let layout = lay(NUMBERS, "table { number-group: \" \"; }");
+    assert!(layout.record().contains(" -1\\s234\\s567.50"));
+    // Code is shaped without ligatures, and the record says so.
+    let record = lay("office `office`", "").record();
+    let fonts: Vec<&str> = record
+        .lines()
+        .filter(|line| line.starts_with("font "))
+        .collect();
+    assert_eq!(fonts.len(), 2);
+    assert!(!fonts[0].contains('='));
+    assert!(fonts[1].ends_with(" liga=0 clig=0 calt=0"), "{}", fonts[1]);
+    // Words on one baseline in one font are one record.
+    let record = lay("one two three", "").record();
+    let texts: Vec<&str> = record
+        .lines()
+        .filter(|line| line.starts_with("text "))
+        .collect();
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].split(' ').count(), 2 + 3 * 2);
+}
+
+#[test]
 fn layout_is_repeatable_down_to_the_glyph() {
     let src = article();
     let first = try_layout(&src).unwrap();
     let second = try_layout(&src).unwrap();
     assert!(first.warnings.is_empty());
     assert_eq!(first.pages.len(), 6);
-    assert_eq!(first.dump(true), second.dump(true));
+    assert_eq!(first.pages, second.pages);
+    assert_eq!(first.record(), second.record());
 }
 
 #[test]
@@ -831,11 +910,7 @@ fn pages_are_labelled_in_decimal_from_one_unless_a_block_says_otherwise() {
     assert_eq!(page(1), "bii|ii|2");
     assert_eq!(page(2), "c5|7|5");
     assert_eq!(page(4), "e7|7|7");
-    assert!(
-        layout
-            .dump(false)
-            .contains("\npage 2 595276 841890 \"ii\"\n")
-    );
+    assert!(layout.record().contains("\npage 595276 841890 ii\n"));
 }
 
 #[test]
@@ -883,8 +958,8 @@ fn every_id_has_a_place_on_a_page() {
     assert_eq!(place("here").1, page.margin_left);
     let here = run(&layout, "here");
     assert!(place("here").2 < here.baseline && here.baseline - place("here").2 < 20_000);
-    assert!(layout.dump(false).contains(&format!(
-        "anchor {} {} \"one\"\n",
+    assert!(layout.record().contains(&format!(
+        "anchor {} {} one\n",
         page.margin_left, page.margin_top
     )));
 }
@@ -1352,8 +1427,8 @@ fn a_field_is_a_box_on_its_line() {
     assert_eq!(rects(&layout), [(x, y + height - 500, width, 500)]);
     assert!(
         layout
-            .dump(false)
-            .contains(&format!("field {x} {y} 126000 15225 \"full-name\"\n"))
+            .record()
+            .contains(&format!("field {x} {y} 126000 15225 full-name\n"))
     );
 }
 
@@ -1588,7 +1663,7 @@ fn a_comment_on_a_block_is_at_the_corner_of_its_box() {
     assert_eq!(runs(&layout), runs(&plain));
     assert!(
         layout
-            .dump(false)
+            .record()
             .contains(&format!("comment {} {} 0 0 1\n", head.1, head.2))
     );
 }

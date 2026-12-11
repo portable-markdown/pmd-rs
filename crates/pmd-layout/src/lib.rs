@@ -13,17 +13,17 @@ mod margins;
 mod svg;
 mod text;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt::Write;
 
-use pmd_parser::{Document, Error};
-use pmd_style::{Cascade, CounterStyle, Page, Rgb, Stylesheet, Units};
+use pmd_parser::{Document, Error, Raw, Record, Recorded, RecordedPage};
+use pmd_style::{Cascade, CounterStyle, Features, Page, Rgb, Stylesheet, Units};
 
 pub use fonts::Fonts;
 pub use images::Image;
 
 /// The layout rules this crate implements.
-pub const LAYOUT_VERSION: u32 = 1;
+pub use pmd_parser::LAYOUT_VERSION;
 
 /// How many times layout may run before the page references must have
 /// settled: section 8.4 of `LAYOUT.md`.
@@ -48,6 +48,8 @@ pub struct TextRun {
     pub face: usize,
     pub size: Units,
     pub color: Rgb,
+    /// The font features the text is shaped with, in the order they apply.
+    pub features: Features,
     pub text: String,
     pub glyphs: Vec<Glyph>,
 }
@@ -423,64 +425,53 @@ fn hex(color: Rgb) -> String {
 }
 
 impl Layout {
-    /// Writes the layout as plain text, one item per line, with every length in
-    /// units. Two layouts are the same exactly when their dumps are equal.
-    ///
-    /// With `glyphs`, each run also lists its glyph ids and positions.
-    pub fn dump(&self, glyphs: bool) -> String {
-        let mut out = format!("layout {LAYOUT_VERSION}\n");
-        for (index, face) in self.fonts.faces.iter().enumerate() {
-            let slant = if face.italic { "italic" } else { "normal" };
-            let _ = writeln!(
-                out,
-                "face {index} {:?} {} {slant}",
-                face.family, face.weight
-            );
-        }
-        for (index, image) in self.images.iter().enumerate() {
-            let _ = writeln!(
-                out,
-                "asset {index} {:?} {} {}",
-                image.id, image.width, image.height
-            );
-        }
-        for (number, items) in self.pages.iter().enumerate() {
-            let _ = writeln!(
-                out,
-                "page {} {} {} {:?}",
-                number + 1,
-                self.page.width,
-                self.page.height,
-                self.labels[number]
-            );
+    /// The layout as the records of a layout section: section 10 of
+    /// `LAYOUT.md`. Two layouts are the same exactly when their records are.
+    pub fn recorded(&self) -> Recorded<'_> {
+        let faces = self.fonts.faces.iter();
+        let mut pages = Vec::with_capacity(self.pages.len());
+        for (items, label) in self.pages.iter().zip(&self.labels) {
+            let mut records: Vec<Record<'_>> = Vec::with_capacity(items.len() / 4);
+            // The font of the run before, which a `font` record has stated.
+            let mut font: Option<(usize, Units, Rgb, &Features)> = None;
             for item in items {
-                match item {
+                let record = match item {
                     Item::Rect {
                         x,
                         y,
                         width,
                         height,
                         color,
-                    } => {
-                        let _ = writeln!(out, "rect {x} {y} {width} {height} {}", hex(*color));
-                    }
+                    } => Record::Rect {
+                        x: *x,
+                        y: *y,
+                        width: *width,
+                        height: *height,
+                        color: *color,
+                    },
                     Item::Text(run) => {
-                        let _ = write!(
-                            out,
-                            "text {} {} {} {} {} {:?}",
-                            run.x,
-                            run.baseline,
-                            run.face,
-                            run.size,
-                            hex(run.color),
-                            run.text
-                        );
-                        if glyphs {
-                            for glyph in &run.glyphs {
-                                let _ = write!(out, " {}:{}:{}", glyph.id, glyph.x, glyph.y);
-                            }
+                        let stated = (run.face, run.size, run.color, &run.features);
+                        if font != Some(stated) {
+                            font = Some(stated);
+                            records.push(Record::Font {
+                                face: run.face,
+                                size: run.size,
+                                color: run.color,
+                                features: run.features.to_vec(),
+                            });
                         }
-                        out.push('\n');
+                        let word = (run.x, Cow::Borrowed(run.text.as_str()));
+                        // Runs that follow one another on a baseline are one record.
+                        if let Some(Record::Text { baseline, words }) = records.last_mut()
+                            && *baseline == run.baseline
+                        {
+                            words.push(word);
+                            continue;
+                        }
+                        Record::Text {
+                            baseline: run.baseline,
+                            words: vec![word],
+                        }
                     }
                     Item::Image {
                         x,
@@ -488,21 +479,31 @@ impl Layout {
                         width,
                         height,
                         image,
-                    } => {
-                        let _ = writeln!(out, "image {x} {y} {width} {height} {image}");
-                    }
-                    Item::Anchor { x, y, id } => {
-                        let _ = writeln!(out, "anchor {x} {y} {id:?}");
-                    }
+                    } => Record::Image {
+                        x: *x,
+                        y: *y,
+                        width: *width,
+                        height: *height,
+                        asset: Cow::Borrowed(&self.images[*image].id),
+                    },
+                    Item::Anchor { x, y, id } => Record::Anchor {
+                        x: *x,
+                        y: *y,
+                        id: Cow::Borrowed(id),
+                    },
                     Item::Comment {
                         x,
                         y,
                         width,
                         height,
                         comment,
-                    } => {
-                        let _ = writeln!(out, "comment {x} {y} {width} {height} {comment}");
-                    }
+                    } => Record::Comment {
+                        x: *x,
+                        y: *y,
+                        width: *width,
+                        height: *height,
+                        comment: *comment,
+                    },
                     Item::Field {
                         x,
                         y,
@@ -510,16 +511,203 @@ impl Layout {
                         height,
                         name,
                         value,
-                    } => {
-                        let _ = write!(out, "field {x} {y} {width} {height} {name:?}");
-                        if let Some(value) = value {
-                            let _ = write!(out, " {value:?}");
-                        }
-                        out.push('\n');
-                    }
-                }
+                    } => Record::Field {
+                        x: *x,
+                        y: *y,
+                        width: *width,
+                        height: *height,
+                        name: Cow::Borrowed(name),
+                        value: value.as_deref().map(Cow::Borrowed),
+                    },
+                };
+                records.push(record);
             }
+            pages.push(RecordedPage {
+                line: 0,
+                width: self.page.width,
+                height: self.page.height,
+                label: Cow::Borrowed(label),
+                records,
+            });
         }
-        out
+        Recorded {
+            version: LAYOUT_VERSION,
+            faces: faces
+                .map(|face| Cow::Borrowed(face.asset.as_str()))
+                .collect(),
+            pages,
+        }
     }
+
+    /// The text of the layout section that records this layout, as
+    /// [`pmd_parser::with_layout`] takes it.
+    pub fn record(&self) -> String {
+        self.recorded().write()
+    }
+
+    /// Checks a layout section against this layout, which must be the layout
+    /// of the section's document. The section is right only if it is, byte
+    /// for byte, what [`Layout::record`] gives.
+    pub fn confirm(&self, section: &Raw<'_>) -> Result<(), Error> {
+        let record = self.record();
+        if record == section.text {
+            return Ok(());
+        }
+        let (mut ours, mut theirs) = (record.split('\n'), section.text.split('\n'));
+        let mut line = section.line + 1;
+        let (ours, theirs) = loop {
+            match (ours.next(), theirs.next()) {
+                (ours, theirs) if ours != theirs => break (ours, theirs),
+                _ => line += 1,
+            }
+        };
+        let show = |record: Option<&str>| match record {
+            Some(record) => format!("`{record}`"),
+            None => "nothing more".to_string(),
+        };
+        let message = format!(
+            "the layout section is not the layout of this document: it has {} where layout gives {}",
+            show(theirs),
+            show(ours)
+        );
+        Err(Error::new(line, "stale-layout", message))
+    }
+}
+
+/// Builds the pages of a document from its layout section, as a viewer does:
+/// section 1.2 of `LAYOUT.md`. Nothing is laid out and the style section is
+/// not read. Each word is shaped, so that its glyphs can be painted.
+///
+/// The section is taken at its word. [`Layout::confirm`] tells whether it is
+/// the layout of the document.
+pub fn paint(doc: &Document<'_>) -> Result<Layout, Error> {
+    let Some(raw) = &doc.layout else {
+        let message = "the file has no layout section";
+        return Err(Error::new(0, "no-layout", message));
+    };
+    let recorded = Recorded::read(raw)?;
+    let faces = recorded.faces.iter().map(|face| face.as_ref());
+    let fonts = Fonts::of_assets(doc, faces, raw.line + 2)?;
+    let mut shaper = text::Shaper::default();
+    let mut images = images::Images::default();
+    let mut pages = Vec::with_capacity(recorded.pages.len());
+    let mut labels = Vec::with_capacity(recorded.pages.len());
+    let (mut width, mut height) = (0, 0);
+    for page in recorded.pages {
+        let fail = |(code, message): text::Problem| Error::new(page.line, code, message);
+        (width, height) = (page.width, page.height);
+        let mut items = Vec::with_capacity(page.records.len());
+        let mut font: Option<(usize, Units, Rgb, Features)> = None;
+        for record in page.records {
+            items.push(match record {
+                Record::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                } => Item::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                },
+                Record::Font {
+                    face,
+                    size,
+                    color,
+                    features,
+                } => {
+                    font = Some((face, size, color, features.into()));
+                    continue;
+                }
+                Record::Text { baseline, words } => {
+                    // The reader has seen to it that a font comes first.
+                    let Some((face, size, color, features)) = &font else {
+                        continue;
+                    };
+                    for (x, word) in words {
+                        let mut run = TextRun {
+                            x,
+                            baseline,
+                            face: *face,
+                            size: *size,
+                            color: *color,
+                            features: features.clone(),
+                            text: word.into_owned(),
+                            glyphs: Vec::new(),
+                        };
+                        run.glyphs = shaper.word(&fonts, &run).map_err(fail)?;
+                        items.push(Item::Text(run));
+                    }
+                    continue;
+                }
+                Record::Image {
+                    x,
+                    y,
+                    width,
+                    height,
+                    asset,
+                } => Item::Image {
+                    x,
+                    y,
+                    width,
+                    height,
+                    image: images.index(doc, &asset).map_err(fail)?,
+                },
+                Record::Anchor { x, y, id } => Item::Anchor {
+                    x,
+                    y,
+                    id: id.into_owned(),
+                },
+                Record::Comment {
+                    x,
+                    y,
+                    width,
+                    height,
+                    comment,
+                } => Item::Comment {
+                    x,
+                    y,
+                    width,
+                    height,
+                    comment,
+                },
+                Record::Field {
+                    x,
+                    y,
+                    width,
+                    height,
+                    name,
+                    value,
+                } => Item::Field {
+                    x,
+                    y,
+                    width,
+                    height,
+                    name: name.into_owned(),
+                    value: value.map(Cow::into_owned),
+                },
+            });
+        }
+        pages.push(items);
+        labels.push(page.label.into_owned());
+    }
+    Ok(Layout {
+        // A layout section says how large a page is, and nothing of its margins.
+        page: Page {
+            width,
+            height,
+            margin_top: 0,
+            margin_right: 0,
+            margin_bottom: 0,
+            margin_left: 0,
+        },
+        pages,
+        labels,
+        warnings: Vec::new(),
+        images: images.list,
+        fonts,
+    })
 }

@@ -23,8 +23,9 @@ const UNBOUNDED: Units = Units::MAX / 4;
 /// A stretch of text inside one element.
 pub(crate) struct Span {
     pub style: Style,
-    /// Text of `pre` and `code`, where ligatures are off unless the style asks for them.
-    pub code: bool,
+    /// The font features the text is shaped with, in the order they apply:
+    /// section 6.4.
+    pub features: Features,
     candidates: Vec<usize>,
     /// The background of the inline element the text is in, if it has one.
     highlight: Option<Highlight>,
@@ -174,11 +175,21 @@ impl ParaBuilder {
         }
     }
 
+    /// Adds a span. `code` is set for text of `pre` and `code`, where
+    /// ligatures are off unless the style asks for them.
     pub fn span(&mut self, style: Style, code: bool, fonts: &Fonts) -> usize {
         let candidates = fonts.candidates(&style);
+        let features = if code {
+            let off = [*b"liga", *b"clig", *b"calt"].map(|tag| (tag, 0));
+            off.into_iter()
+                .chain(style.features.iter().copied())
+                .collect()
+        } else {
+            style.features.clone()
+        };
         self.para.spans.push(Span {
             style,
-            code,
+            features,
             candidates,
             highlight: self.highlight,
         });
@@ -337,7 +348,7 @@ impl Shaped {
 /// Shapes strings and remembers the results, since words repeat.
 #[derive(Default)]
 pub(crate) struct Shaper {
-    cache: HashMap<(usize, bool, Features), HashMap<String, Rc<Shaped>>>,
+    cache: HashMap<(usize, Features), HashMap<String, Rc<Shaped>>>,
     buffer: Buffer,
 }
 
@@ -378,30 +389,43 @@ fn check_script(ch: char) -> Result<(), Problem> {
     }
 }
 
+impl Shaped {
+    /// The glyphs at a font size, each placed from the start of the string:
+    /// section 6.5.
+    fn placed(&self, size: Units, units_per_em: i64) -> Vec<Glyph> {
+        let glyphs = self.glyphs.iter().map(|&(id, x, y)| Glyph {
+            id,
+            x: scale(x, size, units_per_em),
+            y: scale(y, size, units_per_em),
+        });
+        glyphs.collect()
+    }
+}
+
 impl Shaper {
+    /// The glyphs of a word that a layout section records, shaped as layout
+    /// shaped it.
+    pub fn word(&mut self, fonts: &Fonts, run: &TextRun) -> Result<Vec<Glyph>, Problem> {
+        run.text.chars().try_for_each(check_script)?;
+        let shaped = self.shape(fonts, run.face, &run.features, &run.text)?;
+        Ok(shaped.placed(run.size, fonts.faces[run.face].units_per_em))
+    }
+
     fn shape(
         &mut self,
         fonts: &Fonts,
         face: usize,
-        span: &Span,
+        features: &Features,
         text: &str,
     ) -> Result<Rc<Shaped>, Problem> {
-        let key = (face, span.code, span.style.features.clone());
+        let key = (face, features.clone());
         if let Some(shaped) = self.cache.get(&key).and_then(|strings| strings.get(text)) {
             return Ok(shaped.clone());
         }
-        let mut features: Vec<Feature> = Vec::new();
-        if span.code {
-            // Section 6.4: ligatures are off in code unless the style turns them on.
-            features
-                .extend([b"liga", b"clig", b"calt"].map(|tag| Feature::new(Tag::new(tag), 0, ..)));
-        }
-        features.extend(
-            span.style
-                .features
-                .iter()
-                .map(|(tag, value)| Feature::new(Tag::new(tag), *value, ..)),
-        );
+        let features: Vec<Feature> = features
+            .iter()
+            .map(|(tag, value)| Feature::new(Tag::new(tag), *value, ..))
+            .collect();
 
         let buffer = &mut self.buffer;
         buffer.reset();
@@ -496,7 +520,7 @@ fn shape_unit(
     range: Range<usize>,
 ) -> Result<Unit, Problem> {
     let style = &para.spans[span];
-    let shaped = shaper.shape(fonts, face, style, text)?;
+    let shaped = shaper.shape(fonts, face, &style.features, text)?;
     let width = scale(
         shaped.advance,
         style.style.font_size,
@@ -860,25 +884,17 @@ impl Prepared {
                     return;
                 }
             };
-            let span_style = &para.spans[unit.span].style;
-            let face = &fonts.faces[unit.face];
-            let glyphs = shaped
-                .glyphs
-                .iter()
-                .map(|&(id, gx, gy)| Glyph {
-                    id,
-                    x: scale(gx, span_style.font_size, face.units_per_em),
-                    y: scale(gy, span_style.font_size, face.units_per_em),
-                })
-                .collect();
+            let span = &para.spans[unit.span];
+            let units_per_em = fonts.faces[unit.face].units_per_em;
             items.push(Item::Text(TextRun {
                 x: pen,
                 baseline,
                 face: unit.face,
-                size: span_style.font_size,
-                color: span_style.color,
+                size: span.style.font_size,
+                color: span.style.color,
+                features: span.features.clone(),
                 text: text.to_string(),
-                glyphs,
+                glyphs: shaped.placed(span.style.font_size, units_per_em),
             }));
         };
         let underline =
