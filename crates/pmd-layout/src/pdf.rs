@@ -4,6 +4,8 @@
 //! The file is PDF 1.7. Text is set in the document's own fonts, which are
 //! embedded whole, glyph by glyph as layout placed them. Each font carries
 //! the text its glyphs stand for, so the PDF can be searched and copied from.
+//! JPEG and PNG images are written as they are, and the shapes of an SVG
+//! image are drawn: see `drawing.rs` for the part of SVG that is read.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -11,6 +13,7 @@ use std::fmt::Write;
 use pmd_parser::{Document, Error};
 use pmd_style::{Rgb, Units, div_round};
 
+use crate::drawing::{self, Drawing, Refusal, number};
 use crate::{Item, Layout, TextRun, flate};
 
 fn not_implemented(what: String) -> Error {
@@ -268,16 +271,37 @@ impl Content {
         );
     }
 
-    fn image(&mut self, x: Units, y: Units, width: Units, height: Units, image: usize) {
+    /// Paints an image in its place. The shapes of a drawing keep their own
+    /// units, so the place says how large one of them is.
+    fn image(&mut self, place: [Units; 4], image: usize, drawing: Option<&Drawing>) {
         self.text(false);
+        let [x, y, width, height] = place;
         let bottom = self.height - y - height;
+        let Some(drawing) = drawing else {
+            let (width, height) = (pt(width), pt(height));
+            let (x, bottom) = (pt(x), pt(bottom));
+            let _ = writeln!(
+                self.out,
+                "q {width} 0 0 {height} {x} {bottom} cm /Im{image} Do Q"
+            );
+            return;
+        };
+        let points = |units: Units| units as f64 / 1000.0;
+        let (width, height) = (points(width), points(height));
+        let (mut across, mut up) = (width / drawing.width, height / drawing.height);
+        if !drawing.stretch {
+            (across, up) = (across.min(up), across.min(up));
+        }
+        // What is left of the place is shared between the two sides.
+        let x = points(x) + (width - across * drawing.width) / 2.0;
+        let bottom = points(bottom) + (height - up * drawing.height) / 2.0;
         let _ = writeln!(
             self.out,
             "q {} 0 0 {} {} {} cm /Im{image} Do Q",
-            pt(width),
-            pt(height),
-            pt(x),
-            pt(bottom)
+            number(across, 6),
+            number(up, 6),
+            number(x, 4),
+            number(bottom, 4)
         );
     }
 
@@ -622,7 +646,40 @@ fn jpeg_components(bytes: &[u8]) -> Option<u8> {
     }
 }
 
-/// Writes an image as an object the pages can paint.
+/// Reads the shapes of an SVG image.
+fn read_drawing(image: &crate::Image) -> Result<Drawing, Error> {
+    let id = &image.id;
+    let bad = |why: String| {
+        Error::new(
+            0,
+            "bad-image",
+            format!("asset `{id}` cannot be read: {why}"),
+        )
+    };
+    let text = std::str::from_utf8(&image.bytes).map_err(|_| bad("it is not text".to_string()))?;
+    drawing::read(text).map_err(|refusal| match refusal {
+        Refusal::Bad(why) => bad(why),
+        Refusal::Unsupported(what) => not_implemented(format!(
+            "asset `{id}` is an SVG image with {what}, and only shapes with plain colours are drawn"
+        )),
+    })
+}
+
+/// Writes the shapes of an SVG image as an object the pages can paint.
+fn write_drawing(objects: &mut Objects, drawing: &Drawing) -> usize {
+    let mut states = String::new();
+    for (index, (fill, stroke)) in drawing.opacities.iter().enumerate() {
+        let _ = write!(states, "/G{index} << /ca {fill} /CA {stroke} >> ");
+    }
+    let dict = format!(
+        "/Type /XObject /Subtype /Form /BBox [0 0 {} {}] /Resources << /ExtGState << {states}>> >>",
+        number(drawing.width, 4),
+        number(drawing.height, 4)
+    );
+    objects.packed(&dict, drawing.content.trim_end().as_bytes())
+}
+
+/// Writes an image of pixels as an object the pages can paint.
 fn write_image(objects: &mut Objects, image: &crate::Image) -> Result<usize, Error> {
     let id = &image.id;
     let bad = || Error::new(0, "bad-image", format!("asset `{id}` cannot be read"));
@@ -717,7 +774,7 @@ fn write_image(objects: &mut Objects, image: &crate::Image) -> Result<usize, Err
             Ok(objects.packed(&dict, &rows))
         }
         other => Err(not_implemented(format!(
-            "asset `{id}` is `{other}`, and only JPEG and PNG images are written"
+            "asset `{id}` is `{other}`, and only JPEG, PNG and SVG images are written"
         ))),
     }
 }
@@ -751,6 +808,16 @@ impl Layout {
             };
             let asset = doc.asset(&face.asset).ok_or_else(missing)?;
             fonts.push(FontUse::read(asset.bytes()?, &face.asset)?);
+        }
+
+        // The shapes of the images that are drawings, which say how large
+        // their units are on the page.
+        let mut drawings = Vec::with_capacity(self.images.len());
+        for image in &self.images {
+            drawings.push(match image.media_type.as_str() {
+                "image/svg+xml" => Some(read_drawing(image)?),
+                _ => None,
+            });
         }
 
         let mut objects = Objects::default();
@@ -793,7 +860,9 @@ impl Layout {
                         width,
                         height,
                         image,
-                    } => content.image(*x, *y, *width, *height, *image),
+                    } => {
+                        content.image([*x, *y, *width, *height], *image, drawings[*image].as_ref())
+                    }
                     Item::Anchor { x, y, id } => {
                         let top = pt(self.page.height - *y);
                         let place = format!("[{page} 0 R /XYZ {} {top} null]", pt(*x));
@@ -826,7 +895,10 @@ impl Layout {
         }
         let mut image_list = String::new();
         for (index, image) in self.images.iter().enumerate() {
-            let id = write_image(&mut objects, image)?;
+            let id = match &drawings[index] {
+                Some(drawing) => write_drawing(&mut objects, drawing),
+                None => write_image(&mut objects, image)?,
+            };
             let _ = write!(image_list, "/Im{index} {id} 0 R ");
         }
         objects.set(
@@ -1225,6 +1297,48 @@ mod tests {
         damaged[60] ^= 0x55;
         assert_eq!(write(damaged), Err("bad-image"));
         assert_eq!(write(good[..40].to_vec()), Err("bad-image"));
+    }
+
+    #[test]
+    fn a_drawing_keeps_its_shape_in_the_place_it_is_given() {
+        let mut content = Content {
+            out: String::new(),
+            height: 100_000,
+            in_text: false,
+            fill: None,
+            font: None,
+        };
+        let place = [10_000, 20_000, 30_000, 30_000];
+        // An image of pixels fills its place.
+        content.image(place, 3, None);
+        assert_eq!(content.out, "q 30 0 0 30 10 50 cm /Im3 Do Q\n");
+
+        // A drawing twice as wide as it is tall sits in the middle of a
+        // square place, unless it says that it takes the shape of its place.
+        let mut drawing =
+            drawing::read("<svg viewBox=\"5 5 40 20\"><circle r=\"9\" fill-opacity=\".5\"/></svg>")
+                .unwrap();
+        content.out.clear();
+        content.image(place, 3, Some(&drawing));
+        assert_eq!(content.out, "q 0.75 0 0 0.75 10 57.5 cm /Im3 Do Q\n");
+        drawing.stretch = true;
+        content.out.clear();
+        content.image(place, 3, Some(&drawing));
+        assert_eq!(content.out, "q 0.75 0 0 1.5 10 50 cm /Im3 Do Q\n");
+
+        // The object says how large the box of the shapes is, and names the
+        // opacities they use.
+        let mut objects = Objects::default();
+        write_drawing(&mut objects, &drawing);
+        let pdf = objects.finish(1, 1);
+        let dict = "/Subtype /Form /BBox [0 0 40 20] /Resources << /ExtGState << /G0 << /ca 0.5 /CA 1 >> >> >>";
+        assert!(String::from_utf8_lossy(&pdf).contains(dict));
+        let shapes = String::from_utf8(streams(&pdf).remove(0)).unwrap();
+        assert!(
+            shapes.starts_with("1 0 0 -1 -5 25 cm\nq\nq\n/G0 gs\n0 0 0 rg\n9 0 m\n"),
+            "{shapes}"
+        );
+        assert!(shapes.ends_with("h\nf\nQ\nQ"), "{shapes}");
     }
 
     #[test]

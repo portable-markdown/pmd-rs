@@ -200,17 +200,38 @@ fn a_pdf_holds_only_the_fonts_its_pages_use() {
 }
 
 #[test]
-fn a_pdf_holds_images_it_can_write_and_refuses_the_others() {
-    let pdf_of = |body: &str| {
-        let src = document(body, "");
+fn every_sample_is_written_as_a_pdf() {
+    for (name, pages) in [("article", 6), ("form", 1), ("invoice", 1), ("report", 2)] {
+        let src = fs::read_to_string(samples().join(format!("{name}.pmd"))).unwrap();
         let doc = pmd_parser::parse(&src).unwrap();
+        let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
+        pdf_objects(&pdf);
+        let count = format!("/Type /Pages /Count {pages} ");
+        assert!(find_in(&pdf, &count).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_pdf_draws_the_shapes_of_an_image_and_refuses_what_it_cannot_draw() {
+    let pdf_of = |src: &str| {
+        let doc = pmd_parser::parse(src).unwrap();
         layout(&doc).unwrap().pdf(&doc)
     };
-    // The test document's images are SVG.
-    let error = pdf_of("![box](asset:box)").unwrap_err();
+    let src = document("![box](asset:box)", "");
+    let pdf = pdf_of(&src).unwrap();
+    pdf_objects(&pdf);
+    // The shapes keep the units of the image, which is 40 by 20 of them.
+    assert!(find_in(&pdf, "/Subtype /Form /BBox [0 0 40 20] ").is_some());
+    assert!(find_in(&pdf, "/XObject << /Im0 ").is_some());
+
+    // Words in an image need a font, and no image has one.
+    let words = src.replace("<rect width=\"40\" height=\"20\"/>", "<text>Forty</text>");
+    let error = pdf_of(&words).unwrap_err();
     assert_eq!(error.code, "not-implemented");
-    assert!(error.message.contains("`box`"));
-    assert!(pdf_of("No image.").is_ok());
+    assert!(error.message.contains("asset `box`"), "{error}");
+    assert!(error.message.contains("element `text`"), "{error}");
+    let cut = src.replace("<rect width=\"40\" height=\"20\"/>", "<rect width=\"40\">");
+    assert_eq!(pdf_of(&cut).unwrap_err().code, "bad-image");
 }
 
 #[test]
