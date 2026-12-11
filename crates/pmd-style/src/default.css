@@ -24,6 +24,7 @@ ol { list-style-type: decimal; }
 li, li p, li ul, li ol { margin-top: 0.25em; margin-bottom: 0.25em; }
 
 th, td { padding: 0.25em 0.5em; }
+caption { margin-top: 0.4em; margin-bottom: 0.4em; }
 hr { border-top: 0.5pt solid #000; margin-top: 1.2em; margin-bottom: 1.2em; }
 
 field { border-bottom: 0.5pt solid #000; }

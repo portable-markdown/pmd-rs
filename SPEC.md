@@ -161,7 +161,7 @@ Rules that differ from CommonMark:
 - **Paragraphs:** a paragraph ends at a blank line or at the start of any other block. An ordered list interrupts a paragraph only if it starts at 1.
 - **Tables:** a table starts at a line that begins with a pipe, if every line after it begins with one down to a delimiter row. The first such row is the delimiter row, and a later row of dashes is a row like any other. Every row has the same number of cells as the delimiter row. Write a literal pipe in a cell as `\|`.
 
-Directive names match `[a-z][a-z0-9-]*`, for inline directives too (section 3.3). The set is open. Section 3.4 gives a meaning to a few names, and any other name has none. The samples use `figure`, `note` and `page-break`.
+Directive names match `[a-z][a-z0-9-]*`, for inline directives too (section 3.3). The set is open. Sections 3.4 and 3.5 give a meaning to a few names, and any other name has none. The samples use `figure`, `note` and `page-break`.
 
 ### 3.2 Attributes
 
@@ -209,7 +209,24 @@ A page reference has no text of its own in the file: the label comes from layout
 
 A form field has no content. Its `name` matches `[a-z][a-z0-9-]*`, as a meta key does, and its value is in the form section (section 2.3). The text that tells a reader what to fill in is ordinary text beside the field.
 
-### 3.5 Not in 0.1
+### 3.5 The table directive
+
+A `table` directive holds one table, and says about it what the rows cannot. The directive's id and classes are the table's.
+
+```
+::: table {#sales .wide}
+Sales by region, in thousands of euros.
+
+| Region | 2025 | 2026 |
+|:--|--:|--:|
+| North | 120 | 135 |
+| South | 80 | 96 |
+:::
+```
+
+One paragraph may come before the table or after it. It is the table's caption. The directive holds nothing else (`bad-table`).
+
+### 3.6 Not in 0.1
 
 Raw HTML, setext headings, `~~~` fences, `_` emphasis, link titles, reference links, autolinks, footnotes, strikethrough, task lists and math. Text that uses their syntax is read as plain text.
 
@@ -226,6 +243,7 @@ A file that parses is valid when all of these also hold:
 - **Fields:** every `field`, `check` and `choice` inline directive has a `name` and no content, and a `choice` has a `value`. A name belongs to one `field`, to one `check`, or to the `choice`s of one group, whose values all differ (`bad-field`).
 - **Form:** every entry of the form section names a field of the body, and no name has two entries. The value of a check is `yes` or `no`, and the value of a group of choices is the `value` of one of them (`bad-form`).
 - **Comments:** the comments section follows the rules of section 2.4: only `comment` directives, each with a `by`, a `date` that is a date, an `at` that names a line where a block starts, a `quote` that is in that block's text, and a `re` that names another comment (`bad-comment`). Links and images in a comment are checked as those of the body are.
+- **Tables:** every `table` directive follows the rules of section 3.5 (`bad-table`).
 - **Page references:** every `page` inline directive has an `of` attribute and no content (`bad-directive`), and its `of` names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).
 

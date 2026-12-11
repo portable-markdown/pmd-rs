@@ -19,6 +19,7 @@ mod container;
 mod error;
 mod inline;
 mod json;
+mod table;
 mod text;
 
 pub use ast::{
@@ -29,4 +30,5 @@ pub use check::check;
 pub use container::parse;
 pub use error::Error;
 pub use json::to_json;
+pub use table::{Caption, Table};
 pub use text::text_of;

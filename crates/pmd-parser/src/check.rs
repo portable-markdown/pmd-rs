@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Attrs, Block, BlockKind, Document, Inline};
 use crate::error::Error;
+use crate::table::Table;
 use crate::text::text_of;
 
 /// Checks the rules that need the whole document: ids are unique, links and
@@ -181,6 +182,12 @@ impl<'d> Checker<'d, '_> {
                 &block.kind
             {
                 self.attrs(attrs, block.line);
+            }
+            if let BlockKind::Directive { name, children, .. } = &block.kind
+                && name == "table"
+                && let Err(error) = Table::read(block.line, children)
+            {
+                self.errors.push(error);
             }
             match &block.kind {
                 BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
@@ -607,6 +614,28 @@ mod tests {
                 ("bad-attribute", 10)
             ]
         );
+    }
+
+    #[test]
+    fn a_table_directive_holds_one_table_and_its_caption() {
+        let table = "| a |\n|--|\n| 1 |";
+        for body in [
+            format!("::: table {{#t .wide}}\n{table}\n:::"),
+            format!("::: table\nA caption.\n\n{table}\n:::"),
+            format!("::: table\n{table}\n\nA caption\nof two lines.\n:::"),
+        ] {
+            assert_eq!(codes(&body, ""), [], "{body}");
+        }
+        for (body, line) in [
+            ("::: table\n:::".to_string(), 4),
+            ("::: table\nOnly a caption.\n:::".to_string(), 4),
+            (format!("::: table\n{table}\n\n{table}\n:::"), 9),
+            (format!("::: table\nOne.\n\n{table}\n\nTwo.\n:::"), 11),
+            (format!("::: table\n{table}\n\n- a list\n:::"), 9),
+            (format!("::: table\n# Title\n\n{table}\n:::"), 5),
+        ] {
+            assert_eq!(codes(&body, ""), [("bad-table", line)], "{body}");
+        }
     }
 
     #[test]

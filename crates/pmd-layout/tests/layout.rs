@@ -784,7 +784,11 @@ fn an_inline_directive_is_an_element_of_its_own_name() {
 #[test]
 fn a_directive_may_not_take_the_name_of_an_element() {
     assert_eq!(code_of("a :em[b]", ""), "reserved-name");
-    assert_eq!(code_of("::: table\na\n:::", ""), "reserved-name");
+    assert_eq!(code_of("::: tr\na\n:::", ""), "reserved-name");
+    assert_eq!(code_of(":: caption", ""), "reserved-name");
+    assert_eq!(code_of("a :table[b]", ""), "reserved-name");
+    // A `table` directive is the table itself, and must hold one.
+    assert_eq!(code_of("::: table\na\n:::", ""), "bad-table");
 }
 
 /// A page 200pt square with room for eight lines of 20pt, and no space between blocks.
@@ -967,6 +971,90 @@ fn a_page_reference_must_name_an_id_and_hold_nothing() {
         .err()
         .unwrap();
     assert_eq!(error.line, 7);
+}
+
+const TABLE: &str = "| Head | y |\n|:--|:--|\n| one | two |";
+
+#[test]
+fn a_table_directive_gives_the_table_its_id_and_classes() {
+    let bare = lay(&format!("before\n\n{TABLE}\n\nafter"), "");
+    let wrapped = lay(&format!("before\n\n::: table\n{TABLE}\n:::\n\nafter"), "");
+    assert_eq!(runs(&bare), runs(&wrapped));
+    assert_eq!(rects(&bare), rects(&wrapped));
+
+    let body = format!("before\n\n::: table {{#t .wide}}\n{TABLE}\n:::");
+    let style = "table { border: 1pt solid #000; } table.wide { width: 100%; }";
+    let layout = lay(&body, style);
+    let before = run(&layout, "before");
+    let borders = rects(&layout);
+    let top = borders.iter().map(|rect| rect.1).min().unwrap();
+    let left = borders.iter().map(|rect| rect.0).min().unwrap();
+    let right = borders.iter().map(|rect| rect.0 + rect.2).max().unwrap();
+    // The width is that of the columns, and the borders are outside it.
+    assert_eq!(
+        (left, right - left),
+        (before.x, 595_276 - 2 * before.x + 2_000)
+    );
+    assert_eq!(anchors(&layout), [(0, left, top, "t")]);
+}
+
+#[test]
+fn a_caption_is_as_wide_as_its_table_and_stays_with_it() {
+    let words = "caption ".repeat(12);
+    let style = "table { border: 1pt solid #000; margin-inline-start: 30pt; }\n\
+        caption { margin: 5pt 0; background-color: #eeeeee; }";
+    let above = lay(&format!("::: table {{#t}}\n{words}\n\n{TABLE}\n:::"), style);
+    let below = lay(&format!("::: table {{#t}}\n{TABLE}\n\n{words}\n:::"), style);
+
+    let grey = |rect: &(i64, i64, i64, i64, [u8; 3])| rect.4 == [0xee; 3];
+    let boxes = |layout: &Layout| -> (i64, i64, i64, i64) {
+        let borders: Vec<_> = coloured(layout).into_iter().filter(|r| !grey(r)).collect();
+        let left = borders.iter().map(|r| r.0).min().unwrap();
+        let top = borders.iter().map(|r| r.1).min().unwrap();
+        let right = borders.iter().map(|r| r.0 + r.2).max().unwrap();
+        let bottom = borders.iter().map(|r| r.1 + r.3).max().unwrap();
+        (left, top, right - left, bottom - top)
+    };
+    for layout in [&above, &below] {
+        let (x, _, width, _) = boxes(layout);
+        let caption: Vec<_> = coloured(layout).into_iter().filter(grey).collect();
+        // The caption starts where the table's border box does and is as wide,
+        // so its text takes several lines.
+        assert_eq!((caption[0].0, caption[0].2), (x, width));
+        assert!(caption[0].3 > 2 * 15_225);
+    }
+    // Five points lie between the two, and the id is at the top of both.
+    let (x, top, _, height) = boxes(&above);
+    let caption = coloured(&above).into_iter().find(grey).unwrap();
+    assert_eq!(caption.1 + caption.3 + 5_000, top);
+    assert_eq!(anchors(&above), [(0, x, caption.1, "t")]);
+    let (x, top, _, _) = boxes(&below);
+    let caption = coloured(&below).into_iter().find(grey).unwrap();
+    assert_eq!(top + height + 5_000, caption.1);
+    assert_eq!(anchors(&below), [(0, x, top, "t")]);
+}
+
+#[test]
+fn no_page_is_cut_between_a_table_and_its_caption() {
+    // Seven lines, then a caption of one line and a table of two rows: the
+    // caption would fit on the first page, and goes to the second.
+    let filler = "line\\\n".repeat(6) + "line";
+    let style = format!("{SMALL_PAGE}\ntd, th {{ padding: 0; }} table, caption {{ margin: 0; }}");
+    let table = "| a |\n|--|\n| b |";
+    let above = lay(
+        &format!("{filler}\n\n::: table\nCaption\n\n{table}\n:::"),
+        &style,
+    );
+    assert_eq!(page_texts(&above, 1), ["Caption", "a", "b"]);
+    // Six lines and the two rows fill the first page, and the caption would
+    // be alone on the second.
+    let filler = "line\\\n".repeat(5) + "line";
+    let below = lay(
+        &format!("{filler}\n\n::: table\n{table}\n\nCaption\n:::"),
+        &style,
+    );
+    assert_eq!(below.pages.len(), 2);
+    assert_eq!(page_texts(&below, 1), ["a", "b", "Caption"]);
 }
 
 #[test]

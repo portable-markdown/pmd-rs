@@ -76,6 +76,7 @@ Style applies to a tree of elements built from the body.
 | Quote | `blockquote` |
 | Bulleted list, ordered list, list item | `ul`, `ol`, `li` |
 | Table, row, cell of a header row, other cell | `table`, `tr`, `th`, `td` |
+| `table` directive, its caption | `table`, `caption` |
 | Rule | `hr` |
 | Directive, leaf directive | An element named after the directive |
 | Emphasis, strong, code span, link, image | `em`, `strong`, `code`, `a`, `img` |
@@ -83,7 +84,7 @@ Style applies to a tree of elements built from the body.
 
 Three inline directives are form fields, and their elements are `field`, `check` and `choice` (section 5.1).
 
-An element takes its id and classes from its attribute block, and a table row from the block that ends it. A directive of any kind may not use the name of another element in this table (`reserved-name`).
+An element takes its id and classes from its attribute block, and a table row from the block that ends it. A `table` directive and the table it holds are one element, so a table gets its id and classes from the directive, and a table with no directive has none. Any other directive, and any inline directive, may not use the name of another element in this table (`reserved-name`).
 
 Every element has a fixed role: `em`, `strong`, `code`, `a`, `img` and the element of an inline directive are inline, and every other element is a block. There is no `display` property. One name may serve a directive and an inline directive. A selector with that name matches both, and each takes from the rule the properties that apply to its role.
 
@@ -202,7 +203,7 @@ Borders are drawn inside the box's border area. Backgrounds cover the content an
 
 Every element with an id has an anchor: the point on a page where the element starts. A viewer goes there when a link to `#id` is followed, and a page reference (section 8.4) gives the label of the page it is on.
 
-- **Blocks:** the anchor is the top corner of the block's border box, on its start side, on the page where the box starts.
+- **Blocks:** the anchor is the top corner of the block's border box, on its start side, on the page where the box starts. A table with a caption above it has its anchor at the top corner of the caption's border box.
 - **Table rows:** the anchor is the top corner of the row, on its start side.
 - **Inline elements:** the anchor is at the top of the line that holds the element's first character, at the start edge of the content area of the block or cell the line is in. An element with no content takes the character after it in the block. If no character is after it, its anchor is on the block's last line.
 - **No text:** in a block whose only content is inline elements with no content, the anchors are where the top of the block's first line would be.
@@ -379,6 +380,8 @@ The table's content width is the sum of its column widths, so a table whose `wid
 
 A row is as tall as its tallest cell, and every cell in it is that tall. Cell content is aligned to the top of the row. Cells sit side by side with no gap and no overlap. Each cell draws its borders inside its own box, so two borders on a shared edge lie next to each other and are not merged.
 
+The caption of a `table` directive is a block of text. It is above the table's box if it comes before the table in the body, and below it if it comes after. Its container starts where the table's border box starts and is as wide, so a caption wraps at the width of its table. The table's margins are around the two together, and the space between them is the caption's margin on that side. The table's borders, padding and background do not take in the caption. The table's `width` is that of its columns, as it is without a caption.
+
 To rule a grid with single lines, give the cells a top and a start border and the table a bottom and an end border:
 
 ```css
@@ -404,6 +407,7 @@ A cut may not fall:
 - inside an element with `break-inside: avoid`;
 - after an element with `break-after: avoid`, or before one with `break-before: avoid`;
 - between a table's header rows, or between the last of them and the row after it;
+- between a table and its caption;
 - between lines where it would leave fewer than `orphans` lines of the block before the cut, or fewer than `widows` after it.
 
 A cut must fall before an element with `break-before: page` and after one with `break-after: page`.
@@ -472,6 +476,7 @@ ol { list-style-type: decimal; }
 li, li p, li ul, li ol { margin-top: 0.25em; margin-bottom: 0.25em; }
 
 th, td { padding: 0.25em 0.5em; }
+caption { margin-top: 0.4em; margin-bottom: 0.4em; }
 hr { border-top: 0.5pt solid #000; margin-top: 1.2em; margin-bottom: 1.2em; }
 
 field { border-bottom: 0.5pt solid #000; }

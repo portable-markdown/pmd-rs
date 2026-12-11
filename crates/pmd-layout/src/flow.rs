@@ -7,10 +7,12 @@ use std::collections::HashMap;
 use std::mem::take;
 use std::ops::Range;
 
-use pmd_parser::{Align, Attrs, Block, BlockKind, Document, Error, Inline, TableRow};
+use pmd_parser::{
+    Align, Attrs, Block, BlockKind, Caption, Document, Error, Inline, Table, TableRow,
+};
 use pmd_style::{
-    Border, Break, Cascade, Direction, Element, ListStyle, PageLabel, Rgb, Size, Style, TextAlign,
-    Units, div_round,
+    Border, Break, Cascade, Direction, Element, ListStyle, PageLabel, Rgb, Sides, Size, Style,
+    TextAlign, Units, div_round,
 };
 
 use crate::Item;
@@ -258,7 +260,7 @@ fn plain(name: &str) -> Element<'_> {
 
 /// Section 3.1: a directive may not take the name of a built-in element.
 fn own_name(name: &str) -> Result<&str, Problem> {
-    const BUILT_IN: [&str; 23] = [
+    const BUILT_IN: [&str; 24] = [
         "body",
         "h1",
         "h2",
@@ -282,6 +284,7 @@ fn own_name(name: &str) -> Result<&str, Problem> {
         "code",
         "a",
         "img",
+        "caption",
     ];
     if BUILT_IN.contains(&name) {
         return Err((
@@ -498,6 +501,8 @@ impl<'a> Flow<'a> {
                 BlockKind::List { start: Some(_), .. } => ("ol", NO_ATTRS),
                 BlockKind::Table { .. } => ("table", NO_ATTRS),
                 BlockKind::Rule => ("hr", NO_ATTRS),
+                // Section 7.2: a `table` directive is the table it holds.
+                BlockKind::Directive { name, attrs, .. } if name == "table" => ("table", attrs),
                 BlockKind::Directive { name, attrs, .. } => {
                     let name = own_name(name).map_err(|(code, why)| Error::new(line, code, why))?;
                     (name, attrs)
@@ -510,27 +515,23 @@ impl<'a> Flow<'a> {
             });
             self.separate(previous_bottom, &style);
             self.id = attrs.id.clone();
-            let notes = self.notes.get(&line).filter(|_| innermost(block));
-            for note in notes.cloned().unwrap_or_default() {
+            if innermost(block) {
                 let has_text = matches!(
                     block.kind,
                     BlockKind::Paragraph(_) | BlockKind::Heading { .. } | BlockKind::Table { .. }
                 );
-                match note.quote {
-                    None => self.pinned.push(note.comment),
-                    Some(_) if has_text => self.quotes.push(note),
-                    Some(_) => {
-                        return Err(Error::new(
-                            note.line,
-                            "bad-comment",
-                            "a `quote` needs a paragraph, a heading or a table",
-                        ));
-                    }
-                }
+                self.take_notes(line, has_text)?;
             }
+            let table = match &block.kind {
+                BlockKind::Directive { name, children, .. } if name == "table" => {
+                    Some(Table::read(line, children)?)
+                }
+                _ => Table::bare(block),
+            };
             match &block.kind {
-                BlockKind::Table { align, head, rows } => {
-                    self.table(line, &style, area, align, head, rows)?
+                _ if table.is_some() => {
+                    let table = table.expect("the block is a table");
+                    self.table(line, &style, area, &table)?
                 }
                 kind => self.boxed(line, &style, area, |flow, inner| match kind {
                     BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
@@ -545,14 +546,42 @@ impl<'a> Flow<'a> {
                 })?,
             }
             self.cascade.leave();
-            if let Some(note) = self.quotes.first() {
-                let quote = note.quote.unwrap_or("");
-                let message = format!("the block does not have the text `{quote}`");
-                return Err(Error::new(note.line, "bad-comment", message));
-            }
+            self.quotes_found()?;
             previous_bottom = Some(style.margin.bottom.unwrap_or(0));
         }
         Ok(())
+    }
+
+    /// Takes up the comments about the block that starts on `line`. Those
+    /// with a quote wait for the block's text, which `has_text` says it has,
+    /// and the others for its box.
+    fn take_notes(&mut self, line: usize, has_text: bool) -> Result<(), Error> {
+        for note in self.notes.get(&line).cloned().unwrap_or_default() {
+            match note.quote {
+                None => self.pinned.push(note.comment),
+                Some(_) if has_text => self.quotes.push(note),
+                Some(_) => {
+                    return Err(Error::new(
+                        note.line,
+                        "bad-comment",
+                        "a `quote` needs a paragraph, a heading or a table",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails if a quoted passage was not in the text of the block just laid out.
+    fn quotes_found(&self) -> Result<(), Error> {
+        match self.quotes.first() {
+            Some(note) => {
+                let quote = note.quote.unwrap_or("");
+                let message = format!("the block does not have the text `{quote}`");
+                Err(Error::new(note.line, "bad-comment", message))
+            }
+            None => Ok(()),
+        }
     }
 
     /// Section 6.9: finds the quoted passages of the comments about the block
@@ -927,18 +956,39 @@ impl<'a> Flow<'a> {
         })
     }
 
+    /// Lays out the caption of a table, in the element `caption`.
+    fn caption(&mut self, caption: &Caption<'_>, area: Area) -> Result<Style, Error> {
+        let line = caption.line;
+        let style = self.cascade.enter(plain("caption"));
+        self.take_notes(line, true)?;
+        self.boxed(line, &style, area, |flow, inner| {
+            flow.text(line, &style, inner, Some(caption.content), "")
+        })?;
+        self.cascade.leave();
+        self.quotes_found()?;
+        Ok(style)
+    }
+
     /// Section 7.2: a table. Each of its rows is one row of the column.
+    /// `line` is where the table's element starts: its first row, or the
+    /// directive around it.
     fn table(
         &mut self,
         line: usize,
         style: &Style,
         area: Area,
-        align: &[Align],
-        head: &[TableRow],
-        body: &[TableRow],
+        table: &Table<'_>,
     ) -> Result<(), Error> {
         if style.direction == Direction::Rtl {
             return Err(not_implemented(line, "right-to-left blocks"));
+        }
+        let (align, head, body) = (table.align, table.head, table.rows);
+        // Comments about the rows, where a directive has its own on another line.
+        let mut pinned = Vec::new();
+        if table.line != line {
+            let waiting = take(&mut self.pinned);
+            self.take_notes(table.line, true)?;
+            pinned = std::mem::replace(&mut self.pinned, waiting);
         }
         let limit = content_width(style, area);
 
@@ -980,18 +1030,68 @@ impl<'a> Flow<'a> {
             ));
         }
 
-        // The table's box is as wide as its columns.
+        if table.line != line {
+            self.quotes_found()?;
+        }
+
+        // The table's box is as wide as its columns. Its margins, and what it
+        // says about breaks, are around it and its caption together.
+        let columns_width: Units = widths.iter().sum();
+        let (start_edge, end_edge) = edges(style);
+        let mut around = style.clone();
+        around.width = Size::Length(start_edge + columns_width + end_edge);
+        around.padding = Sides::default();
+        around.border = Sides::default();
+        around.background = None;
         let mut sized = style.clone();
-        sized.width = Size::Length(widths.iter().sum());
-        self.boxed(line, &sized, area, |flow, inner| {
+        sized.width = Size::Length(columns_width);
+        sized.margin.start = Some(0);
+        sized.margin.end = Some(0);
+        sized.break_before = Break::Auto;
+        sized.break_after = Break::Auto;
+        sized.break_inside_avoid = false;
+        sized.page_label = None;
+        let above = table.caption.filter(|caption| caption.above);
+        let below = table.caption.filter(|caption| !caption.above);
+        self.boxed(line, &around, area, |flow, area| {
+            // Section 8.1: no cut falls between a caption and its table.
+            if let Some(caption) = above {
+                let caption = flow.caption(&caption, area)?;
+                flow.margin = caption.margin.bottom.unwrap_or(0);
+                flow.after = flow.after.max(Break::Avoid);
+            }
+            flow.pinned.extend(pinned);
+            flow.grid(table.line, &sized, area, head.len(), &grid, &widths)?;
+            if let Some(caption) = below {
+                let style = flow.cascade.enter(plain("caption"));
+                flow.cascade.leave();
+                flow.margin = style.margin.top.unwrap_or(0);
+                flow.before = flow.before.max(Break::Avoid);
+                flow.caption(&caption, area)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The rows of a table, in the table's own box.
+    fn grid(
+        &mut self,
+        line: usize,
+        style: &Style,
+        area: Area,
+        header_rows: usize,
+        grid: &[(&TableRow, Style, Vec<Cell>)],
+        widths: &[Units],
+    ) -> Result<(), Error> {
+        self.boxed(line, style, area, |flow, inner| {
             let first = flow.rows.len();
-            let header = first..first + head.len();
+            let header = first..first + header_rows;
             for (index, (source, row_style, cells)) in grid.iter().enumerate() {
                 let fail = |(code, message): Problem| Error::new(source.line, code, message);
                 let mut height = 0;
                 let mut laid = Vec::with_capacity(cells.len());
                 let mut x = inner.x;
-                for (cell, &width) in cells.iter().zip(&widths) {
+                for (cell, &width) in cells.iter().zip(widths) {
                     let style = &cell.style;
                     let (start, end) = edges(style);
                     let top = width_of(style.border.top) + style.padding.top;
@@ -1046,7 +1146,7 @@ impl<'a> Flow<'a> {
 
                 // A cut may fall between rows, but not between the header rows
                 // or between the last of them and the row after it.
-                let inside = (index > 0).then_some(index > head.len());
+                let inside = (index > 0).then_some(index > header_rows);
                 let row = flow.emit(height, items, inside);
                 if header.contains(&row) {
                     flow.rows[row].header = true;
