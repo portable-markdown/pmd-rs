@@ -68,7 +68,7 @@ fn run<'a>(layout: &'a Layout, text: &str) -> &'a TextRun {
         .unwrap_or_else(|| panic!("no run `{text}`"))
 }
 
-/// The layout of each sample is recorded beside it, as `samples/<name>.layout`.
+/// The layout of each sample is recorded as `tests/recorded/<name>.layout`.
 /// After a deliberate change to the rules, run the tests with `PMD_BLESS=1` to
 /// record them again.
 fn matches_the_recorded_layout(name: &str) {
@@ -76,7 +76,8 @@ fn matches_the_recorded_layout(name: &str) {
     let layout = try_layout(&src).unwrap();
     assert!(layout.warnings.is_empty());
     let record = layout.record();
-    let path = samples().join(format!("{name}.layout"));
+    let recorded = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recorded");
+    let path = recorded.join(format!("{name}.layout"));
     if env::var_os("PMD_BLESS").is_some() {
         fs::write(&path, format!("{record}\n")).unwrap();
     }
