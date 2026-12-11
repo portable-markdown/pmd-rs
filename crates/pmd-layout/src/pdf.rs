@@ -1835,6 +1835,7 @@ impl Layout {
                         .or_default()
                         .push([*x, *y, *width, *height]),
                     Item::Part(part) => tagger.leaf = tagger.tree.part(*part),
+                    Item::Lang(_) => {}
                     Item::Field {
                         x,
                         y,

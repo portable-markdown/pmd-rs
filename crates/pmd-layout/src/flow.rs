@@ -819,6 +819,11 @@ impl<'a> Flow<'a> {
                 }
                 None => None,
             };
+            // The language the element states, for those who read the text:
+            // it changes nothing of the layout.
+            let lang = attrs.pairs.iter().find(|(key, _)| key == "lang");
+            let lang = lang.filter(|(_, tag)| pmd_parser::is_language_tag(tag));
+            let outer_lang = lang.map(|(_, tag)| builder.set_lang(Some(tag.clone())));
             let inner = builder.span(style, name == "code", self.fonts);
             if let Some(id) = &attrs.id {
                 builder.anchor(id);
@@ -836,6 +841,9 @@ impl<'a> Flow<'a> {
             }
             if let Some(outer) = outer_link {
                 builder.end_link(outer);
+            }
+            if let Some(outer) = outer_lang {
+                builder.set_lang(outer);
             }
             self.cascade.leave();
         }

@@ -152,19 +152,30 @@ pub enum Item {
     /// it are of, up to the next such item or the end of the page. A page
     /// starts with what is of no part.
     Part(Part),
+    /// The language that an inline element gives the text and images after
+    /// it, up to the next such item or the end of the page. With none, they
+    /// are in the language of their block, as they are when a page starts.
+    Lang(Option<String>),
 }
 
 /// Section 10.2 of `LAYOUT.md`: leaves a part only where it is needed,
 /// before the first thing that is of another part than the thing before it.
-/// Every marker is stated, since two markers may be of one line.
+/// Every marker is stated, since two markers may be of one line. A language
+/// is left in the same way, before the first text or image that is in
+/// another than the one before it.
 fn settle_parts(items: Vec<Item>) -> Vec<Item> {
     let (mut wanted, mut stated) = (Part::None, Part::None);
     let mut again = false;
+    let (mut lang, mut said): (Option<String>, Option<String>) = (None, None);
     let mut settled = Vec::with_capacity(items.len());
     for item in items {
         match item {
             Item::Part(part) => {
                 (wanted, again) = (part, matches!(part, Part::Marker(_)));
+                continue;
+            }
+            Item::Lang(tag) => {
+                lang = tag;
                 continue;
             }
             Item::Text(_) | Item::Image { .. } | Item::Field { .. } | Item::Link { .. }
@@ -174,6 +185,10 @@ fn settle_parts(items: Vec<Item>) -> Vec<Item> {
                 (stated, again) = (wanted, false);
             }
             _ => {}
+        }
+        if matches!(item, Item::Text(_) | Item::Image { .. }) && lang != said {
+            settled.push(Item::Lang(lang.clone()));
+            said.clone_from(&lang);
         }
         settled.push(item);
     }
@@ -202,7 +217,7 @@ impl Item {
                 run.x += right;
                 run.baseline += down;
             }
-            Item::Part(_) => {}
+            Item::Part(_) | Item::Lang(_) => {}
         }
     }
 }
@@ -654,6 +669,9 @@ impl Layout {
                         cell: Some(*cell),
                     },
                     Item::Part(Part::Marker(line)) => Record::Marker { line: *line },
+                    Item::Lang(tag) => Record::Lang {
+                        tag: tag.as_deref(),
+                    },
                 };
                 records.push(record);
             }
@@ -855,6 +873,7 @@ pub fn paint(doc: &Document<'_>) -> Result<Layout, Error> {
                     cell: Some(cell),
                 } => Item::Part(Part::Cell(line, cell)),
                 Record::Marker { line } => Item::Part(Part::Marker(line)),
+                Record::Lang { tag } => Item::Lang(tag.map(str::to_string)),
             });
         }
         pages.push(items);

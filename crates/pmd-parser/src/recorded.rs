@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use crate::ast::Raw;
+use crate::check::is_language_tag;
 use crate::error::Error;
 
 /// The layout version whose records this module reads.
@@ -111,6 +112,10 @@ pub enum Record<'a> {
     Block { line: usize, cell: Option<usize> },
     /// As `Block`, for the marker of the list item that starts on a line.
     Marker { line: usize },
+    /// The language that an inline element gives the `text`, `image` and
+    /// `field` records after it, up to the next `lang` record or the end of
+    /// the page. With no tag, they are in the language of their block.
+    Lang { tag: Option<&'a str> },
 }
 
 /// Writes a word: a space as `\s` and a backslash as `\\`.
@@ -379,6 +384,11 @@ impl<'a> Recorded<'a> {
                     (line > 0).then_some(Record::Marker { line })
                 })()
                 .ok_or_else(|| bad("expected `marker <line>`"))?,
+                "lang" => match rest.as_slice() {
+                    [] => Record::Lang { tag: None },
+                    [tag] if is_language_tag(tag) => Record::Lang { tag: Some(tag) },
+                    _ => return Err(bad("expected `lang` or `lang <language tag>`")),
+                },
                 "link" => (|| {
                     let (x, y, width, height) = boxed(&rest)?;
                     let target = read_word(rest.get(4).filter(|_| rest.len() == 5)?)?;
@@ -500,6 +510,10 @@ impl<'a> Recorded<'a> {
                     Record::Marker { line } => {
                         let _ = write!(out, "marker {line}");
                     }
+                    Record::Lang { tag: None } => out.push_str("lang"),
+                    Record::Lang { tag: Some(tag) } => {
+                        let _ = write!(out, "lang {tag}");
+                    }
                     Record::Link {
                         x,
                         y,
@@ -530,6 +544,7 @@ mod tests {
         link 5 6 7 8 #top\nlink 5 6 7 8 https://example.org/a\\sb\n\
         heading 70866 70866 0\n\
         block 12\nblock 14 2\nmarker 9\nblock 0\n\
+        lang pt-BR\nlang\n\
         page 595276 841890 v";
 
     fn read(text: &str) -> Result<Recorded<'_>, Error> {
@@ -545,7 +560,7 @@ mod tests {
         let page = &recorded.pages[0];
         assert_eq!((page.line, page.width, page.height), (24, 595276, 841890));
         assert_eq!(page.label, "iv");
-        assert_eq!(page.records.len(), 17);
+        assert_eq!(page.records.len(), 19);
         assert_eq!(
             page.records[4],
             Record::Font {
@@ -579,9 +594,11 @@ mod tests {
         let block = |line, cell| Record::Block { line, cell };
         assert_eq!(page.records[13..15], [block(12, None), block(14, Some(2))]);
         assert_eq!(
-            page.records[15..],
+            page.records[15..17],
             [Record::Marker { line: 9 }, block(0, None)]
         );
+        let lang = |tag| Record::Lang { tag };
+        assert_eq!(page.records[17..], [lang(Some("pt-BR")), lang(None)]);
         assert!(recorded.pages[1].records.is_empty());
         assert_eq!(recorded.write(), SECTION);
     }
@@ -646,6 +663,10 @@ mod tests {
             "block -3",
             "marker 0",
             "marker 3 1",
+            "lang ",
+            "lang x",
+            "lang fr fr",
+            "lang fr_FR",
             "link 0 0 1 1",
             "link 0 0 1 1 #a b",
             "link 0 0 1 -1 #a",

@@ -229,6 +229,12 @@ A part is known by a line of the body, counted from 1 as the `at` of a comment c
 
 Rectangles are of no part: they are backgrounds, borders and lines, and say nothing.
 
+### 4.3 Language of a passage
+
+An inline element may state the language of its content with a `lang` attribute (section 3.2 of `SPEC.md`). The layout says so for the words and images inside the element, so that a program that reads the pages aloud knows where another language starts and where it ends. A `lang` attribute that is not a language tag states nothing.
+
+The language that a heading, a block, a table row or the meta section states is not said again in the layout: it is known from the part of the body that a word is of.
+
 ## 5. Images
 
 An image is an embedded asset with the media type `image/png`, `image/jpeg` or `image/svg+xml`. An image whose size cannot be read, or whose width or height is zero, is an error (`bad-image`).
@@ -591,6 +597,7 @@ Places are measured from the top left corner of the page, across and down. A bas
 | `link <x> <y> <width> <height> <target>` | The part of a link on one line (section 6.10), and where the link leads: `#` and an id of the body, or a URL. Nothing is painted for it. |
 | `block <line>` | The part of the body that the words, images, form fields and links that follow on the page are of (section 4.2): the block of text that starts on that line of the body. `block <line> <cell>` is a cell of the table row on that line, and `block 0` is no part. A page starts with no part in force. Nothing is painted for it. |
 | `marker <line>` | As `block`, for the marker of the list item that starts on that line. |
+| `lang <tag>` | The language that an inline element gives the words and images that follow on the page (section 4.3), as a language tag. `lang` with no tag ends it: what follows is in the language of its part. A page starts with none in force. Nothing is painted for it. |
 
 A feature is written `<tag>=<value>`, as in `tnum=1` or `liga=0`. A `font` record lists the features that `font-feature-settings` sets, after `liga=0 clig=0 calt=0` if the words are in `pre` or `code` (section 6.4). They apply in the order written, on top of the features that are on by default.
 
@@ -622,6 +629,7 @@ A layout has exactly one layout section, so that comparing two of them is compar
 - **Pages:** every page in order, each with every item that sections 4 to 8 place on it.
 - **Fonts:** a `font` record stands before the first word or form field of a page, and before every word or form field whose face, size, colour or features are not those of the font in force. There is no other `font` record.
 - **Parts:** a `block` record stands before every word, image, form field and link whose part of the body is not the part in force, and a `marker` record before the first word of every marker. There is no other such record. It stands before the `font` record, if the same word needs both.
+- **Languages:** a `lang` record stands before every word and image whose language, as an inline element states it or not, is not the one in force. There is no other `lang` record. It stands after a `block` or `marker` record and before a `font` record, if the same word needs them.
 - **Words:** a word is added to the record before it if that record is a `text` record with the word's baseline and the word needs no `font` record. Otherwise it starts a `text` record.
 - **End:** there is no line after the last record.
 

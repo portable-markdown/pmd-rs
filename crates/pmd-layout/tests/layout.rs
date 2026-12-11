@@ -926,6 +926,72 @@ fn every_word_says_which_block_of_the_body_it_is_of() {
     assert_eq!(stated.count(), 10);
 }
 
+/// The words of a page, each with the language that an inline element
+/// gives it.
+fn languages(items: &[Item]) -> Vec<(Option<&str>, &str)> {
+    let mut lang = None;
+    let mut found = Vec::new();
+    for item in items {
+        match item {
+            Item::Lang(next) => lang = next.as_deref(),
+            Item::Text(run) => found.push((lang, run.text.as_str())),
+            _ => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn the_words_of_an_inline_element_say_its_language() {
+    let body = "Said :span[bonjour à tous]{lang=fr} and :span[*ciao*]{lang=it}, then left.\n\n\
+        :span[Fin]{lang=fr}\n\nNext :span[x]{lang=q}.";
+    let laid = lay(body, "");
+    let (fr, it) = (Some("fr"), Some("it"));
+    assert_eq!(
+        languages(&laid.pages[0]),
+        [
+            (None, "Said"),
+            (fr, "bonjour"),
+            (fr, "à"),
+            (fr, "tous"),
+            // After the element, the words are in the language of their
+            // block again.
+            (None, "and"),
+            (it, "ciao"),
+            (None, ","),
+            (None, "then"),
+            (None, "left."),
+            (fr, "Fin"),
+            (None, "Next"),
+            // What is no language tag states no language.
+            (None, "x"),
+            (None, "."),
+        ]
+    );
+    // A language is stated where it starts and where it ends, and the
+    // layout section gives the pages as they are.
+    let record = laid.record();
+    let stated: Vec<&str> = record
+        .lines()
+        .filter(|line| line.starts_with("lang"))
+        .collect();
+    assert_eq!(
+        stated,
+        ["lang fr", "lang", "lang it", "lang", "lang fr", "lang"]
+    );
+    let recorded = pmd_parser::with_layout(&document(body, ""), Some(&record)).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_layout::paint(&doc).unwrap().pages, laid.pages);
+
+    // Text with no such element states nothing.
+    let plain = lay("Said *bonjour* and left.", "");
+    assert!(
+        !plain.pages[0]
+            .iter()
+            .any(|item| matches!(item, Item::Lang(_)))
+    );
+}
+
 #[test]
 fn a_header_row_that_is_painted_again_is_no_part_of_the_body() {
     let rows: String = (0..60).map(|i| format!("| row{i} | x |\n")).collect();

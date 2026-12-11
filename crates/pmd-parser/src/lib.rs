@@ -29,7 +29,7 @@ pub use ast::{
     Align, Asset, Attrs, Block, BlockKind, Cell, Comment, Comments, Document, Encoding, Field,
     Form, Heading, Inline, Join, Raw, Signature, TableRow,
 };
-pub use check::check;
+pub use check::{check, is_language_tag};
 pub use container::{parse, with_layout};
 pub use error::Error;
 pub use json::to_json;

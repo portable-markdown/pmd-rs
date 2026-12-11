@@ -125,7 +125,8 @@ impl Layout {
                 | Item::Comment { .. }
                 | Item::Heading { .. }
                 | Item::Link { .. }
-                | Item::Part(_) => {}
+                | Item::Part(_)
+                | Item::Lang(_) => {}
             }
         }
         out.push_str("</svg>\n");

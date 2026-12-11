@@ -32,6 +32,8 @@ pub(crate) struct Span {
     /// The link the text is in, if it is in one: its place among the links
     /// of the block.
     link: Option<usize>,
+    /// The language that an inline element around the text states.
+    lang: Option<String>,
 }
 
 /// A link, and how far its text reaches above the baseline and below it.
@@ -192,6 +194,8 @@ pub(crate) struct ParaBuilder {
     highlight: Option<Highlight>,
     /// The link that the next spans are in.
     link: Option<usize>,
+    /// The language that an inline element gives the next spans.
+    lang: Option<String>,
 }
 
 impl ParaBuilder {
@@ -211,6 +215,7 @@ impl ParaBuilder {
             preformatted,
             highlight: None,
             link: None,
+            lang: None,
         }
     }
 
@@ -232,6 +237,7 @@ impl ParaBuilder {
             candidates,
             highlight: self.highlight,
             link: self.link,
+            lang: self.lang.clone(),
         });
         self.para.spans.len() - 1
     }
@@ -251,6 +257,12 @@ impl ParaBuilder {
 
     pub fn end_link(&mut self, outer: Option<usize>) {
         self.link = outer;
+    }
+
+    /// Sets the language that an inline element gives the spans made from
+    /// now on, and returns the one it replaces.
+    pub fn set_lang(&mut self, lang: Option<String>) -> Option<String> {
+        std::mem::replace(&mut self.lang, lang)
     }
 
     pub fn push(&mut self, span: usize, ch: char) {
@@ -970,6 +982,19 @@ impl Prepared {
                 });
             };
 
+        // The language that the line has stated for what comes next, if it
+        // is known: an inline box may hold text that states its own.
+        let mut stated: Option<&Option<String>> = None;
+        fn say<'p>(
+            lang: &'p Option<String>,
+            stated: &mut Option<&'p Option<String>>,
+            items: &mut Vec<Item>,
+        ) {
+            if *stated != Some(lang) {
+                items.push(Item::Lang(lang.clone()));
+                *stated = Some(lang);
+            }
+        }
         let mut wash = Wash::default();
         let highlight_of = |span: usize| para.spans[span].highlight;
         let mut reach = Reach::default();
@@ -983,7 +1008,12 @@ impl Prepared {
         for (i, segment) in segments.iter().enumerate() {
             for unit in &segment.units {
                 let text = para.text[unit.text.clone()].replace(SOFT_HYPHEN, "");
+                say(&para.spans[unit.span].lang, &mut stated, &mut items);
                 emit(unit, &text, pen, &mut items);
+                if matches!(&unit.content, Content::Object(placed) if matches!(placed.paint, Paint::Items(_)))
+                {
+                    stated = None;
+                }
                 if let Content::Glyphs(shaped) = &unit.content {
                     underline(unit.span, unit.face, pen, pen + unit.width, &mut items);
                     for (index, mark) in para.marks.iter().enumerate() {
@@ -1019,6 +1049,7 @@ impl Prepared {
             }
             if i + 1 == segments.len() {
                 if let Some(unit) = segment.hyphen.as_ref().filter(|_| hyphen) {
+                    say(&para.spans[unit.span].lang, &mut stated, &mut items);
                     emit(unit, "-", pen, &mut items);
                     wash.add(highlight_of(unit.span), pen, pen + unit.width, baseline);
                     reach.add(link_of(unit.span), pen, pen + unit.width);

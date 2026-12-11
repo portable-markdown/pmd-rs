@@ -519,7 +519,7 @@ fn is_field_name(name: &str) -> bool {
 
 /// A language tag, checked for its shape only: two or three letters, then
 /// parts of one to eight letters or digits, each after a hyphen.
-pub(crate) fn is_language_tag(tag: &str) -> bool {
+pub fn is_language_tag(tag: &str) -> bool {
     let mut parts = tag.split('-');
     let primary = parts.next().unwrap_or("");
     matches!(primary.len(), 2 | 3)
