@@ -45,3 +45,7 @@ cargo test
 ```
 
 The layout of each sample is recorded in `crates/pmd-layout/tests/recorded`. After a deliberate change to the layout rules, record them again with `PMD_BLESS=1 cargo test -p pmd-layout recorded_layout`.
+
+## Licence
+
+MIT. See [`LICENSE`](LICENSE).

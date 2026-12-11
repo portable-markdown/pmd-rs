@@ -3,6 +3,7 @@ name = "pmd-layout"
 description = "Layout engine of the Portable Markdown"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 harfrust = "0.16.2"

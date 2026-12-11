@@ -3,6 +3,7 @@ name = "pmd-style"
 description = "Style language of the Portable Markdown"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 pmd-parser = { version = "0.1.0", path = "../pmd-parser" }

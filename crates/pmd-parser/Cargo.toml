@@ -3,5 +3,6 @@ name = "pmd-parser"
 description = "Parser for the Portable Markdown"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
