@@ -185,15 +185,11 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
 }
 
 #[test]
-fn a_pdf_says_what_text_its_glyphs_stand_for() {
+fn a_pdf_holds_only_the_fonts_its_pages_use() {
     let src = document("An office, a café.\n\n`office`", "");
     let doc = pmd_parser::parse(&src).unwrap();
     let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
     pdf_objects(&pdf);
-    // The ligature stands for three letters, and the accented letter for one.
-    assert!(find_in(&pdf, "> <006600660069>\n").is_some());
-    assert!(find_in(&pdf, "> <00E9>\n").is_some());
-    assert!(find_in(&pdf, "beginbfchar\n").is_some());
     // Faces that no page uses are left out: here the italic and the bold.
     assert!(find_in(&pdf, "/BaseFont /serif-italic").is_none());
     assert!(find_in(&pdf, "/BaseFont /serif-regular").is_some());

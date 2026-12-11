@@ -393,7 +393,7 @@ fn write_font(objects: &mut Objects, font: &FontUse, asset: &str) -> usize {
             " /CIDToGIDMap /Identity",
         )
     };
-    let file = objects.stream(&file_dict, &font.bytes);
+    let file = objects.packed(&file_dict, &font.bytes);
     let descriptor = objects.add(format!(
         "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} \
          /FontBBox [{} {} {} {}] /ItalicAngle {angle} /Ascent {ascent} /Descent {descent} \
@@ -441,7 +441,7 @@ fn write_font(objects: &mut Objects, font: &FontUse, asset: &str) -> usize {
         cmap.push_str("endbfchar\n");
     }
     cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend");
-    let to_unicode = objects.stream("", cmap.as_bytes());
+    let to_unicode = objects.packed("", cmap.as_bytes());
 
     objects.add(format!(
         "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H \
@@ -803,7 +803,7 @@ impl Layout {
                 }
             }
             content.text(false);
-            let stream = objects.stream("", content.out.trim_end().as_bytes());
+            let stream = objects.packed("", content.out.trim_end().as_bytes());
             objects.set(
                 page,
                 format!(
@@ -919,6 +919,48 @@ mod tests {
             }
         }
         streams
+    }
+
+    #[test]
+    fn streams_are_compressed_and_read_back_as_they_were() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/invoice.pmd");
+        let src = std::fs::read_to_string(path).unwrap();
+        let doc = pmd_parser::parse(&src).unwrap();
+        let pdf = crate::layout(&doc).unwrap().pdf(&doc).unwrap();
+        let streams = streams(&pdf);
+        // What the page paints, then a font file and a map to text for each
+        // of three fonts.
+        assert_eq!(streams.len(), 1 + 3 * 2);
+        let text = |stream: &Vec<u8>| String::from_utf8(stream.clone()).ok();
+        let content = text(&streams[0]).unwrap();
+        assert!(
+            content.contains(" Tf\n") && content.ends_with("ET"),
+            "{content}"
+        );
+        let fonts = streams
+            .iter()
+            .filter(|stream| stream.starts_with(&[0, 1, 0, 0]));
+        let sizes: Vec<String> = fonts
+            .map(|font| format!("/Length1 {} ", font.len()))
+            .collect();
+        assert_eq!(sizes.len(), 3);
+        for size in &sizes {
+            assert!(
+                pdf.windows(size.len()).any(|part| part == size.as_bytes()),
+                "{size}"
+            );
+        }
+        let maps = streams
+            .iter()
+            .filter_map(text)
+            .filter(|map| map.contains("beginbfchar\n"));
+        let maps: Vec<String> = maps.collect();
+        assert_eq!(maps.len(), 3);
+        // A ligature stands for its letters.
+        assert!(maps.iter().any(|map| map.contains("> <00660069>\n")));
+        // The file is much smaller than what its streams hold.
+        let held: usize = streams.iter().map(Vec::len).sum();
+        assert!(pdf.len() * 10 < held * 7, "{} of {held}", pdf.len());
     }
 
     #[test]
