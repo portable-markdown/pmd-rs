@@ -158,8 +158,9 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
     let laid = layout(&doc).unwrap();
     let pdf = laid.pdf(&doc).unwrap();
     // The catalogue, the pages, the information, the resources, a page with
-    // its content and its one link, and five objects for each of three fonts.
-    assert_eq!(pdf_objects(&pdf), 4 + 3 + 3 * 5);
+    // its content and its one link, five objects for each of three fonts,
+    // and the outline with its three headings.
+    assert_eq!(pdf_objects(&pdf), 4 + 3 + 3 * 5 + 4);
     for part in [
         "/Type /Pages /Count 1 ",
         "/MediaBox [0 0 595.276 841.89]",
@@ -176,6 +177,11 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
         // The ids of the document are places that a link to the PDF can name.
         "(order) [",
         "(total) [",
+        // The headings are the outline, each under the one it belongs to.
+        " /Outlines ",
+        "<< /Type /Outlines /First ",
+        "/Title (Invoice 2026-0412) /Parent ",
+        "/Title (Deliveries) /Parent ",
         // The link at the foot of the page leads to its top.
         "/Subtype /Link /Rect [",
         "/Dest (top) >>",

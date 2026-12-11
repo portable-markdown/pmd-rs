@@ -8,12 +8,12 @@
 //! JPEG and PNG images are written as they are, and the shapes of an SVG
 //! image are drawn: see `drawing.rs` for the part of SVG that is read.
 //! Links work: one to an id goes to the place of that id, and one to a URL
-//! opens it.
+//! opens it. The headings of the body are the outline of the PDF.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use pmd_parser::{Document, Error};
+use pmd_parser::{Document, Error, Heading, text_of};
 use pmd_style::{Rgb, Units, div_round};
 
 use crate::drawing::{self, Drawing, Refusal, number};
@@ -792,6 +792,82 @@ fn write_image(objects: &mut Objects, image: &crate::Image) -> Result<usize, Err
     }
 }
 
+/// Writes the outline of the document: its headings, each under the nearest
+/// heading before it that has a lower level. `places` gives the place of a
+/// heading by its number. Returns the number of the outline's root, or
+/// `None` if no heading has both a place and words.
+fn write_outline(
+    objects: &mut Objects,
+    headings: &[Heading<'_>],
+    places: &[(usize, String)],
+) -> Option<usize> {
+    let mut entries = Vec::new();
+    for (number, place) in places {
+        // What stands for an image or a field has no words.
+        let title = headings
+            .get(*number)
+            .map(|heading| text_of(heading.content));
+        let title = title.map(|title| title.replace('\u{fffc}', "").trim().to_string());
+        if let Some(title) = title.filter(|title| !title.is_empty()) {
+            entries.push((headings[*number].level, title, place));
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let root = objects.reserve();
+    let ids: Vec<usize> = entries.iter().map(|_| objects.reserve()).collect();
+    // The entries under each entry, and under the root, which comes last.
+    let mut under: Vec<Vec<usize>> = vec![Vec::new(); entries.len() + 1];
+    let mut parents = Vec::with_capacity(entries.len());
+    let mut open: Vec<usize> = Vec::new();
+    for (index, (level, ..)) in entries.iter().enumerate() {
+        while open.last().is_some_and(|&last| entries[last].0 >= *level) {
+            open.pop();
+        }
+        let parent = open.last().copied().unwrap_or(entries.len());
+        under[parent].push(index);
+        parents.push(parent);
+        open.push(index);
+    }
+    // How many entries are below each one, at any depth.
+    let mut below = vec![0usize; entries.len() + 1];
+    for index in (0..entries.len()).rev() {
+        below[parents[index]] += 1 + below[index];
+    }
+    let number_of = |index: usize| ids.get(index).copied().unwrap_or(root);
+    let ends = |index: usize| match (under[index].first(), under[index].last()) {
+        (Some(&first), Some(&last)) => format!(
+            " /First {} 0 R /Last {} 0 R /Count {}",
+            ids[first], ids[last], below[index]
+        ),
+        _ => String::new(),
+    };
+    for (index, (_, title, place)) in entries.iter().enumerate() {
+        let beside = &under[parents[index]];
+        let at = beside.iter().position(|&other| other == index).unwrap_or(0);
+        let mut body = format!(
+            "<< /Title {} /Parent {} 0 R /Dest {place}",
+            text_string(title),
+            number_of(parents[index])
+        );
+        if let Some(&before) = at.checked_sub(1).and_then(|before| beside.get(before)) {
+            let _ = write!(body, " /Prev {} 0 R", ids[before]);
+        }
+        if let Some(&after) = beside.get(at + 1) {
+            let _ = write!(body, " /Next {} 0 R", ids[after]);
+        }
+        body.push_str(&ends(index));
+        body.push_str(" >>");
+        objects.set(ids[index], body);
+    }
+    objects.set(
+        root,
+        format!("<< /Type /Outlines{} >>", ends(entries.len())),
+    );
+    Some(root)
+}
+
 /// What a link does in a PDF: it goes to a place of the file that has a
 /// name, or it opens a URL. A link to an asset does nothing.
 fn link_action(target: &str) -> Option<String> {
@@ -870,6 +946,7 @@ impl Layout {
         // The pages come first, since they say which glyphs are in use.
         let mut kids = Vec::with_capacity(self.pages.len());
         let mut places: BTreeMap<&str, String> = BTreeMap::new();
+        let mut headings: Vec<(usize, String)> = Vec::new();
         for items in &self.pages {
             let page = objects.reserve();
             let mut links = String::new();
@@ -929,7 +1006,12 @@ impl Layout {
                         ));
                         let _ = write!(links, "{link} 0 R ");
                     }
-                    Item::Comment { .. } | Item::Field { .. } | Item::Heading { .. } => {}
+                    Item::Heading { x, y, heading } => {
+                        let top = pt(self.page.height - *y);
+                        let place = format!("[{page} 0 R /XYZ {} {top} null]", pt(*x));
+                        headings.push((*heading, place));
+                    }
+                    Item::Comment { .. } | Item::Field { .. } => {}
                 }
             }
             content.text(false);
@@ -995,11 +1077,14 @@ impl Layout {
         let lang = doc.meta_value("lang").map_or(String::new(), |lang| {
             format!(" /Lang {}", text_string(lang))
         });
+        // The headings of the document are its outline.
+        let outline = write_outline(&mut objects, &doc.heading_list(), &headings);
+        let outline = outline.map_or(String::new(), |root| format!(" /Outlines {root} 0 R"));
         objects.set(
             catalog,
             format!(
                 "<< /Type /Catalog /Pages {pages} 0 R /PageLabels << /Nums [{labels}] >> \
-                 /Names << /Dests << /Names [{names}] >> >>{lang} >>"
+                 /Names << /Dests << /Names [{names}] >> >>{outline}{lang} >>"
             ),
         );
 
@@ -1404,6 +1489,54 @@ mod tests {
             "{shapes}"
         );
         assert!(shapes.ends_with("h\nf\nQ\nQ"), "{shapes}");
+    }
+
+    #[test]
+    fn the_outline_puts_each_heading_under_the_one_it_belongs_to() {
+        let body =
+            "# One\n\n## Two\n\n#### Three\n\n## Four *again*\n\n# ![x](asset:x)\n\n# Five (5)";
+        let src = format!("%PMD-0.1\n%PMD:meta\ntitle: T\n%PMD:body\n{body}\n%PMD:end\n");
+        let doc = pmd_parser::parse(&src).unwrap();
+        let headings = doc.heading_list();
+        // The heading that is only an image has no words, and the last
+        // heading of the body has no place.
+        let places: Vec<(usize, String)> = (0..5).map(|n| (n, format!("[{n}]"))).collect();
+        let mut objects = Objects::default();
+        let root = write_outline(&mut objects, &headings[..5], &places).unwrap();
+        let bodies: Vec<String> = objects
+            .bodies
+            .iter()
+            .map(|body| String::from_utf8(body.clone()).unwrap())
+            .collect();
+        assert_eq!(root, 1);
+        assert_eq!(
+            bodies,
+            [
+                "<< /Type /Outlines /First 2 0 R /Last 2 0 R /Count 4 >>",
+                "<< /Title (One) /Parent 1 0 R /Dest [0] /First 3 0 R /Last 5 0 R /Count 3 >>",
+                "<< /Title (Two) /Parent 2 0 R /Dest [1] /Next 5 0 R /First 4 0 R /Last 4 0 R /Count 1 >>",
+                "<< /Title (Three) /Parent 3 0 R /Dest [2] >>",
+                "<< /Title (Four again) /Parent 2 0 R /Dest [3] /Prev 3 0 R >>",
+            ]
+        );
+        // With the last heading in its place there are two at the top.
+        let places: Vec<(usize, String)> = [0, 5].map(|n| (n, format!("[{n}]"))).to_vec();
+        let mut objects = Objects::default();
+        write_outline(&mut objects, &headings, &places).unwrap();
+        let last = String::from_utf8(objects.bodies[2].clone()).unwrap();
+        assert_eq!(
+            last,
+            "<< /Title (Five \\(5\\)) /Parent 1 0 R /Dest [5] /Prev 2 0 R >>"
+        );
+        assert_eq!(write_outline(&mut objects, &headings, &[]), None);
+        assert_eq!(
+            write_outline(
+                &mut objects,
+                &headings,
+                &[(4, String::new()), (9, String::new())]
+            ),
+            None
+        );
     }
 
     #[test]
