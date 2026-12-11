@@ -351,6 +351,14 @@ The comments section (section 2.4 of `SPEC.md`) never moves anything: the body i
 
 A quote that is not in its block's text is an error (`bad-comment`), as it is for the checker.
 
+### 6.10 Links
+
+Layout gives each link its place on the pages, so that a viewer can take the reader where the link leads. A link of the body leads to its target. A page reference (section 8.4) is a link as well, and leads to `#` and the id it names.
+
+- **Place:** a box on every line that holds part of the link's content. Across, the box runs from the left end of the content's first glyph, space or inline box on the line to the right end of its last, without spaces that hang at the end of the line. Up and down, it runs as the background of the link's element would (section 6.8).
+- **Painting:** nothing is painted for a link. How a link looks is what the style gives its element. Among the items of a line, the boxes of its links come after the places of its comments and before its text.
+- **No place:** a link whose target is empty or holds a control character has no place.
+
 ## 7. Lists and tables
 
 ### 7.1 Lists
@@ -559,6 +567,7 @@ Places are measured from the top left corner of the page, across and down. A bas
 | `anchor <x> <y> <id>` | The place of the element with that id (section 4.1). Nothing is painted for it. |
 | `comment <x> <y> <width> <height> <n>` | A place where a comment applies (section 6.9). Comments are counted from 0 in the order of the comments section. Nothing is painted for it. |
 | `field <x> <y> <width> <height> <name>` | The box of a form field (section 5.1). The record of a `choice` ends with one more word, the value it stands for. What the field shows, such as its border and its value, is in the records after it. |
+| `link <x> <y> <width> <height> <target>` | The part of a link on one line (section 6.10), and where the link leads: `#` and an id of the body, or a URL. Nothing is painted for it. |
 
 A feature is written `<tag>=<value>`, as in `tnum=1` or `liga=0`. A `font` record lists the features that `font-feature-settings` sets, after `liga=0 clig=0 calt=0` if the words are in `pre` or `code` (section 6.4). They apply in the order written, on top of the features that are on by default.
 

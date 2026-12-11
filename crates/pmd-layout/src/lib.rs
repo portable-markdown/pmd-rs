@@ -106,6 +106,15 @@ pub enum Item {
         /// For a choice, the value it stands for.
         value: Option<String>,
     },
+    /// The part of a link on one line. `target` is what the link leads to:
+    /// `#` and an id of the body, or a URL.
+    Link {
+        x: Units,
+        y: Units,
+        width: Units,
+        height: Units,
+        target: String,
+    },
 }
 
 impl Item {
@@ -120,7 +129,8 @@ impl Item {
             | Item::Image { x, y, .. }
             | Item::Anchor { x, y, .. }
             | Item::Comment { x, y, .. }
-            | Item::Field { x, y, .. } => {
+            | Item::Field { x, y, .. }
+            | Item::Link { x, y, .. } => {
                 *x += right;
                 *y += down;
             }
@@ -526,6 +536,19 @@ impl Layout {
                         name: Cow::Borrowed(name),
                         value: value.as_deref().map(Cow::Borrowed),
                     },
+                    Item::Link {
+                        x,
+                        y,
+                        width,
+                        height,
+                        target,
+                    } => Record::Link {
+                        x: *x,
+                        y: *y,
+                        width: *width,
+                        height: *height,
+                        target: Cow::Borrowed(target),
+                    },
                 };
                 records.push(record);
             }
@@ -695,6 +718,19 @@ pub fn paint(doc: &Document<'_>) -> Result<Layout, Error> {
                     height,
                     name: name.into_owned(),
                     value: value.map(Cow::into_owned),
+                },
+                Record::Link {
+                    x,
+                    y,
+                    width,
+                    height,
+                    target,
+                } => Item::Link {
+                    x,
+                    y,
+                    width,
+                    height,
+                    target: target.into_owned(),
                 },
             });
         }

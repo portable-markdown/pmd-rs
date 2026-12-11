@@ -879,7 +879,7 @@ impl Layout {
                         let place = format!("[{page} 0 R /XYZ {} {top} null]", pt(*x));
                         places.entry(id).or_insert(place);
                     }
-                    Item::Comment { .. } | Item::Field { .. } => {}
+                    Item::Comment { .. } | Item::Field { .. } | Item::Link { .. } => {}
                 }
             }
             content.text(false);

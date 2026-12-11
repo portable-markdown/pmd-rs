@@ -120,7 +120,10 @@ impl Layout {
                         base64(&image.bytes)
                     );
                 }
-                Item::Anchor { .. } | Item::Field { .. } | Item::Comment { .. } => {}
+                Item::Anchor { .. }
+                | Item::Field { .. }
+                | Item::Comment { .. }
+                | Item::Link { .. } => {}
             }
         }
         out.push_str("</svg>\n");

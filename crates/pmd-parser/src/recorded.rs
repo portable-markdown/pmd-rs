@@ -92,6 +92,14 @@ pub enum Record<'a> {
         name: Cow<'a, str>,
         value: Option<Cow<'a, str>>,
     },
+    /// The part of a link on one line, and what the link leads to.
+    Link {
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        target: Cow<'a, str>,
+    },
 }
 
 /// Writes a word: a space as `\s` and a backslash as `\\`.
@@ -332,6 +340,18 @@ impl<'a> Recorded<'a> {
                     })
                 })()
                 .ok_or_else(|| bad("expected `field <x> <y> <width> <height> <name> [<value>]`"))?,
+                "link" => (|| {
+                    let (x, y, width, height) = boxed(&rest)?;
+                    let target = read_word(rest.get(4).filter(|_| rest.len() == 5)?)?;
+                    Some(Record::Link {
+                        x,
+                        y,
+                        width,
+                        height,
+                        target,
+                    })
+                })()
+                .ok_or_else(|| bad("expected `link <x> <y> <width> <height> <target>`"))?,
                 _ => return Err(bad("this is not a record of the layout section")),
             };
             page.records.push(record);
@@ -426,6 +446,16 @@ impl<'a> Recorded<'a> {
                             write_word(&mut out, value);
                         }
                     }
+                    Record::Link {
+                        x,
+                        y,
+                        width,
+                        height,
+                        target,
+                    } => {
+                        let _ = write!(out, "link {x} {y} {width} {height} ");
+                        write_word(&mut out, target);
+                    }
                 }
             }
         }
@@ -443,6 +473,7 @@ mod tests {
         font 0 11000 1a4f8b tnum=1 liga=0 s\\s01=2\ntext 118834 70866 a\\sb 80000 c:\\\\d\n\
         image 0 0 40000 20000 chart\ncomment 1 2 0 0 3\n\
         field 1 2 3 4 full-name\nfield 1 2 3 4 size extra\\slarge\n\
+        link 5 6 7 8 #top\nlink 5 6 7 8 https://example.org/a\\sb\n\
         page 595276 841890 v";
 
     fn read(text: &str) -> Result<Recorded<'_>, Error> {
@@ -458,7 +489,7 @@ mod tests {
         let page = &recorded.pages[0];
         assert_eq!((page.line, page.width, page.height), (24, 595276, 841890));
         assert_eq!(page.label, "iv");
-        assert_eq!(page.records.len(), 10);
+        assert_eq!(page.records.len(), 12);
         assert_eq!(
             page.records[4],
             Record::Font {
@@ -478,6 +509,10 @@ mod tests {
         assert!(matches!(
             &page.records[9],
             Record::Field { value: Some(value), .. } if value == "extra large"
+        ));
+        assert!(matches!(
+            &page.records[11],
+            Record::Link { target, width: 7, .. } if target == "https://example.org/a b"
         ));
         assert!(recorded.pages[1].records.is_empty());
         assert_eq!(recorded.write(), SECTION);
@@ -532,6 +567,9 @@ mod tests {
             "comment 0 0 0 0 -1",
             "field 0 0 1 1",
             "field 0 0 1 1 a b c",
+            "link 0 0 1 1",
+            "link 0 0 1 1 #a b",
+            "link 0 0 1 -1 #a",
             "glyph 0 0",
         ] {
             let text = format!("{page}{record}");

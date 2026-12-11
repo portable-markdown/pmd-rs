@@ -201,6 +201,71 @@ fn a_pdf_holds_only_the_fonts_its_pages_use() {
     assert_eq!(fonts, 2);
 }
 
+/// The links of a page: each with its box and where it leads.
+fn links(items: &[Item]) -> Vec<(i64, i64, i64, i64, &str)> {
+    let mut links = Vec::new();
+    for item in items {
+        if let Item::Link {
+            x,
+            y,
+            width,
+            height,
+            target,
+        } = item
+        {
+            links.push((*x, *y, *width, *height, target.as_str()));
+        }
+    }
+    links
+}
+
+#[test]
+fn a_link_has_a_place_on_every_line_it_is_on() {
+    let body =
+        "# Top {#top}\n\nSee [the *whole* site](https://example.org/a) and page :page{of=top}.";
+    let layout = lay(body, "");
+    let page = &layout.pages[0];
+    let found = links(page);
+    let targets: Vec<&str> = found.iter().map(|link| link.4).collect();
+    assert_eq!(targets, ["https://example.org/a", "#top"]);
+    // The place runs from the first word of the link to the end of its last.
+    let run = |word: &str| {
+        let found = page.iter().find_map(|item| match item {
+            Item::Text(run) if run.text == word => Some(run),
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("no word `{word}`"))
+    };
+    let (x, y, width, height, _) = found[0];
+    assert_eq!(x, run("the").x);
+    assert!(x + width > run("site").x && x + width < run("and").x);
+    assert!(y < run("the").baseline && y + height > run("the").baseline);
+    // The place of the page reference is as wide as the label it shows.
+    assert!(found[1].0 > run("page").x && found[1].2 > 0);
+
+    // A link on two lines has two places, and the second starts its line.
+    let words = vec!["word"; 40].join(" ");
+    let layout = lay(&format!("First. [{words}](#far)\n\n# Far {{#far}}"), "");
+    let found = links(&layout.pages[0]);
+    assert!(found.len() >= 2 && found.iter().all(|link| link.4 == "#far"));
+    assert!(found[1].1 > found[0].1 && found[1].0 < found[0].0);
+
+    // The layout section says where the links are, and a viewer reads them.
+    let src = document(body, "");
+    let record = try_layout(&src).unwrap().record();
+    assert!(record.contains(" https://example.org/a\n"), "{record}");
+    assert!(
+        record
+            .lines()
+            .any(|line| line.starts_with("link ") && line.ends_with(" #top"))
+    );
+    let recorded = pmd_parser::with_layout(&src, Some(&record)).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_parser::check(&doc), []);
+    let painted = pmd_layout::paint(&doc).unwrap();
+    assert_eq!(links(&painted.pages[0]), links(&lay(body, "").pages[0]));
+}
+
 #[test]
 fn every_sample_is_written_as_a_pdf() {
     for (name, pages) in [("article", 6), ("form", 1), ("invoice", 1), ("report", 2)] {

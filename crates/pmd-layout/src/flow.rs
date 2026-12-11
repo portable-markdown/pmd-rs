@@ -765,6 +765,31 @@ impl<'a> Flow<'a> {
             // Section 6.8: an inline element's background is behind all of its text.
             let own = text::highlight(&style, self.fonts)?;
             let outer = own.map(|own| builder.set_highlight(Some(own)));
+            // A link, and a page reference, lead to another place. A target
+            // that a record of the layout section cannot hold leads nowhere.
+            let target = match inline {
+                Inline::Link { target, .. } => Some(target.clone()),
+                Inline::Directive { name, .. } if name == "page" => {
+                    let of = attrs.pairs.iter().find(|(key, _)| key == "of");
+                    of.map(|(_, id)| format!("#{id}"))
+                }
+                _ => None,
+            };
+            let target = target.filter(|target| {
+                !target.is_empty() && !target.contains(|ch: char| ch.is_control())
+            });
+            let outer_link = match target {
+                Some(target) => {
+                    let (above, below) = text::extent(&style, self.fonts)?;
+                    let link = text::Link {
+                        target,
+                        above,
+                        below,
+                    };
+                    Some(builder.start_link(link))
+                }
+                None => None,
+            };
             let inner = builder.span(style, name == "code", self.fonts);
             if let Some(id) = &attrs.id {
                 builder.anchor(id);
@@ -779,6 +804,9 @@ impl<'a> Flow<'a> {
             }
             if let Some(outer) = outer {
                 builder.set_highlight(outer);
+            }
+            if let Some(outer) = outer_link {
+                builder.end_link(outer);
             }
             self.cascade.leave();
         }

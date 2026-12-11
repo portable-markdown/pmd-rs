@@ -29,6 +29,35 @@ pub(crate) struct Span {
     candidates: Vec<usize>,
     /// The background of the inline element the text is in, if it has one.
     highlight: Option<Highlight>,
+    /// The link the text is in, if it is in one: its place among the links
+    /// of the block.
+    link: Option<usize>,
+}
+
+/// A link, and how far its text reaches above the baseline and below it.
+pub(crate) struct Link {
+    pub target: String,
+    pub above: Units,
+    pub below: Units,
+}
+
+/// Gathers the parts of the links on one line, joining those that touch.
+#[derive(Default)]
+struct Reach {
+    /// Each part: its link, and its left and right ends.
+    parts: Vec<(usize, Units, Units)>,
+}
+
+impl Reach {
+    fn add(&mut self, link: Option<usize>, from: Units, to: Units) {
+        let Some(link) = link.filter(|_| to > from) else {
+            return;
+        };
+        match self.parts.last_mut() {
+            Some((last, _, end)) if *last == link && *end == from => *end = to,
+            _ => self.parts.push((link, from, to)),
+        }
+    }
 }
 
 /// A background behind text on a line: its colour, and how far it reaches
@@ -147,6 +176,7 @@ pub(crate) struct Para {
     /// comment's quote never matches inside it.
     generated: Vec<Range<usize>>,
     marks: Vec<Mark>,
+    links: Vec<Link>,
 }
 
 /// Builds a [`Para`], applying the space rules of section 6.1.
@@ -155,6 +185,8 @@ pub(crate) struct ParaBuilder {
     preformatted: bool,
     /// The background that the next spans take.
     highlight: Option<Highlight>,
+    /// The link that the next spans are in.
+    link: Option<usize>,
 }
 
 impl ParaBuilder {
@@ -167,11 +199,13 @@ impl ParaBuilder {
             anchors: Vec::new(),
             generated: Vec::new(),
             marks: Vec::new(),
+            links: Vec::new(),
         };
         Self {
             para,
             preformatted,
             highlight: None,
+            link: None,
         }
     }
 
@@ -192,6 +226,7 @@ impl ParaBuilder {
             features,
             candidates,
             highlight: self.highlight,
+            link: self.link,
         });
         self.para.spans.len() - 1
     }
@@ -200,6 +235,17 @@ impl ParaBuilder {
     /// one it replaces.
     pub fn set_highlight(&mut self, highlight: Option<Highlight>) -> Option<Highlight> {
         std::mem::replace(&mut self.highlight, highlight)
+    }
+
+    /// Starts a link: the spans made from now on are in it. Returns what
+    /// [`ParaBuilder::end_link`] takes when the link ends.
+    pub fn start_link(&mut self, link: Link) -> Option<usize> {
+        self.para.links.push(link);
+        self.link.replace(self.para.links.len() - 1)
+    }
+
+    pub fn end_link(&mut self, outer: Option<usize>) {
+        self.link = outer;
     }
 
     pub fn push(&mut self, span: usize, ch: char) {
@@ -921,6 +967,8 @@ impl Prepared {
 
         let mut wash = Wash::default();
         let highlight_of = |span: usize| para.spans[span].highlight;
+        let mut reach = Reach::default();
+        let link_of = |span: usize| para.spans[span].link;
         // For each comment's passage, where it starts and ends on this line.
         let mut marked: Vec<Option<(Units, Units)>> = vec![None; para.marks.len()];
         let mut cover = |mark: usize, from: Units, to: Units| {
@@ -961,12 +1009,14 @@ impl Prepared {
                     }
                 }
                 wash.add(highlight_of(unit.span), pen, pen + unit.width, baseline);
+                reach.add(link_of(unit.span), pen, pen + unit.width);
                 pen += unit.width;
             }
             if i + 1 == segments.len() {
                 if let Some(unit) = segment.hyphen.as_ref().filter(|_| hyphen) {
                     emit(unit, "-", pen, &mut items);
                     wash.add(highlight_of(unit.span), pen, pen + unit.width, baseline);
+                    reach.add(link_of(unit.span), pen, pen + unit.width);
                 }
                 break;
             }
@@ -986,6 +1036,7 @@ impl Prepared {
                 underline(segment.space_span, unit.face, pen, pen + gap, &mut items);
             }
             wash.add(highlight_of(segment.space_span), pen, pen + gap, baseline);
+            reach.add(link_of(segment.space_span), pen, pen + gap);
             for (index, mark) in para.marks.iter().enumerate() {
                 if mark.text.start <= segment.gap_at && segment.gap_at < mark.text.end {
                     cover(index, pen, pen + gap);
@@ -1017,6 +1068,16 @@ impl Prepared {
                 width,
                 height,
                 comment: mark.comment,
+            });
+        }
+        for (link, from, to) in reach.parts {
+            let link = &para.links[link];
+            painted.push(Item::Link {
+                x: from,
+                y: baseline - link.above,
+                width: to - from,
+                height: link.above + link.below,
+                target: link.target.clone(),
             });
         }
         painted.append(&mut items);
