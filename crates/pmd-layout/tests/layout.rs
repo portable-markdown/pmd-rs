@@ -999,6 +999,41 @@ fn a_table_directive_gives_the_table_its_id_and_classes() {
 }
 
 #[test]
+fn a_column_line_gives_its_cells_classes_an_alignment_and_a_role() {
+    let columns =
+        ":: column {.label}\n:: column {type=number decimals=2 .amount}\n:: column {type=number}";
+    let rows =
+        "| Item | Net | Count |\n|--|--|:--|\n| wide label | 1.50 | 7 |\n| x | 1234.50 | 8 |";
+    let style = "th, td { padding: 0; } td.amount { color: #ff0000; } .label { color: #0000ff; }";
+    let layout = lay(
+        &format!("::: table {{header-columns=1}}\n{columns}\n{rows}\n:::"),
+        style,
+    );
+    // Numbers end where their column does: both have their last zero in one
+    // place. The header above them is at the end too.
+    let last = |text: &str| {
+        let run = run(&layout, text);
+        run.x + run.glyphs.last().unwrap().x
+    };
+    // Glyph positions are rounded one by one, so the two may be a unit apart.
+    assert!((last("1.50") - last("1234.50")).abs() <= 1);
+    assert!(run(&layout, "1.50").x > run(&layout, "1234.50").x);
+    assert!(run(&layout, "Net").x > run(&layout, "1234.50").x);
+    // The delimiter row's alignment still wins.
+    assert_eq!(run(&layout, "7").x, run(&layout, "Count").x);
+    assert_eq!(run(&layout, "x").x, run(&layout, "Item").x);
+
+    // A cell has its column's classes, in a header row too.
+    assert_eq!(run(&layout, "1.50").color, [0xff, 0, 0]);
+    assert_eq!(run(&layout, "Net").color, [0, 0, 0]);
+    assert_eq!(run(&layout, "x").color, [0, 0, 0xff]);
+    assert_eq!(run(&layout, "Item").color, [0, 0, 0xff]);
+    // The first column holds headers, so its cells are set as the header row is.
+    assert_eq!(run(&layout, "x").face, run(&layout, "Item").face);
+    assert_ne!(run(&layout, "x").face, run(&layout, "1.50").face);
+}
+
+#[test]
 fn a_caption_is_as_wide_as_its_table_and_stays_with_it() {
     let words = "caption ".repeat(12);
     let style = "table { border: 1pt solid #000; margin-inline-start: 30pt; }\n\

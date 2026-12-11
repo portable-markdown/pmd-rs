@@ -8,7 +8,7 @@ use std::mem::take;
 use std::ops::Range;
 
 use pmd_parser::{
-    Align, Attrs, Block, BlockKind, Caption, Document, Error, Inline, Table, TableRow,
+    Align, Attrs, Block, BlockKind, Caption, ColumnKind, Document, Error, Inline, Table, TableRow,
 };
 use pmd_style::{
     Border, Break, Cascade, Direction, Element, ListStyle, PageLabel, Rgb, Sides, Size, Style,
@@ -924,7 +924,7 @@ impl<'a> Flow<'a> {
     fn cell(
         &mut self,
         line: usize,
-        name: &str,
+        element: Element<'_>,
         align: Align,
         inlines: &[Inline],
         table_width: Units,
@@ -937,7 +937,7 @@ impl<'a> Flow<'a> {
             Align::Center => Some(TextAlign::Center),
             Align::Right => Some(TextAlign::End),
         };
-        let style = self.cascade.enter_aligned(plain(name), hint);
+        let style = self.cascade.enter_aligned(element, hint);
         self.line = line;
         let (start, end) = edges(&style);
         let mut builder = ParaBuilder::new(false);
@@ -1006,8 +1006,22 @@ impl<'a> Flow<'a> {
             });
             let mut row = Vec::with_capacity(source.cells.len());
             for (column, cell) in source.cells.iter().enumerate() {
-                let align = align.get(column).copied().unwrap_or(Align::None);
-                row.push(self.cell(source.line, name, align, &cell.content, limit)?);
+                let declared = table.columns.get(column);
+                // A column of numbers aligns to the end unless the rows say otherwise.
+                let align = match (align[column], declared.map(|column| column.kind)) {
+                    (Align::None, Some(ColumnKind::Number { .. })) => Align::Right,
+                    (align, _) => align,
+                };
+                let element = Element {
+                    name: if column < table.header_columns {
+                        "th"
+                    } else {
+                        name
+                    },
+                    id: None,
+                    classes: declared.map_or(&[], |column| column.classes),
+                };
+                row.push(self.cell(source.line, element, align, &cell.content, limit)?);
             }
             self.cascade.leave();
             grid.push((source, row_style, row));

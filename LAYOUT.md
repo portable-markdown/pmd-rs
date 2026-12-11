@@ -75,7 +75,7 @@ Style applies to a tree of elements built from the body.
 | Code block | `pre` |
 | Quote | `blockquote` |
 | Bulleted list, ordered list, list item | `ul`, `ol`, `li` |
-| Table, row, cell of a header row, other cell | `table`, `tr`, `th`, `td` |
+| Table, row, header cell, other cell | `table`, `tr`, `th`, `td` |
 | `table` directive, its caption | `table`, `caption` |
 | Rule | `hr` |
 | Directive, leaf directive | An element named after the directive |
@@ -84,7 +84,9 @@ Style applies to a tree of elements built from the body.
 
 Three inline directives are form fields, and their elements are `field`, `check` and `choice` (section 5.1).
 
-An element takes its id and classes from its attribute block, and a table row from the block that ends it. A `table` directive and the table it holds are one element, so a table gets its id and classes from the directive, and a table with no directive has none. Any other directive, and any inline directive, may not use the name of another element in this table (`reserved-name`).
+A header cell is a cell of a header row, or of one of the header columns that a `table` directive names.
+
+An element takes its id and classes from its attribute block, and a table row from the block that ends it. A cell has the classes of its column's `column` line, if the table has such lines, so `td.amount` selects the cells of a column that has the class `amount`. A `table` directive and the table it holds are one element, so a table gets its id and classes from the directive, and a table with no directive has none. Any other directive, and any inline directive, may not use the name of another element in this table (`reserved-name`).
 
 Every element has a fixed role: `em`, `strong`, `code`, `a`, `img` and the element of an inline directive are inline, and every other element is a block. There is no `display` property. One name may serve a directive and an inline directive. A selector with that name matches both, and each takes from the rule the properties that apply to its role.
 
@@ -361,7 +363,7 @@ A marker wider than the space before the item overflows toward the start side. I
 
 A cell is a box with padding and borders, and its content is laid out as text. Columns run from the table's start side, so the first column is on the right in a right-to-left table.
 
-A column's alignment in the body replaces the `text-align` its cells would inherit. A rule that sets `text-align` on the cell itself overrides the column's alignment. The body's left and right alignment mean start and end.
+A column's alignment in the body replaces the `text-align` its cells would inherit. A column of numbers that the delimiter row gives no alignment is aligned to the end, header cells included. A rule that sets `text-align` on the cell itself overrides the column's alignment. The body's left and right alignment mean start and end.
 
 Each column has a minimum width and a maximum width:
 
