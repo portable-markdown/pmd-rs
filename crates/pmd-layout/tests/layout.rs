@@ -431,6 +431,36 @@ fn a_pdf_says_what_its_content_is() {
 }
 
 #[test]
+fn a_pdf_says_which_language_a_passage_is_in() {
+    let body = "Said :span[bonjour à tous]{lang=fr} and [a :span[lien]{lang=fr}](https://example.org/), \
+        :span[![chat](asset:box)]{lang=fr-CA}.\n\n| A | B |\n|:--|:--|\n| c | d | {lang=nl}";
+    let src = document(body, "");
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    let pdf = laid.pdf(&doc).unwrap();
+    pdf_objects(&pdf);
+    for part in [
+        // The passage is an element of the paragraph, between the words
+        // before it and those after it.
+        "<< /S /P /P 9 0 R /Pg 5 0 R /K [0 21 0 R 2 20 0 R 5 23 0 R 7] >>",
+        "<< /S /Span /P 10 0 R /Pg 5 0 R /Lang (fr) /K 1 >>",
+        // One in a link is an element of the link.
+        "<< /S /Link /P 10 0 R /Pg 5 0 R /K [3 22 0 R << /Type /OBJR /Obj 6 0 R >>] >>",
+        "<< /S /Span /P 20 0 R /Pg 5 0 R /Lang (fr) /K 4 >>",
+        // What an image says is in the language of the passage it is in.
+        "<< /S /Figure /P 10 0 R /Pg 5 0 R /Lang (fr-CA) /Alt (chat) ",
+        // A row of a table states the language of its cells.
+        "<< /S /TR /P 16 0 R /Lang (nl) /K [18 0 R 19 0 R] >>",
+    ] {
+        assert!(find_in(&pdf, part).is_some(), "{part}");
+    }
+    // The layout section gives the same PDF.
+    let recorded = pmd_parser::with_layout(&src, Some(&laid.record())).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_layout::paint(&doc).unwrap().pdf(&doc).unwrap(), pdf);
+}
+
+#[test]
 fn a_pdf_has_the_comments_as_notes() {
     let src = fs::read_to_string(samples().join("report.pmd")).unwrap();
     // One more comment, about the whole document.

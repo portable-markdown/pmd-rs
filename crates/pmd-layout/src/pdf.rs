@@ -21,6 +21,7 @@
 //! The PDF is tagged: it holds the body as a tree of headings, paragraphs,
 //! lists, tables, figures and links, and every piece of a page says which
 //! of these it is part of, or that it is decoration. See `tags.rs`.
+//! A passage in another language than the text around it says so.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -1304,6 +1305,11 @@ struct Tagger<'d> {
     held: Vec<usize>,
     links: Vec<LinkBox>,
     last: Option<LastLink>,
+    /// The language that an inline element gives the words in force.
+    lang: Option<String>,
+    /// The element of the last word, if it is one that states the word's
+    /// language: what holds it, the language, and the element.
+    span: Option<(usize, String, usize)>,
 }
 
 impl Tagger<'_> {
@@ -1371,8 +1377,28 @@ impl Tagger<'_> {
     }
 
     /// The element a word goes under: that of the link it is in, or that
-    /// of its part of the body.
+    /// of its part of the body. If an inline element states the language of
+    /// the word, the word goes under an element there that says so, with
+    /// the words before it that are in the same.
     fn word(&mut self, run: &TextRun) -> Option<usize> {
+        let owner = self.owner(run);
+        let (Some(owner), Some(lang)) = (owner, &self.lang) else {
+            self.span = None;
+            return owner;
+        };
+        let same = |(of, tag, _): &&(usize, String, usize)| *of == owner && tag == lang;
+        if let Some((.., elem)) = self.span.as_ref().filter(same) {
+            return Some(*elem);
+        }
+        let says = format!(" /Lang {}", text_string(lang));
+        let elem = self.tree.child(owner, "Span", says);
+        self.tree.hold(elem);
+        self.span = Some((owner, lang.clone(), elem));
+        Some(elem)
+    }
+
+    /// The element of the link a word is in, or of its part of the body.
+    fn owner(&mut self, run: &TextRun) -> Option<usize> {
         let leaf = self.leaf;
         let around = |link: &&mut LinkBox| {
             let [x, y, width, height] = link.place;
@@ -1723,12 +1749,14 @@ impl Layout {
             held: Vec::new(),
             links: Vec::new(),
             last: None,
+            lang: None,
+            span: None,
         };
         for items in &self.pages {
             let page = objects.reserve();
             // A page starts with what is no part of the body.
             tagger.marked.push(Vec::new());
-            tagger.leaf = None;
+            (tagger.leaf, tagger.lang) = (None, None);
             let mut links = String::new();
             let mut marked: BTreeMap<usize, Vec<[Units; 4]>> = BTreeMap::new();
             let mut content = Content::new(self.page.height);
@@ -1774,8 +1802,13 @@ impl Layout {
                         let figure = said.map(|(leaf, said)| {
                             let (top, bottom) =
                                 (self.page.height - *y, self.page.height - *y - *height);
+                            // What the image says is in the language of
+                            // the text around it.
+                            let lang = tagger.lang.as_deref();
+                            let lang = lang.map(|lang| format!(" /Lang {}", text_string(lang)));
                             let entries = format!(
-                                " /Alt {} /A << /O /Layout /BBox [{} {} {} {}] >>",
+                                "{} /Alt {} /A << /O /Layout /BBox [{} {} {} {}] >>",
+                                lang.unwrap_or_default(),
                                 text_string(said),
                                 pt(*x),
                                 pt(bottom),
@@ -1784,6 +1817,7 @@ impl Layout {
                             );
                             let figure = tagger.tree.child(leaf, "Figure", entries);
                             tagger.tree.hold(figure);
+                            tagger.span = None;
                             figure
                         });
                         tagger.enter(&mut content, figure);
@@ -1835,7 +1869,7 @@ impl Layout {
                         .or_default()
                         .push([*x, *y, *width, *height]),
                     Item::Part(part) => tagger.leaf = tagger.tree.part(*part),
-                    Item::Lang(_) => {}
+                    Item::Lang(tag) => tagger.lang.clone_from(tag),
                     Item::Field {
                         x,
                         y,
@@ -1859,6 +1893,7 @@ impl Layout {
                         if let Some(leaf) = tagger.leaf {
                             let elem = tagger.tree.child(leaf, "Form", String::new());
                             let key = tagger.hold(elem, object);
+                            tagger.span = None;
                             let _ = write!(entries, " /StructParent {key}");
                         }
                         let stated = if value.is_some() { "choice" } else { "field" };

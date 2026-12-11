@@ -271,6 +271,7 @@ impl<'d> Tree<'d> {
             let group = self.add(elem, tag);
             for (index, row) in rows.iter().enumerate() {
                 let row_elem = self.add(group, "TR");
+                self.lang(row_elem, &row.attrs);
                 let line = self.line(row.line);
                 for (column, cell) in row.cells.iter().enumerate() {
                     let span = spans.map_or(ALONE, |spans| spans[index][column]);
