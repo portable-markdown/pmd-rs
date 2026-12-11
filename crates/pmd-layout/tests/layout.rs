@@ -326,6 +326,41 @@ fn a_pdf_has_the_links_of_its_pages() {
 }
 
 #[test]
+fn a_pdf_has_the_comments_as_notes() {
+    let src = fs::read_to_string(samples().join("report.pmd")).unwrap();
+    // One more comment, about the whole document.
+    let about_all = "\n::: comment {by=\"Ann\" date=2026-10-08}\nGood to go.\n:::\n%PMD:end\n";
+    let src = src.replace("%PMD:end\n", about_all);
+    let doc = pmd_parser::parse(&src).unwrap();
+    assert_eq!(pmd_parser::check(&doc), []);
+    let laid = layout(&doc).unwrap();
+    let pdf = laid.pdf(&doc).unwrap();
+    pdf_objects(&pdf);
+    for part in [
+        // A quoted passage is a highlight over its place.
+        "/Subtype /Highlight /Rect [119.046 719.833 170.768 734.815] \
+         /QuadPoints [119.046 734.815 170.768 734.815 119.046 719.833 170.768 719.833]",
+        "/NM (comment-0) /Contents (Is this before or after returns?) /T (Sam Lee) /M (D:20261006)",
+        // A reply goes with the note it answers.
+        "/Subtype /Text /Rect [119.046 719.833 170.768 734.815] /IRT ",
+        "/NM (comment-1) /Contents (After returns, as the appendix says.) /T (Jane Doe)",
+        // A comment may say nothing.
+        "/NM (comment-2) /Contents () /T (Sam Lee)",
+        // A comment on a block, and one on the whole document.
+        "/Name /Comment /C [1 0.914 0.541] /NM (comment-3) \
+         /Contents (To be replaced by the audited figures in November.)",
+        "/Subtype /Text /Rect [8 813.89 28 833.89] /Name /Comment /C [1 0.914 0.541] \
+         /NM (comment-4) /Contents (Good to go.) /T (Ann)",
+    ] {
+        assert!(find_in(&pdf, part).is_some(), "{part}");
+    }
+    // The layout section gives the same notes.
+    let recorded = pmd_parser::with_layout(&src, Some(&laid.record())).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_layout::paint(&doc).unwrap().pdf(&doc).unwrap(), pdf);
+}
+
+#[test]
 fn every_sample_is_written_as_a_pdf() {
     for (name, pages) in [("article", 6), ("form", 1), ("invoice", 1), ("report", 2)] {
         let src = fs::read_to_string(samples().join(format!("{name}.pmd"))).unwrap();

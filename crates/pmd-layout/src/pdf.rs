@@ -8,12 +8,13 @@
 //! JPEG and PNG images are written as they are, and the shapes of an SVG
 //! image are drawn: see `drawing.rs` for the part of SVG that is read.
 //! Links work: one to an id goes to the place of that id, and one to a URL
-//! opens it. The headings of the body are the outline of the PDF.
+//! opens it. The headings of the body are the outline of the PDF, and the
+//! comments are its notes.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use pmd_parser::{Document, Error, Heading, text_of};
+use pmd_parser::{Block, BlockKind, Comment, Document, Error, Heading, text_of};
 use pmd_style::{Rgb, Units, div_round};
 
 use crate::drawing::{self, Drawing, Refusal, number};
@@ -792,6 +793,120 @@ fn write_image(objects: &mut Objects, image: &crate::Image) -> Result<usize, Err
     }
 }
 
+/// The text of blocks with no markup, one line for each paragraph.
+fn block_text(blocks: &[Block], out: &mut String) {
+    for block in blocks {
+        let mut line = |text: &str| {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            // What stands for an image or a field has no words.
+            out.extend(text.chars().filter(|ch| *ch != '\u{fffc}'));
+        };
+        match &block.kind {
+            BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
+                line(&text_of(content));
+            }
+            BlockKind::Code { text, .. } => line(text.trim_end()),
+            BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+                block_text(children, out);
+            }
+            BlockKind::List { items, .. } => {
+                items.iter().for_each(|item| block_text(item, out));
+            }
+            BlockKind::Table { head, rows, .. } => {
+                for row in head.iter().chain(rows) {
+                    let cells: Vec<String> = row
+                        .cells
+                        .iter()
+                        .map(|cell| text_of(&cell.content))
+                        .collect();
+                    line(&cells.join(" | "));
+                }
+            }
+            BlockKind::Rule => {}
+        }
+    }
+}
+
+/// The colour of a note, which is that of the mark the default style paints.
+const NOTE_COLOR: &str = "/C [1 0.914 0.541]";
+
+/// What every note of a comment says: its text, who wrote it and when.
+/// `number` counts the comments from zero.
+fn note_entries(number: usize, comment: &Comment<'_>) -> String {
+    let mut text = String::new();
+    block_text(comment.content, &mut text);
+    let mut entries = format!(" /NM (comment-{number}) /Contents {}", text_string(&text));
+    if let Some(by) = comment.by {
+        let _ = write!(entries, " /T {}", text_string(by));
+    }
+    if let Some(date) = comment.date {
+        let _ = write!(entries, " /M ({})", pdf_date(date));
+    }
+    entries
+}
+
+/// Writes the note of a comment on a page where the comment has places.
+/// A quoted passage is a highlight over its boxes, which paints nothing: the
+/// page has the highlight already. It has no opacity as well as nothing to
+/// draw, for the programs that draw a highlight of their own. A comment on a block is a note beside the
+/// block's corner. Gives the note's number and its rectangle.
+fn write_note(
+    objects: &mut Objects,
+    entries: &str,
+    places: &[[Units; 4]],
+    page_height: Units,
+    blank: usize,
+) -> (usize, String) {
+    let boxes: Vec<&[Units; 4]> = places.iter().filter(|place| place[2] > 0).collect();
+    let Some(first) = boxes.first() else {
+        let [x, y, ..] = places.first().copied().unwrap_or([0; 4]);
+        let (right, top) = ((x - 2000).max(20_000), page_height - y);
+        let rect = format!(
+            "[{} {} {} {}]",
+            pt(right - 20_000),
+            pt(top - 20_000),
+            pt(right),
+            pt(top)
+        );
+        let body = format!(
+            "<< /Type /Annot /Subtype /Text /Rect {rect} /Name /Comment {NOTE_COLOR}{entries} >>"
+        );
+        return (objects.add(body), rect);
+    };
+    // The corners of each box: its top from left to right, then its bottom.
+    let mut corners = String::new();
+    let mut around = [first[0], first[1], first[0] + first[2], first[1] + first[3]];
+    for &&[x, y, width, height] in &boxes {
+        let (left, right) = (pt(x), pt(x + width));
+        let (top, bottom) = (pt(page_height - y), pt(page_height - y - height));
+        let _ = write!(
+            corners,
+            "{left} {top} {right} {top} {left} {bottom} {right} {bottom} "
+        );
+        around = [
+            around[0].min(x),
+            around[1].min(y),
+            around[2].max(x + width),
+            around[3].max(y + height),
+        ];
+    }
+    let rect = format!(
+        "[{} {} {} {}]",
+        pt(around[0]),
+        pt(page_height - around[3]),
+        pt(around[2]),
+        pt(page_height - around[1])
+    );
+    let body = format!(
+        "<< /Type /Annot /Subtype /Highlight /Rect {rect} /QuadPoints [{}] {NOTE_COLOR} /CA 0 \
+         /AP << /N {blank} 0 R >>{entries} >>",
+        corners.trim_end()
+    );
+    (objects.add(body), rect)
+}
+
 /// Writes the outline of the document: its headings, each under the nearest
 /// heading before it that has a lower level. `places` gives the place of a
 /// heading by its number. Returns the number of the outline's root, or
@@ -947,9 +1062,21 @@ impl Layout {
         let mut kids = Vec::with_capacity(self.pages.len());
         let mut places: BTreeMap<&str, String> = BTreeMap::new();
         let mut headings: Vec<(usize, String)> = Vec::new();
+        // Each page with its content and its links and notes, to be written
+        // when all the notes are known.
+        let mut written: Vec<(usize, usize, String)> = Vec::with_capacity(self.pages.len());
+        let comments = doc.comment_list();
+        // What a note that paints nothing is drawn with.
+        let blank = match comments.is_empty() {
+            true => 0,
+            false => objects.stream("/Type /XObject /Subtype /Form /BBox [0 0 0 0]", b""),
+        };
+        // The first note of each comment: its page, its number and its rectangle.
+        let mut noted: BTreeMap<usize, (usize, usize, String)> = BTreeMap::new();
         for items in &self.pages {
             let page = objects.reserve();
             let mut links = String::new();
+            let mut marked: BTreeMap<usize, Vec<[Units; 4]>> = BTreeMap::new();
             let mut content = Content {
                 out: String::new(),
                 height: self.page.height,
@@ -1011,17 +1138,82 @@ impl Layout {
                         let place = format!("[{page} 0 R /XYZ {} {top} null]", pt(*x));
                         headings.push((*heading, place));
                     }
-                    Item::Comment { .. } | Item::Field { .. } => {}
+                    Item::Comment {
+                        x,
+                        y,
+                        width,
+                        height,
+                        comment,
+                    } => marked
+                        .entry(*comment)
+                        .or_default()
+                        .push([*x, *y, *width, *height]),
+                    Item::Field { .. } => {}
                 }
             }
             content.text(false);
             let stream = objects.packed("", content.out.trim_end().as_bytes());
+            for (number, places) in &marked {
+                let Some(comment) = comments.get(*number) else {
+                    continue;
+                };
+                let entries = note_entries(*number, comment);
+                let (note, rect) =
+                    write_note(&mut objects, &entries, places, self.page.height, blank);
+                let _ = write!(links, "{note} 0 R ");
+                noted.entry(*number).or_insert((written.len(), note, rect));
+            }
+            written.push((page, stream, links));
+            kids.push(page);
+        }
+
+        // A comment with no place of its own: a reply goes with the note it
+        // answers, and any other is a note at the top of the first page.
+        let mut loose = 0;
+        let mut found = !written.is_empty();
+        while found {
+            found = false;
+            for (number, comment) in comments.iter().enumerate() {
+                if noted.contains_key(&number) {
+                    continue;
+                }
+                let entries = note_entries(number, comment);
+                let (page, body, rect) = match comment.re {
+                    Some(id) => {
+                        let answered = comments.iter().position(|other| other.id == Some(id));
+                        let Some((page, note, rect)) = answered.and_then(|other| noted.get(&other))
+                        else {
+                            continue;
+                        };
+                        let body = format!(
+                            "<< /Type /Annot /Subtype /Text /Rect {rect} /IRT {note} 0 R \
+                             /AP << /N {blank} 0 R >>{entries} >>"
+                        );
+                        (*page, body, rect.clone())
+                    }
+                    None => {
+                        let top = self.page.height - 8000 - 22_000 * loose;
+                        loose += 1;
+                        let rect = format!("[8 {} 28 {}]", pt(top - 20_000), pt(top));
+                        let body = format!(
+                            "<< /Type /Annot /Subtype /Text /Rect {rect} /Name /Comment {NOTE_COLOR}{entries} >>"
+                        );
+                        (0, body, rect)
+                    }
+                };
+                let note = objects.add(body);
+                let _ = write!(written[page].2, "{note} 0 R ");
+                noted.insert(number, (page, note, rect));
+                found = true;
+            }
+        }
+        for (page, stream, links) in &written {
             let links = match links.is_empty() {
-                true => links,
-                false => format!(" /Annots [{links}]"),
+                true => String::new(),
+                false => format!(" /Annots [{}]", links.trim_end()),
             };
             objects.set(
-                page,
+                *page,
                 format!(
                     "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {} {}] \
                      /Resources {resources} 0 R /Contents {stream} 0 R{links} >>",
@@ -1029,7 +1221,6 @@ impl Layout {
                     pt(self.page.height)
                 ),
             );
-            kids.push(page);
         }
 
         let mut font_list = String::new();
@@ -1536,6 +1727,51 @@ mod tests {
                 &[(4, String::new()), (9, String::new())]
             ),
             None
+        );
+    }
+
+    #[test]
+    fn a_comment_is_a_note_over_its_passage_or_beside_its_block() {
+        let comments = "::: comment {by=\"Sam (QA)\" date=2026-10-06T09:30:00+02:00}\nFirst *line*.\n\n- Second line\n:::";
+        let src = format!(
+            "%PMD-0.1\n%PMD:meta\ntitle: T\n%PMD:body\nText.\n%PMD:comments\n{comments}\n%PMD:end\n"
+        );
+        let doc = pmd_parser::parse(&src).unwrap();
+        let entries = note_entries(7, &doc.comment_list()[0]);
+        assert_eq!(
+            entries,
+            " /NM (comment-7) /Contents <FEFF004600690072007300740020006C0069006E0065002E000A005300650063006F006E00640020006C0069006E0065> \
+             /T (Sam \\(QA\\)) /M (D:20261006093000+02'00')"
+        );
+
+        // A passage on two lines is one highlight with the corners of both
+        // boxes, around all of them, and it paints nothing.
+        let mut objects = Objects::default();
+        let passage = [
+            [100_000, 200_000, 50_000, 12_000],
+            [70_000, 214_000, 30_000, 12_000],
+        ];
+        let (note, rect) = write_note(&mut objects, " /NM (n)", &passage, 800_000, 9);
+        assert_eq!((note, rect.as_str()), (1, "[70 574 150 600]"));
+        assert_eq!(
+            String::from_utf8(objects.bodies[0].clone()).unwrap(),
+            "<< /Type /Annot /Subtype /Highlight /Rect [70 574 150 600] \
+             /QuadPoints [100 600 150 600 100 588 150 588 70 586 100 586 70 574 100 574] \
+             /C [1 0.914 0.541] /CA 0 /AP << /N 9 0 R >> /NM (n) >>"
+        );
+        // A comment on a block is a note to the left of the block's corner.
+        let (note, rect) = write_note(
+            &mut objects,
+            " /NM (n)",
+            &[[70_866, 100_000, 0, 0]],
+            800_000,
+            9,
+        );
+        assert_eq!((note, rect.as_str()), (2, "[48.866 680 68.866 700]"));
+        assert_eq!(
+            String::from_utf8(objects.bodies[1].clone()).unwrap(),
+            "<< /Type /Annot /Subtype /Text /Rect [48.866 680 68.866 700] /Name /Comment \
+             /C [1 0.914 0.541] /NM (n) >>"
         );
     }
 
