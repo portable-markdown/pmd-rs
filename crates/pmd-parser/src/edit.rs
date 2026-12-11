@@ -1,0 +1,165 @@
+//! Changes to the text of a file that a tool makes for its writer.
+
+use crate::check::fixes;
+use crate::container::parse;
+use crate::error::Error;
+
+/// The file `src` with every cell that a formula is about holding what the
+/// formula gives: section 3.5 of `SPEC.md`. A cell keeps its width where the
+/// new number fits in it. Nothing else in the file changes.
+///
+/// A formula reads the numbers as the cells hold them, so a cell that is
+/// worked out from another one is right one round after it. The rounds end
+/// when no cell is left to change.
+pub fn recalculated(src: &str) -> Result<String, Error> {
+    let mut text = src.to_string();
+    // Each round but the last puts at least one cell right for good, unless
+    // the formulas go round in a circle, which the count of lines ends.
+    let rounds = text.split('\n').count();
+    for _ in 0..rounds {
+        let fixes = fixes(&parse(&text)?);
+        if fixes.is_empty() {
+            break;
+        }
+        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let mut changed = false;
+        for fix in &fixes {
+            let Some(line) = lines.get_mut(fix.line - 1) else {
+                continue;
+            };
+            if let Some(written) = with_cell(line, fix.column, &fix.value) {
+                changed |= written != *line;
+                *line = written;
+            }
+        }
+        if !changed {
+            break;
+        }
+        text = lines.join("\n");
+    }
+    Ok(text)
+}
+
+/// The row `line` of a table with `value` in its cell `column`, counted
+/// from zero. The cells are found as the parser finds them: `\|` is no end
+/// of a cell.
+fn with_cell(line: &str, column: usize, value: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    let mut start = line.find('|')? + 1;
+    let mut cell = 0;
+    let mut at = start;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'|' if cell == column => {
+                let held = &line[start..at];
+                let after = held.len() - held.trim_end().len();
+                // The number keeps its right edge, and the cell its width.
+                let after = if held.trim().is_empty() {
+                    1
+                } else {
+                    after.max(1)
+                };
+                let before = held.len().saturating_sub(after + value.len()).max(1);
+                let mut out = String::with_capacity(line.len() + value.len());
+                out.push_str(&line[..start]);
+                out.extend(std::iter::repeat_n(' ', before));
+                out.push_str(value);
+                out.extend(std::iter::repeat_n(' ', after));
+                out.push_str(&line[at..]);
+                return Some(out);
+            }
+            b'|' => {
+                cell += 1;
+                start = at + 1;
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check;
+
+    const INVOICE: &str = "%PMD-0.1\n%PMD:meta\ntitle: Invoice\n%PMD:body\n\
+        ::: table\n\
+        :: column {name=item}\n\
+        :: column {name=qty type=number}\n\
+        :: column {name=price type=number decimals=2}\n\
+        :: column {name=net type=number decimals=2 is=\"qty * price\"}\n\
+        \n\
+        | Item  | Qty | Price |     Net |\n\
+        |:------|----:|------:|--------:|\n\
+        | Paper |  12 |  4.50 |   54.00 |\n\
+        | Toner |  20 | 61.90 | 1238.00 |\n\
+        | Sum   |   < |     < | 1292.00 | {name=subtotal is=\"sum(above)\"}\n\
+        | VAT   |   < |     < |  284.24 | {name=vat is=\"round(subtotal * 0.22, 2)\"}\n\
+        | Total |   < |     < | 1576.24 | {is=\"subtotal + vat\"}\n\
+        :::\n%PMD:end\n";
+
+    fn codes(src: &str) -> Vec<&'static str> {
+        let errors = check(&parse(src).unwrap());
+        errors.iter().map(|error| error.code).collect()
+    }
+
+    #[test]
+    fn a_file_whose_numbers_are_right_is_given_back_as_it_is() {
+        assert_eq!(recalculated(INVOICE).unwrap(), INVOICE);
+    }
+
+    #[test]
+    fn a_changed_number_goes_through_every_cell_that_is_worked_out_from_it() {
+        let changed = INVOICE.replace("|  20 |", "|  21 |");
+        assert_eq!(codes(&changed), ["wrong-value"]);
+        let settled = recalculated(&changed).unwrap();
+        assert_eq!(codes(&settled), [] as [&str; 0]);
+        let rows: Vec<&str> = settled
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .collect();
+        assert_eq!(
+            rows[3..],
+            [
+                "| Toner |  21 | 61.90 | 1299.90 |",
+                "| Sum   |   < |     < | 1353.90 | {name=subtotal is=\"sum(above)\"}",
+                "| VAT   |   < |     < |  297.86 | {name=vat is=\"round(subtotal * 0.22, 2)\"}",
+                "| Total |   < |     < | 1651.76 | {is=\"subtotal + vat\"}",
+            ]
+        );
+        // Nothing but those four cells is different.
+        let same = |(a, b): &(&str, &str)| a == b;
+        assert_eq!(
+            changed
+                .lines()
+                .zip(settled.lines())
+                .filter(|pair| !same(pair))
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn a_cell_grows_for_a_number_that_does_not_fit_and_an_empty_one_is_filled() {
+        assert_eq!(
+            with_cell("| a | 1.00 |", 1, "1000.00").unwrap(),
+            "| a | 1000.00 |"
+        );
+        assert_eq!(with_cell("| a || b |", 1, "7").unwrap(), "| a | 7 | b |");
+        assert_eq!(with_cell("| a |      |", 1, "7").unwrap(), "| a |    7 |");
+        assert_eq!(with_cell("| a | 1.00 |", 1, "").unwrap(), "| a |      |");
+        assert_eq!(
+            with_cell(r"> | a \| b | 1 | {.sum}", 1, "22").unwrap(),
+            r"> | a \| b | 22 | {.sum}"
+        );
+        assert_eq!(with_cell("| a | 1 |", 2, "7"), None);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_changed() {
+        assert_eq!(recalculated("%PMD-0.1\n").unwrap_err().code, "missing-end");
+    }
+}

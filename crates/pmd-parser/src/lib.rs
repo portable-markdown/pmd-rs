@@ -16,6 +16,7 @@ mod base64;
 mod block;
 mod check;
 mod container;
+mod edit;
 mod error;
 mod formula;
 mod inline;
@@ -31,6 +32,7 @@ pub use ast::{
 };
 pub use check::{check, is_language_tag};
 pub use container::{parse, with_layout};
+pub use edit::recalculated;
 pub use error::Error;
 pub use json::to_json;
 pub use recorded::{LAYOUT_VERSION, Record, Recorded, RecordedPage, Rgb};

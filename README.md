@@ -10,6 +10,7 @@ The reference implementation of [Portable Markdown](https://github.com/portable-
 | `pmd-style` | Reads the style section and works out the style of each element. |
 | `pmd-layout` | Lays a document out on pages, records and confirms the layout section, and writes the pages as PDF or SVG. |
 | `pmd-cli` | The `pmd` command. |
+| `pmd-web` | The same code as a WebAssembly module, for viewers on the web. |
 
 ## The specification
 

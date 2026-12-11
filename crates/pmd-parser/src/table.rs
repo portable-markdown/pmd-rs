@@ -244,12 +244,12 @@ impl<'d> Table<'d> {
 
     /// Checks the cells of the rows below the header against their columns,
     /// and against the formulas of the columns and of the rows.
-    pub(crate) fn check(&self, errors: &mut Vec<Error>) {
+    pub(crate) fn check(&self, errors: &mut Vec<Error>, fixes: &mut Vec<Fix>) {
         if let Err(error) = self.spans() {
             errors.push(error);
         }
         self.check_types(errors);
-        self.check_formulas(errors);
+        self.check_formulas(errors, fixes);
     }
 
     fn check_types(&self, errors: &mut Vec<Error>) {
@@ -367,6 +367,17 @@ impl Table<'_> {
 }
 
 /// The value of `key` in the attribute block that ends `row`.
+/// What a cell should hold to agree with its formula.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fix {
+    /// 1-based line in the file of the cell's row.
+    pub line: usize,
+    /// The cell's place in its row, from zero.
+    pub column: usize,
+    /// What the formula gives. It is empty if the formula gives nothing.
+    pub value: String,
+}
+
 fn pair<'d>(row: &'d TableRow, key: &str) -> Option<&'d str> {
     let found = row.attrs.pairs.iter().find(|(k, _)| k == key);
     found.map(|(_, value)| value.as_str())
@@ -407,7 +418,7 @@ impl Table<'_> {
     /// Section 3.5: every cell that a formula is about holds what the
     /// formula gives. Formulas read the numbers as the cells hold them, so
     /// each cell is checked on its own, in one pass.
-    fn check_formulas(&self, errors: &mut Vec<Error>) {
+    fn check_formulas(&self, errors: &mut Vec<Error>, fixes: &mut Vec<Fix>) {
         let width = self.align.len();
         for row in self.head {
             if pair(row, "name").is_some() || pair(row, "is").is_some() {
@@ -538,6 +549,11 @@ impl Table<'_> {
                             show(held)
                         );
                         errors.push(Error::new(row.line, "wrong-value", message));
+                        fixes.push(Fix {
+                            line: row.line,
+                            column,
+                            value: given,
+                        });
                     }
                     Err(Stop::TooLarge) => {
                         let message =

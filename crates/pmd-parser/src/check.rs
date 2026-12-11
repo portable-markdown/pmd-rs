@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{Attrs, Block, BlockKind, Document, Inline};
 use crate::error::Error;
 use crate::recorded::{Record, Recorded};
-use crate::table::Table;
+use crate::table::{Fix, Table};
 use crate::text::text_of;
 
 /// Checks the rules that need the whole document: ids are unique, links and
@@ -11,6 +11,15 @@ use crate::text::text_of;
 /// that have a meaning hold what they should, and the form section fits the
 /// fields of the body.
 pub fn check(doc: &Document<'_>) -> Vec<Error> {
+    examine(doc).0
+}
+
+/// What the cells that do not hold what their formulas give should hold.
+pub(crate) fn fixes(doc: &Document<'_>) -> Vec<Fix> {
+    examine(doc).1
+}
+
+fn examine(doc: &Document<'_>) -> (Vec<Error>, Vec<Fix>) {
     let mut errors = Vec::new();
     let mut ids = HashSet::new();
     collect_ids(&doc.body, &mut ids, &mut errors);
@@ -24,6 +33,7 @@ pub fn check(doc: &Document<'_>) -> Vec<Error> {
         in_comments: false,
         in_table: false,
         errors,
+        fixes: Vec::new(),
     };
     checker.meta();
     checker.blocks(&doc.body);
@@ -36,7 +46,7 @@ pub fn check(doc: &Document<'_>) -> Vec<Error> {
         }
     }
     checker.errors.sort_by_key(|e| e.line);
-    checker.errors
+    (checker.errors, checker.fixes)
 }
 
 fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut Vec<Error>) {
@@ -123,6 +133,8 @@ struct Checker<'d, 'a> {
     /// The blocks being checked are those of a `table` directive.
     in_table: bool,
     errors: Vec<Error>,
+    /// What the cells that their formulas do not agree with should hold.
+    fixes: Vec<Fix>,
 }
 
 /// Gathers every block by the line it starts on. Where several start on one
@@ -196,7 +208,7 @@ impl<'d> Checker<'d, '_> {
                 && name == "table"
             {
                 match Table::read(block.line, attrs, children) {
-                    Ok(table) => table.check(&mut self.errors),
+                    Ok(table) => table.check(&mut self.errors, &mut self.fixes),
                     Err(error) => self.errors.push(error),
                 }
             } else if let BlockKind::Table { head, rows, .. } = &block.kind
