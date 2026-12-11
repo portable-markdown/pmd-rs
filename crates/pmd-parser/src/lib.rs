@@ -31,7 +31,7 @@ pub use ast::{
     Form, Heading, Inline, Join, Raw, Signature, TableRow,
 };
 pub use check::{check, is_language_tag};
-pub use container::{parse, with_layout};
+pub use container::{parse, with_field, with_layout};
 pub use edit::recalculated;
 pub use error::Error;
 pub use json::to_json;

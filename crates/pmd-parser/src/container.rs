@@ -151,6 +151,57 @@ pub fn with_layout(src: &str, layout: Option<&str>) -> Result<String, Error> {
     Ok(out)
 }
 
+/// The file `src` with `value` as what the form section gives the field
+/// `name`: in place of the entry the field has, or as a new entry, in a form
+/// section that is added if the file has none. With `None`, or with a value
+/// of nothing but spaces, the field is left with no entry, which is how an
+/// empty field is written.
+///
+/// Nothing else in the file changes. Whether the body has such a field, and
+/// whether the value is one that the field can hold, is for [`crate::check`]
+/// to say.
+pub fn with_field(src: &str, name: &str, value: Option<&str>) -> Result<String, Error> {
+    parse(src)?;
+    let value = value.map(str::trim).filter(|value| !value.is_empty());
+    let header_end = src.find('\n').unwrap_or(src.len());
+    let mut sections = Sections {
+        src,
+        pos: header_end + 1,
+        line: 2,
+    };
+    // Where the form section is, or where it goes.
+    let (start, end, line) = loop {
+        let (at, line) = (sections.pos, sections.line);
+        match sections.next()?.name {
+            "form" => break (at, sections.pos, line),
+            "comments" | "signature" | "end" => break (at, at, line),
+            _ => {}
+        }
+    };
+    if value.is_some_and(|value| value.contains(['\n', '\r'])) {
+        return Err(Error::new(line, "bad-form", "a value is on one line"));
+    }
+    let entry = value.map(|value| format!("{name}: {value}"));
+    let mut entries: Vec<&str> = src[start..end].lines().skip(1).collect();
+    let held = |line: &&str| line.split_once(':').is_some_and(|(key, _)| key == name);
+    match (entries.iter().position(held), &entry) {
+        (Some(at), Some(entry)) => entries[at] = entry,
+        (Some(at), None) => drop(entries.remove(at)),
+        (None, Some(entry)) => entries.push(entry),
+        (None, None) => return Ok(src.to_string()),
+    }
+    let mut out = String::with_capacity(src.len() + name.len() + 32);
+    out.push_str(&src[..start]);
+    out.push_str(MARKER);
+    out.push_str("form\n");
+    for entry in entries {
+        out.push_str(entry);
+        out.push('\n');
+    }
+    out.push_str(&src[end..]);
+    Ok(out)
+}
+
 /// Parses a PMD file. Checks that need the whole document, such as links to
 /// missing assets, are in [`crate::check`].
 pub fn parse(src: &str) -> Result<Document<'_>, Error> {
@@ -380,6 +431,36 @@ mod tests {
     fn code_of(src: &str) -> (&'static str, usize) {
         let e = parse(src).unwrap_err();
         (e.code, e.line)
+    }
+
+    const FORM: &str = "%PMD-0.1\n%PMD:meta\ntitle: Form\n%PMD:body\n\
+        Name: :field{name=full-name}\n\n:check{name=terms} I accept.\n\
+        %PMD:form\nfull-name: Ada\n%PMD:comments\n%PMD:end\n";
+
+    #[test]
+    fn a_field_is_given_a_value_in_the_form_section_and_nowhere_else() {
+        let filled = with_field(FORM, "full-name", Some(" Ada Lovelace ")).unwrap();
+        assert_eq!(
+            filled,
+            FORM.replace("full-name: Ada\n", "full-name: Ada Lovelace\n")
+        );
+        let ticked = with_field(FORM, "terms", Some("yes")).unwrap();
+        assert_eq!(ticked, FORM.replace("Ada\n", "Ada\nterms: yes\n"));
+        assert_eq!(crate::check(&parse(&ticked).unwrap()), []);
+        // An empty field has no entry.
+        let emptied = with_field(FORM, "full-name", Some("  ")).unwrap();
+        assert_eq!(emptied, FORM.replace("full-name: Ada\n", ""));
+        assert_eq!(with_field(FORM, "terms", None).unwrap(), FORM);
+    }
+
+    #[test]
+    fn a_form_section_is_added_where_the_order_of_the_sections_puts_it() {
+        let bare = FORM.replace("%PMD:form\nfull-name: Ada\n", "");
+        let filled = with_field(&bare, "full-name", Some("Ada")).unwrap();
+        assert_eq!(filled, FORM);
+        assert_eq!(with_field(&bare, "full-name", None).unwrap(), bare);
+        let error = with_field(FORM, "full-name", Some("two\nlines")).unwrap_err();
+        assert_eq!((error.code, error.line), ("bad-form", 8));
     }
 
     #[test]
