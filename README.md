@@ -25,7 +25,7 @@ In a clone without it, run `git submodule update --init`.
 ## Use
 
 ```
-cargo run --release -p pmd-cli -- <command> <file> [<output>]
+cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...]
 ```
 
 | Command | What it does |
@@ -36,8 +36,10 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>]
 | `record` | Writes the file to `<output>` with its layout in the layout section. |
 | `pdf` | Writes the pages as the PDF file `<output>`. |
 | `svg` | Writes each page as an SVG file into the directory `<output>`. |
+| `recalc` | Writes the file to `<output>` with every cell that a formula is about holding what the formula gives. |
+| `fill` | Writes the file to `<output>` with each form field `<name>` holding `<value>`: `pmd fill form.pmd filled.pmd email=ada@example.org day-1=yes`. `<name>=` empties a field. |
 
-`pdf` and `svg` paint from the layout section if the file has one.
+`pdf` and `svg` paint from the layout section if the file has one. `recalc` and `fill` record the layout again if the file has a layout section, and write nothing if the file they would write is not valid.
 
 ## Tests
 
