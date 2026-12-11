@@ -537,6 +537,9 @@ The default stylesheet sets no `font-family`. A document's style must set one, a
 - **A modern image format:** JPEG XL or WebP as an option beside PNG and JPEG, for smaller files. Either adds a decoder to every viewer and a conversion step to PDF export.
 - **SVG profile:** the subset of SVG a renderer must paint identically.
 - **More about numbers:** the unit of a column is declared but not shown. Negative numbers in brackets, groups of other sizes, and digits other than `0` to `9` have no property. Nothing stops a style from giving `number-decimal` and `number-group` the same mark.
+- **Column widths:** a style cannot give a column a fixed width or a share of the table's width. Section 7.2 works every width out from the cells.
+- **Tables across pages:** a row is never cut, so a row taller than a page overflows it. A table has no rows that are repeated at the bottom of each page, and nothing says on a continuation that the table goes on.
+- **Cells:** content is always at the top of its cell. A style cannot address one cell, or a cell by how many columns it takes, so a heading over several columns is aligned as its first column is.
 - **Leaders:** a row of dots between an entry in a table of contents and its page number.
 - **Links on the page:** the layout gives every id its anchor, but not yet the area that each link covers, which a viewer needs to make links work.
 - **Comments on paper:** comments have places on the pages but are not printed. A way to lay them out, in the margin or on pages of their own, is not specified.

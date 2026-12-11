@@ -375,5 +375,6 @@ A file that parses is valid when all of these also hold:
 - **Comments and edits:** a comment finds its block by the line it starts on, so editing the body can leave comments pointing at the wrong block or at none. The checker reports those whose line or quote no longer matches. Whether a comment should also be able to name an id, which survives edits, is open.
 - **Formulas:** conditions, a reference to the row before, which a running balance needs, and sums over rows chosen by name. Whether a total may differ from its formula by a stated tolerance, as some invoicing rules allow, or must always state its rounding difference in a row of its own, as 0.1 requires.
 - **Units:** a column's `unit` is kept but not checked, and nothing is shown from it.
+- **Table data:** whether a table's rows may also be given as CSV, for tables that a program writes and nobody reads in the source. 0.1 has pipe rows only, so that there is one way to write a table.
 - **Style and layout:** `LAYOUT.md` is a draft of the style language and layout rules, proposed for 0.2.
 - **Layout lock:** how recorded line and page breaks are encoded.
