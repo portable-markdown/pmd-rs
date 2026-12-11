@@ -27,6 +27,9 @@ pub(crate) enum Decl {
     Orphans(u32),
     Widows(u32),
     ListStyle(ListStyle),
+    NumberDecimal(Rc<str>),
+    NumberGroup(Rc<str>),
+    NumberMinus(Rc<str>),
     Background(Option<Rgb>),
     /// `None` is `auto`.
     Margin(Side, Option<Length>),
@@ -382,6 +385,12 @@ fn quoted(s: &str) -> Option<&str> {
     (!inner.is_empty() && !inner.contains(['"', '\\'])).then_some(inner)
 }
 
+/// A mark that a number is shown with: section 7.3 of `LAYOUT.md`.
+fn number_mark(s: &str) -> Option<&str> {
+    let plain = |ch: char| !ch.is_numeric() && !ch.is_control();
+    quoted(s).filter(|mark| mark.chars().all(plain))
+}
+
 fn keyword<T: Copy>(s: &str, property: &str, options: &[(&str, T)]) -> Result<T, String> {
     options
         .iter()
@@ -553,6 +562,18 @@ fn declaration(property: &str, value: &str) -> Result<Vec<Decl>, String> {
                 ("none", ListStyle::None),
             ],
         )?)),
+        "number-decimal" | "number-minus" | "number-group" => {
+            let mark = match value {
+                "none" if property == "number-group" => "",
+                _ => number_mark(value)
+                    .ok_or_else(|| format!("`{property}` is a quoted mark with no digit in it"))?,
+            };
+            one(match property {
+                "number-decimal" => Decl::NumberDecimal(mark.into()),
+                "number-minus" => Decl::NumberMinus(mark.into()),
+                _ => Decl::NumberGroup(mark.into()),
+            })
+        }
         "background-color" => one(Decl::Background(if value == "transparent" {
             None
         } else {

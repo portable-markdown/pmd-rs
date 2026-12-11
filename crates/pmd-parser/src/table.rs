@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::ast::{Align, Attrs, Block, BlockKind, Inline, TableRow};
+use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow};
 use crate::check::is_date;
 use crate::error::Error;
 use crate::formula::{Formula, Input, Names, Source, Stop};
@@ -44,6 +44,18 @@ pub struct Column<'d> {
     /// The formula that the column's cells follow.
     pub formula: Option<&'d str>,
     pub classes: &'d [String],
+}
+
+impl Column<'_> {
+    /// The number that `cell` holds as it is written, if this is a column of
+    /// numbers and the cell holds one.
+    pub fn number<'c>(&self, cell: &'c Cell) -> Option<&'c str> {
+        let ColumnKind::Number { decimals } = self.kind else {
+            return None;
+        };
+        let text = cell.text()?;
+        Number::cell(text, decimals).map(|_| text)
+    }
 }
 
 /// What the cells of a column hold.

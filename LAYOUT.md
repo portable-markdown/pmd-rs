@@ -113,6 +113,8 @@ Specificity is counted as in CSS: ids, then classes, then types. Between rules o
 | `text-decoration` | `none`, `underline` | yes |
 | `orphans`, `widows` | A whole number of at least 1 | yes |
 | `list-style-type` | `disc`, `decimal`, `none` | yes |
+| `number-decimal`, `number-minus` | A quoted mark (section 7.3) | yes |
+| `number-group` | `none`, or a quoted mark (section 7.3) | yes |
 | `background-color` | A colour, or `transparent` | no |
 | `margin-top`, `margin-bottom` | Length | no |
 | `margin-inline-start`, `margin-inline-end` | Length, or `auto` on a block with a width | no |
@@ -312,6 +314,7 @@ Segments are placed in order. A segment is added to the current line if the line
 - **Hanging spaces:** spaces at the end of a line take no width and are not painted.
 - **Soft hyphens:** U+00AD is a break opportunity with no width. If the line breaks there, a hyphen-minus (U+002D) is added to the end of the line, and its width counts when testing whether the segment fits.
 - **Hyphenation:** there is no automatic hyphenation.
+- **Text that layout makes:** there is no break opportunity inside the label of a page reference (section 8.4) or inside a number in a column of numbers (section 7.3).
 
 ### 6.7 Ordering and aligning lines
 
@@ -343,6 +346,7 @@ The comments section (section 2.4 of `SPEC.md`) never moves anything: the body i
 - **Painting:** if that `mark` element has a `background-color`, each box is painted in it, after the backgrounds of the line's inline elements and before the line's text. The default stylesheet gives `mark` a background, so a quoted passage is highlighted unless the style says otherwise.
 - **Inside a ligature:** where a passage starts or ends inside a glyph that stands for several characters, its edge is at the left end of the next glyph.
 - **Text that layout makes:** the label of a page reference is not text of the body. A quote is never found in it.
+- **Numbers:** a number that is not shown as it is written (section 7.3) is one passage. A quote found in the number as it is written has the whole number as shown for its place. A quote is never found in what is only shown, such as a group mark.
 - **No place:** a comment about the whole document and a reply have no place of their own. A header row that is repeated (section 8.3) keeps the places in it on the page where the table starts.
 
 A quote that is not in its block's text is an error (`bad-comment`), as it is for the checker.
@@ -390,6 +394,26 @@ To rule a grid with single lines, give the cells a top and a start border and th
 th, td { border-top: 0.5pt solid #000; border-inline-start: 0.5pt solid #000; }
 table { border-bottom: 0.5pt solid #000; border-inline-end: 0.5pt solid #000; }
 ```
+
+### 7.3 Numbers
+
+A cell of a body row in a column of numbers (section 3.5 of `SPEC.md`) holds a number written in one fixed way, such as `-1234567.50`. Three properties of the cell say how it is shown:
+
+| Property | What it sets | Initial value |
+|:--|:--|:--|
+| `number-decimal` | The mark in place of the point | `"."` |
+| `number-group` | The mark between groups of three digits, counted from the point toward the start of the number. `none` for no groups | `none` |
+| `number-minus` | The mark in place of the minus sign | `"-"` |
+
+```css
+table { number-decimal: ","; number-group: "."; number-minus: "−"; }
+```
+
+With that rule, `-1234567.50` is shown as `−1.234.567,50`. Digits after the point are never grouped, and no digit is added, dropped or changed.
+
+A mark is one or more characters between double quotes. None of them is a digit or a control character, and there is no way to write a double quote or a backslash in a mark. The marks are text in the cell's font, so a character that the font lacks is an error as it is anywhere else (section 3.5).
+
+The properties are inherited, so a rule on `table` or on `body` sets them for every column, and a class on a `column` line sets them for one. They apply to nothing else: text outside such a cell, a header cell, and a cell that does not hold a number are shown as they are written. The body is not changed, and a formula reads the number as it is written.
 
 ## 8. Pagination
 
@@ -502,6 +526,7 @@ The default stylesheet sets no `font-family`. A document's style must set one, a
 - **Monospace code:** whether `pre` and `code` should require their own `font-family`.
 - **A modern image format:** JPEG XL or WebP as an option beside PNG and JPEG, for smaller files. Either adds a decoder to every viewer and a conversion step to PDF export.
 - **SVG profile:** the subset of SVG a renderer must paint identically.
+- **More about numbers:** the unit of a column is declared but not shown. Negative numbers in brackets, groups of other sizes, and digits other than `0` to `9` have no property. Nothing stops a style from giving `number-decimal` and `number-group` the same mark.
 - **Leaders:** a row of dots between an entry in a table of contents and its page number.
 - **Links on the page:** the layout gives every id its anchor, but not yet the area that each link covers, which a viewer needs to make links work.
 - **Comments on paper:** comments have places on the pages but are not printed. A way to lay them out, in the margin or on pages of their own, is not specified.

@@ -589,7 +589,11 @@ impl<'a> Flow<'a> {
     /// Section 6.9: finds the quoted passages of the comments about the block
     /// whose text this is. Those found are marked, and the rest are kept for
     /// the block's next text, which a table has.
-    fn mark_quotes(&mut self, para: &mut text::Para) -> Result<(), Problem> {
+    ///
+    /// `number` is set for a number that is not shown as it is written
+    /// (section 7.3). A passage found in the number as written marks all of
+    /// the number as shown.
+    fn mark_quotes(&mut self, para: &mut text::Para, number: Option<&str>) -> Result<(), Problem> {
         if self.quotes.is_empty() {
             return Ok(());
         }
@@ -598,7 +602,14 @@ impl<'a> Flow<'a> {
         let extent = text::extent(&style, self.fonts)?;
         self.quotes.retain(|note| {
             let quote = note.quote.unwrap_or("");
-            !para.mark(quote, note.comment, style.background, extent)
+            match number {
+                Some(written) if !quote.is_empty() && written.contains(quote) => {
+                    para.mark_all(note.comment, style.background, extent);
+                    false
+                }
+                Some(_) => true,
+                None => !para.mark(quote, note.comment, style.background, extent),
+            }
         });
         Ok(())
     }
@@ -643,7 +654,7 @@ impl<'a> Flow<'a> {
             }
         }
         let mut para = builder.finish();
-        self.mark_quotes(&mut para).map_err(fail)?;
+        self.mark_quotes(&mut para, None).map_err(fail)?;
         let prepared = text::prepare(para, self.fonts, &mut self.shaper).map_err(fail)?;
         let block = prepared
             .layout(style, area.x, area.width, self.fonts)
@@ -927,6 +938,7 @@ impl<'a> Flow<'a> {
         element: Element<'_>,
         align: Align,
         inlines: &[Inline],
+        number: Option<&str>,
         table_width: Units,
     ) -> Result<Cell, Error> {
         let fail = |(code, message): Problem| Error::new(line, code, message);
@@ -942,11 +954,19 @@ impl<'a> Flow<'a> {
         let (start, end) = edges(&style);
         let mut builder = ParaBuilder::new(false);
         let root = builder.span(style.clone(), false, self.fonts);
-        // Column widths are not known yet, so an image is sized against the table.
-        self.inlines(inlines, root, &mut builder, table_width - start - end)
-            .map_err(fail)?;
+        // Section 7.3: a number is shown with the marks of the cell's style.
+        let shown = number.map(|written| style.number_marks.show(written));
+        let shown = shown.filter(|shown| Some(shown.as_str()) != number);
+        match &shown {
+            Some(shown) => builder.generated(root, shown),
+            // Column widths are not known yet, so an image is sized against the table.
+            None => self
+                .inlines(inlines, root, &mut builder, table_width - start - end)
+                .map_err(fail)?,
+        }
         let mut para = builder.finish();
-        self.mark_quotes(&mut para).map_err(fail)?;
+        self.mark_quotes(&mut para, number.filter(|_| shown.is_some()))
+            .map_err(fail)?;
         self.cascade.leave();
         let text = text::prepare(para, self.fonts, &mut self.shaper).map_err(fail)?;
         let (min, max) = text.min_max(style.text_indent);
@@ -1021,7 +1041,11 @@ impl<'a> Flow<'a> {
                     id: None,
                     classes: declared.map_or(&[], |column| column.classes),
                 };
-                row.push(self.cell(source.line, element, align, &cell.content, limit)?);
+                // Header rows are text in every column.
+                let number = declared
+                    .filter(|_| name == "td")
+                    .and_then(|column| column.number(cell));
+                row.push(self.cell(source.line, element, align, &cell.content, number, limit)?);
             }
             self.cascade.leave();
             grid.push((source, row_style, row));

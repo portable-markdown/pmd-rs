@@ -258,6 +258,17 @@ impl ParaBuilder {
 }
 
 impl Para {
+    /// Marks all of the text for a comment.
+    pub fn mark_all(&mut self, comment: usize, color: Option<Rgb>, (above, below): (Units, Units)) {
+        self.marks.push(Mark {
+            text: 0..self.text.len(),
+            comment,
+            color,
+            above,
+            below,
+        });
+    }
+
     /// Marks the first place where the text has `quote`, for a comment, and
     /// says whether there is one. `highlight` is the style of the mark.
     pub fn mark(
@@ -507,7 +518,14 @@ fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segme
         return Ok(out);
     }
     let mut start = 0;
+    // Text that layout makes is never broken (section 6.6).
+    let mut made = para.generated.iter().peekable();
     for (end, opportunity) in linebreaks(text) {
+        while made.next_if(|range| range.end <= end).is_some() {}
+        let inside = made.peek().is_some_and(|range| range.start < end);
+        if inside && opportunity != BreakOpportunity::Mandatory {
+            continue;
+        }
         let whole = &text[start..end];
         let line_end = whole.ends_with('\n');
         let no_newline = whole.strip_suffix('\n').unwrap_or(whole);

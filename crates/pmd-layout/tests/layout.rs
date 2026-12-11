@@ -1033,6 +1033,61 @@ fn a_column_line_gives_its_cells_classes_an_alignment_and_a_role() {
     assert_ne!(run(&layout, "x").face, run(&layout, "1.50").face);
 }
 
+const NUMBERS: &str = "::: table\n:: column\n:: column {type=number decimals=2}\n\
+    :: column {type=number .plain}\n| Item | Net | Count |\n|--|--|--|\n\
+    | a | -1234567.50 | 12345 |\n| 1234.5 | 0.25 | 999 |\n:::";
+
+#[test]
+fn a_number_is_shown_with_the_marks_of_its_cell() {
+    let style = "table { number-decimal: \",\"; number-group: \".\"; number-minus: \"- \"; }\n\
+        .plain { number-group: none; }";
+    let layout = lay(NUMBERS, style);
+    let shown = texts(&layout);
+    for text in ["- 1.234.567,50", "0,25", "12345", "999"] {
+        assert!(shown.contains(&text), "{text} in {shown:?}");
+    }
+    // Only a number in a column of numbers is changed.
+    assert!(shown.contains(&"1234.5"));
+    // The numbers still end in one place.
+    let last = |text: &str| {
+        let run = run(&layout, text);
+        run.x + run.glyphs.last().unwrap().x
+    };
+    assert!((last("- 1.234.567,50") - last("0,25")).abs() <= 1);
+
+    // Without the properties a number is shown as it is written.
+    let layout = lay(NUMBERS, "");
+    assert!(texts(&layout).contains(&"-1234567.50"));
+
+    // A number is never broken, whatever its marks.
+    let style = "table { width: 20pt; number-group: \" \"; } th, td { padding: 0; }";
+    let layout = lay(NUMBERS, style);
+    assert!(texts(&layout).contains(&"-1 234 567.50"));
+}
+
+#[test]
+fn a_quote_in_a_number_marks_the_number_as_it_is_shown() {
+    let style = "table { number-group: \",\"; }";
+    let place = |quote: &str| {
+        let note = format!(":: comment {{at=5 quote=\"{quote}\" by=A}}");
+        commented(NUMBERS, style, &note).map(|layout| {
+            let found = comments(&layout);
+            assert_eq!(found.len(), 1, "{quote}");
+            (found[0].1, found[0].3, run(&layout, "-1,234,567.50").x)
+        })
+    };
+    // Any part of the number as it is written stands for all of it.
+    let (x, width, run_x) = place("-1234567.50").unwrap();
+    assert_eq!(x, run_x);
+    assert_eq!(place("4567").unwrap(), (x, width, run_x));
+    // A part of a number that is shown as written is marked alone.
+    let (whole, whole_width, _) = place("999").unwrap();
+    let (part, part_width, _) = place("99").unwrap();
+    assert!(part == whole && part_width < whole_width);
+    // What is only shown is not text of the body.
+    assert_eq!(place("1,234").unwrap_err().code, "bad-comment");
+}
+
 #[test]
 fn a_caption_is_as_wide_as_its_table_and_stays_with_it() {
     let words = "caption ".repeat(12);

@@ -148,6 +148,44 @@ impl<T> Sides<T> {
     }
 }
 
+/// The marks a number is shown with: section 7.3 of `LAYOUT.md`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumberMarks {
+    /// Stands where the number is written with a point.
+    pub decimal: Rc<str>,
+    /// Stands between groups of three digits before the decimal mark. Empty for none.
+    pub group: Rc<str>,
+    /// Stands before a number below zero.
+    pub minus: Rc<str>,
+}
+
+impl NumberMarks {
+    /// A number as it is shown. `number` is written as a cell of a number
+    /// column writes it: `-1238.50`.
+    pub fn show(&self, number: &str) -> String {
+        let (negative, digits) = match number.strip_prefix('-') {
+            Some(digits) => (true, digits),
+            None => (false, number),
+        };
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        let mut shown = String::with_capacity(number.len() + 8);
+        if negative {
+            shown.push_str(&self.minus);
+        }
+        for (index, digit) in whole.char_indices() {
+            if index > 0 && (whole.len() - index) % 3 == 0 {
+                shown.push_str(&self.group);
+            }
+            shown.push(digit);
+        }
+        if !fraction.is_empty() {
+            shown.push_str(&self.decimal);
+            shown.push_str(fraction);
+        }
+        shown
+    }
+}
+
 /// The computed style of one element. Lengths are in units.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
@@ -167,6 +205,8 @@ pub struct Style {
     pub orphans: u32,
     pub widows: u32,
     pub list_style: ListStyle,
+    /// How the numbers of a table's number columns are shown.
+    pub number_marks: NumberMarks,
     // Not inherited.
     pub background: Option<Rgb>,
     /// Top and bottom are always lengths. `None` at start or end means `auto`.
@@ -199,6 +239,11 @@ impl Style {
             orphans: 2,
             widows: 2,
             list_style: ListStyle::Disc,
+            number_marks: NumberMarks {
+                decimal: Rc::from("."),
+                group: Rc::from(""),
+                minus: Rc::from("-"),
+            },
             background: None,
             margin: Sides {
                 top: Some(0),
@@ -234,6 +279,7 @@ impl Style {
             orphans: self.orphans,
             widows: self.widows,
             list_style: self.list_style,
+            number_marks: self.number_marks.clone(),
             ..Style::initial()
         }
     }

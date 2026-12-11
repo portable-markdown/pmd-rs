@@ -10,8 +10,8 @@ mod value;
 pub use cascade::{Cascade, Element};
 pub use pmd_parser::Error;
 pub use value::{
-    Border, Break, Direction, Features, LineHeight, ListStyle, PT, Rgb, Sides, Size, Style,
-    TextAlign, Units, div_round,
+    Border, Break, Direction, Features, LineHeight, ListStyle, NumberMarks, PT, Rgb, Sides, Size,
+    Style, TextAlign, Units, div_round,
 };
 
 /// The rules every document starts from. `LAYOUT.md` shows the same text.
@@ -247,6 +247,41 @@ mod tests {
         assert_eq!(p.padding.top, 2_835, "1mm is 2834.65 units");
         assert_eq!(p.padding.bottom, 1, "half a unit rounds up");
         assert_eq!(p.text_indent, -16_500, "11pt body font");
+    }
+
+    #[test]
+    fn the_marks_of_a_number_are_inherited_and_shape_how_it_is_shown() {
+        let sheet = sheet(
+            "table { number-decimal: \",\"; number-group: \".\"; number-minus: \"\u{2212}\"; }\n\
+             td { number-group: none; }",
+        );
+        let mut cascade = Cascade::new(&sheet);
+        let body = cascade.enter(el("body")).number_marks;
+        assert_eq!(body.show("-1238.50"), "-1238.50");
+        let table = cascade.enter(el("table")).number_marks;
+        assert_eq!(table.show("-1238.50"), "\u{2212}1.238,50");
+        assert_eq!(table.show("1234567"), "1.234.567");
+        assert_eq!(table.show("123456.789000"), "123.456,789000");
+        assert_eq!(table.show("999"), "999");
+        assert_eq!(table.show("0.5"), "0,5");
+        let th = cascade.enter(el("th")).number_marks;
+        assert_eq!(th, table, "inherited");
+        cascade.leave();
+        let td = cascade.enter(el("td")).number_marks;
+        assert_eq!(td.show("-1238.50"), "\u{2212}1238,50");
+
+        for style in [
+            "p { number-decimal: none; }",
+            "p { number-decimal: \"\"; }",
+            "p { number-decimal: ,; }",
+            "p { number-group: \"\"; }",
+            "p { number-minus: minus; }",
+            "p { number-group: \"0\"; }",
+            "p { number-decimal: \"\u{0662}\"; }",
+            "p { number-minus: \"\u{7}\"; }",
+        ] {
+            assert_eq!(error(style).0, "bad-style", "{style}");
+        }
     }
 
     #[test]
