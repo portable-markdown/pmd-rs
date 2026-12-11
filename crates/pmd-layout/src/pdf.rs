@@ -1,10 +1,14 @@
 //! Writes a layout as a PDF file, for readers who have no PMD viewer. The
 //! PDF is a copy of the pages, not part of the format.
 //!
-//! The file is PDF 1.7. Text is set in the document's own fonts, glyph by
-//! glyph as layout placed them. Of each font the PDF holds the outlines of
-//! the glyphs in use, and the text those glyphs stand for, so the PDF can be
-//! searched and copied from.
+//! The file is PDF 1.7. Its streams are compressed, and so are its other
+//! objects, which are packed into streams of objects: a program reads them
+//! through the table at the end of the file, and they are not text to look
+//! at.
+//! Text is set in the document's own fonts, glyph by glyph as layout placed
+//! them. Of each font the PDF holds the outlines of the glyphs in use, and
+//! the text those glyphs stand for, so the PDF can be searched and copied
+//! from.
 //! JPEG and PNG images are written as they are, and the shapes of an SVG
 //! image are drawn: see `drawing.rs` for the part of SVG that is read.
 //! Links work: one to an id goes to the place of that id, and one to a URL
@@ -19,6 +23,7 @@
 //! of these it is part of, or that it is decoration. See `tags.rs`.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fmt::Write;
 
 use pmd_parser::{Block, BlockKind, Comment, Document, Error, Heading, text_of};
@@ -73,16 +78,23 @@ fn utf16_hex(text: &str) -> String {
     out
 }
 
+/// How many objects are packed together at most, so a reader that wants
+/// one of them does not unpack them all.
+const PACK: usize = 200;
+
 /// The objects of a PDF file. An object's number is its place here, from one.
 #[derive(Default)]
 pub(crate) struct Objects {
     pub(crate) bodies: Vec<Vec<u8>>,
+    /// Whether each object is a stream.
+    streams: Vec<bool>,
 }
 
 impl Objects {
     /// Takes a number for an object that is written later.
     pub(crate) fn reserve(&mut self) -> usize {
         self.bodies.push(Vec::new());
+        self.streams.push(false);
         self.bodies.len()
     }
 
@@ -101,7 +113,9 @@ impl Objects {
         let mut body = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
         body.extend_from_slice(data);
         body.extend_from_slice(b"\nendstream");
-        self.add(body)
+        let id = self.add(body);
+        self.streams[id - 1] = true;
+        id
     }
 
     /// Adds a stream of bytes that are worth compressing.
@@ -110,29 +124,182 @@ impl Objects {
         self.stream(dict.trim_start(), &flate::deflate(data))
     }
 
-    fn finish(self, root: usize, info: usize) -> Vec<u8> {
+    /// Writes the file. A stream is an object of the file. The other
+    /// objects are packed into streams of objects, which are compressed,
+    /// and a last stream says where every object is.
+    fn finish(mut self, root: usize, info: usize) -> Vec<u8> {
         // The second line marks the file as binary for programs that guess.
         let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
-        let mut offsets = Vec::with_capacity(self.bodies.len());
+        let count = self.bodies.len();
+        // How many objects are still to pack, and how many the stream of
+        // objects that is being filled holds.
+        let (mut left, mut within) = (self.streams.iter().filter(|stream| !**stream).count(), 0);
+        // Where each object is: a kind, then a place in the file and
+        // nothing, or the stream of objects it is in and its place there.
+        // The first of the table is of no object.
+        let mut places: Vec<(u8, usize, usize)> = vec![(0, 0, 0xFFFF)];
+        let (mut pack, mut head, mut held) = (count + 1, String::new(), Vec::new());
+        let mut packed = Vec::with_capacity(left.div_ceil(PACK));
         for (index, body) in self.bodies.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
-            out.extend_from_slice(body);
+            if self.streams[index] {
+                places.push((1, out.len(), 0));
+                out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+                out.extend_from_slice(body);
+                out.extend_from_slice(b"\nendobj\n");
+                continue;
+            }
+            places.push((2, pack, within));
+            let _ = write!(head, "{} {} ", index + 1, held.len());
+            held.extend_from_slice(body);
+            held.push(b'\n');
+            (left, within) = (left - 1, within + 1);
+            if within == PACK || left == 0 {
+                let dict = format!("/Type /ObjStm /N {within} /First {}", head.len());
+                let mut data = std::mem::take(&mut head).into_bytes();
+                data.append(&mut held);
+                packed.push((dict, data));
+                (pack, within) = (pack + 1, 0);
+            }
+        }
+        for (dict, data) in packed {
+            let id = self.packed(&dict, &data);
+            places.push((1, out.len(), 0));
+            out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            out.extend_from_slice(&self.bodies[id - 1]);
             out.extend_from_slice(b"\nendobj\n");
         }
+        // The table is an object too, and says where it is itself.
         let start = out.len();
-        let count = offsets.len() + 1;
-        let mut tail = format!("xref\n0 {count}\n0000000000 65535 f \n");
-        for offset in offsets {
-            let _ = writeln!(tail, "{offset:010} 00000 n ");
+        places.push((1, start, 0));
+        let size = places.len();
+        let wide = (1..8).find(|bytes| (start.max(size) as u64) >> (8 * bytes) == 0);
+        let wide = wide.unwrap_or(8);
+        let mut table = Vec::with_capacity(size * (3 + wide));
+        for (kind, place, within) in places {
+            table.push(kind);
+            table.extend_from_slice(&(place as u64).to_be_bytes()[8 - wide..]);
+            table.extend_from_slice(&(within as u16).to_be_bytes());
         }
-        let _ = write!(
-            tail,
-            "trailer\n<< /Size {count} /Root {root} 0 R /Info {info} 0 R >>\nstartxref\n{start}\n%%EOF\n"
-        );
-        out.extend_from_slice(tail.as_bytes());
+        let dict =
+            format!("/Type /XRef /Size {size} /W [1 {wide} 2] /Root {root} 0 R /Info {info} 0 R");
+        let id = self.packed(&dict, &table);
+        out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        out.extend_from_slice(&self.bodies[id - 1]);
+        out.extend_from_slice(format!("\nendobj\nstartxref\n{start}\n%%EOF\n").as_bytes());
         out
     }
+}
+
+/// Reads back the objects of a PDF file that [`Layout::pdf`] wrote, each
+/// as it was before it was packed, in the order of their numbers. The
+/// objects are found as a reader of PDF finds them, by the table at the end
+/// of the file. This is for tests, which look into what the file holds.
+#[doc(hidden)]
+pub fn unpack(pdf: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let find = |from: usize, needle: &[u8]| {
+        let found = pdf.get(from..)?.windows(needle.len());
+        Some(from + found.into_iter().position(|part| part == needle)?)
+    };
+    // The object at a place of the file: its number and what it is.
+    let object = |at: usize| {
+        let head = find(at, b" 0 obj\n")?;
+        let number: usize = std::str::from_utf8(&pdf[at..head]).ok()?.parse().ok()?;
+        let body = head + 7;
+        let end = match pdf[body..].starts_with(b"<< ") {
+            true => find(body, b" >>\nstream\n"),
+            false => None,
+        };
+        // A stream ends after as many bytes as it says it has.
+        let end =
+            match end.filter(|end| find(body, b"\nendobj\n").is_some_and(|other| *end < other)) {
+                Some(dict) => {
+                    let said = std::str::from_utf8(&pdf[body..dict]).ok()?;
+                    let length: usize = said.rsplit_once("/Length ")?.1.parse().ok()?;
+                    dict + 11 + length + 10
+                }
+                None => find(body, b"\nendobj\n")?,
+            };
+        pdf[end..]
+            .starts_with(b"\nendobj\n")
+            .then(|| (number, &pdf[body..end]))
+    };
+    // What a compressed stream holds, and the entries before its filter.
+    let held = |body: &[u8]| {
+        let dict = body.windows(11).position(|part| part == b" >>\nstream\n")?;
+        let said = std::str::from_utf8(&body[3..dict]).ok()?;
+        let said = said
+            .rsplit_once(" /Filter /FlateDecode /Length ")?
+            .0
+            .to_string();
+        let data = &body[dict + 11..body.len() - 10];
+        Some((said, flate::inflate(data)?))
+    };
+    let number = |text: &str| text.parse::<usize>().ok();
+
+    let tail = pdf.strip_suffix(b"\n%%EOF\n")?;
+    let line = tail.iter().rposition(|byte| *byte == b'\n')?;
+    let start = number(std::str::from_utf8(&tail[line + 1..]).ok()?)?;
+    if !tail[..line].ends_with(b"\nendobj\nstartxref") {
+        return None;
+    }
+    let (last, body) = object(start)?;
+    let (said, table) = held(body)?;
+    let said = said.strip_prefix("/Type /XRef /Size ")?;
+    let (size, said) = said.split_once(" /W [1 ")?;
+    let (wide, _) = said.split_once(" 2] /Root ")?;
+    let (size, wide) = (number(size)?, number(wide)?);
+    if size != last + 1 || table.len() != size * (3 + wide) {
+        return None;
+    }
+    let place = |entry: &[u8]| {
+        let place = entry[1..1 + wide].iter();
+        let within = usize::from(entry[1 + wide]) << 8 | usize::from(entry[2 + wide]);
+        (
+            place.fold(0, |all, byte| all << 8 | usize::from(*byte)),
+            within,
+        )
+    };
+    let mut entries = table.chunks(3 + wide);
+    if entries.next()? != [&[0][..], &vec![0; wide], &[0xFF, 0xFF]].concat() {
+        return None;
+    }
+    // The streams of objects that were read: how many objects each holds,
+    // where the first one starts, and all of what the stream holds.
+    let mut packs: BTreeMap<usize, (usize, usize, Vec<u8>)> = BTreeMap::new();
+    let mut objects = Vec::with_capacity(size - 1);
+    for (index, entry) in entries.enumerate() {
+        let (at, within) = place(entry);
+        let (found, body) = match entry[0] {
+            1 => object(at).map(|(found, body)| (found, body.to_vec()))?,
+            2 => {
+                if let Entry::Vacant(pack_of) = packs.entry(at) {
+                    // The stream of objects is an object of the file itself.
+                    let pack = table.chunks(3 + wide).nth(at).filter(|pack| pack[0] == 1)?;
+                    let (said, data) = held(object(place(pack).0)?.1)?;
+                    let said = said.strip_prefix("/Type /ObjStm /N ")?;
+                    let (count, first) = said.split_once(" /First ")?;
+                    pack_of.insert((number(count)?, number(first)?, data));
+                }
+                let (count, first, data) = packs.get(&at)?;
+                let head = std::str::from_utf8(data.get(..*first)?).ok()?;
+                let mut pairs = head.split(' ').skip(2 * within);
+                let (found, from) = (number(pairs.next()?)?, number(pairs.next()?)?);
+                // An object ends where the next one starts, or the stream.
+                let to = match within + 1 < *count {
+                    true => number(pairs.nth(1)?)?,
+                    false => data.len() - first,
+                };
+                let body = data.get(first + from..first + to)?;
+                (found, body.strip_suffix(b"\n")?.to_vec())
+            }
+            _ => return None,
+        };
+        if found != index + 1 {
+            return None;
+        }
+        objects.push(body);
+    }
+    Some(objects)
 }
 
 /// The tables of a font file that the PDF's font dictionaries are read from.
@@ -1965,21 +2132,20 @@ mod tests {
     use crate::Glyph;
 
     /// The streams of a PDF file, each as it was before it was compressed.
+    /// Those that hold the objects of the file and its table are left out.
     fn streams(pdf: &[u8]) -> Vec<Vec<u8>> {
-        let find = |from: usize, needle: &[u8]| {
-            let found = pdf[from..]
-                .windows(needle.len())
-                .position(|part| part == needle);
-            found.map(|at| from + at)
-        };
-        let (mut streams, mut at) = (Vec::new(), 0);
-        while let Some(start) = find(at, b" >>\nstream\n") {
-            let before = String::from_utf8_lossy(&pdf[at..start]);
-            let (_, dict) = before.rsplit_once(" 0 obj\n").unwrap();
-            let (_, length) = dict.rsplit_once("/Length ").unwrap();
-            let data = &pdf[start + 11..start + 11 + length.parse::<usize>().unwrap()];
-            at = start + 11 + data.len();
-            assert!(pdf[at..].starts_with(b"\nendstream\nendobj\n"));
+        let mut streams = Vec::new();
+        for body in unpack(pdf).expect("a file that can be read") {
+            let Some(body) = body.strip_suffix(b"\nendstream") else {
+                continue;
+            };
+            let dict = body.windows(11).position(|part| part == b" >>\nstream\n");
+            let (dict, data) = body.split_at(dict.unwrap() + 11);
+            let dict = String::from_utf8_lossy(dict);
+            if dict.starts_with("<< /Type /ObjStm ") || dict.starts_with("<< /Type /XRef ") {
+                continue;
+            }
+            assert!(dict.contains(&format!("/Length {} >>", data.len())));
             if dict.contains("/Filter /FlateDecode") && !dict.contains("/Predictor") {
                 streams.push(flate::inflate(data).expect("a stream that can be read"));
             } else {
@@ -2028,7 +2194,7 @@ mod tests {
         assert!(maps.iter().any(|map| map.contains("> <00660069>\n")));
         // The file is smaller than what its streams hold.
         let held: usize = streams.iter().map(Vec::len).sum();
-        assert!(pdf.len() * 10 < held * 8, "{} of {held}", pdf.len());
+        assert!(pdf.len() * 10 < held * 6, "{} of {held}", pdf.len());
     }
 
     #[test]
@@ -2060,29 +2226,54 @@ mod tests {
         let first = objects.reserve();
         let second = objects.stream("/Kind /Test", b"data");
         objects.set(first, "<< /Next 2 0 R >>");
-        let pdf = objects.finish(first, second);
-        let find = |needle: &str| {
-            let found = pdf
-                .windows(needle.len())
-                .position(|part| part == needle.as_bytes());
-            found.unwrap_or_else(|| panic!("no `{needle}`"))
-        };
-        assert_eq!(find("%PDF-1.7\n"), 0);
-        find("2 0 obj\n<< /Kind /Test /Length 4 >>\nstream\ndata\nendstream\nendobj\n");
-        let table = find("xref\n0 3\n");
-        let tail = String::from_utf8(pdf[table..].to_vec()).unwrap();
-        assert!(tail.ends_with(&format!("startxref\n{table}\n%%EOF\n")));
-        let lines: Vec<&str> = tail.lines().collect();
-        assert_eq!(lines[2], "0000000000 65535 f ");
-        for (number, line) in lines[3..5].iter().enumerate() {
-            let offset: usize = line[..10].parse().unwrap();
-            assert_eq!(offset, find(&format!("{} 0 obj\n", number + 1)));
-            assert_eq!(
-                line.len(),
-                19,
-                "each entry is twenty bytes with its line break"
-            );
+        // More objects than are packed together.
+        for number in 0..PACK {
+            objects.add(format!("<< /Number {number} >>"));
         }
+        let bodies = objects.bodies.clone();
+        let pdf = objects.finish(first, second);
+        assert!(pdf.starts_with(b"%PDF-1.7\n"));
+        let find = |needle: &str| {
+            pdf.windows(needle.len())
+                .position(|part| part == needle.as_bytes())
+        };
+        // A stream is in the file as it is, and no other object is.
+        let stream = "2 0 obj\n<< /Kind /Test /Length 4 >>\nstream\ndata\nendstream\nendobj\n";
+        assert_eq!((find(stream), find("/Next")), (Some(15), None));
+
+        // The table gives every object as it was, then what packs them, and
+        // itself.
+        let read = unpack(&pdf).unwrap();
+        assert_eq!(read[..bodies.len()], bodies);
+        assert_eq!(read.len(), bodies.len() + 3);
+        let said: Vec<String> = read[bodies.len()..]
+            .iter()
+            .map(|body| {
+                String::from_utf8_lossy(body)
+                    .split(" /Filter")
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        // Each says how many objects it packs, and where the first is
+        // after the numbers and places of all.
+        assert_eq!(said[0], "<< /Type /ObjStm /N 200 /First 1626");
+        assert_eq!(said[1], "<< /Type /ObjStm /N 1 /First 6");
+        assert_eq!(
+            said[2],
+            "<< /Type /XRef /Size 206 /W [1 2 2] /Root 1 0 R /Info 2 0 R"
+        );
+        let table = find("205 0 obj\n<< /Type /XRef ").unwrap();
+        assert!(
+            pdf.ends_with(format!("\nendstream\nendobj\nstartxref\n{table}\n%%EOF\n").as_bytes())
+        );
+
+        // A file that is cut, or whose table is not where it says, is not read.
+        assert_eq!(unpack(&pdf[..pdf.len() - 1]), None);
+        let moved = String::from_utf8_lossy(&pdf)
+            .replace(&format!("startxref\n{table}\n"), "startxref\n15\n");
+        assert_eq!(unpack(moved.as_bytes()), None);
     }
 
     fn run(text: &str, glyphs: &[(u32, u32)]) -> TextRun {

@@ -26,6 +26,8 @@ use pmd_style::{Cascade, CounterStyle, Features, Page, Rgb, Stylesheet, Units};
 
 pub use fonts::Fonts;
 pub use images::Image;
+#[doc(hidden)]
+pub use pdf::unpack;
 
 /// The layout rules this crate implements.
 pub use pmd_parser::LAYOUT_VERSION;

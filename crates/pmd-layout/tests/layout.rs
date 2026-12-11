@@ -120,35 +120,32 @@ fn invoice_matches_the_recorded_layout() {
     matches_the_recorded_layout("invoice");
 }
 
-/// Where `needle` is in a PDF file.
+/// The objects of a PDF file, each as it was before it was packed, one
+/// after the other.
+fn loose(pdf: &[u8]) -> Vec<u8> {
+    let objects = pmd_layout::unpack(pdf).expect("a file that can be read");
+    objects.join(&b"\n"[..])
+}
+
+/// Where `needle` is in the objects of a PDF file.
 fn find_in(pdf: &[u8], needle: &str) -> Option<usize> {
-    pdf.windows(needle.len())
+    let loose = loose(pdf);
+    loose
+        .windows(needle.len())
         .position(|part| part == needle.as_bytes())
 }
 
 /// Checks the frame of a PDF file: its first and last lines, and that every
-/// object is where the table at the end says. Gives the number of objects.
+/// object is where the table at the end says. Gives the number of objects
+/// but those that pack the others and the table.
 fn pdf_objects(pdf: &[u8]) -> usize {
     assert!(pdf.starts_with(b"%PDF-1.7\n"));
     assert!(pdf.ends_with(b"\n%%EOF\n"));
-    let table = find_in(pdf, "\nxref\n").expect("a table of objects") + 1;
-    let tail = std::str::from_utf8(&pdf[table..]).unwrap();
-    assert!(tail.contains(&format!("startxref\n{table}\n")));
-    let entries: Vec<&str> = tail
-        .lines()
-        .skip(3)
-        .take_while(|line| line.ends_with(" n "))
-        .collect();
-    for (index, entry) in entries.iter().enumerate() {
-        let offset: usize = entry[..10].parse().unwrap();
-        let head = format!("{} 0 obj\n", index + 1);
-        assert!(
-            pdf[offset..].starts_with(head.as_bytes()),
-            "object {}",
-            index + 1
-        );
-    }
-    entries.len()
+    let objects = pmd_layout::unpack(pdf).expect("a file that can be read");
+    let frame = |body: &&Vec<u8>| {
+        body.starts_with(b"<< /Type /ObjStm ") || body.starts_with(b"<< /Type /XRef ")
+    };
+    objects.len() - objects.iter().filter(frame).count()
 }
 
 #[test]
@@ -206,7 +203,7 @@ fn a_pdf_holds_only_the_fonts_its_pages_use() {
     // Faces that no page uses are left out: here the italic and the bold.
     assert!(find_in(&pdf, "+serif-italic ").is_none());
     assert!(find_in(&pdf, "+serif-regular ").is_some());
-    let files = b"/FontFile2 ";
+    let (files, pdf) = (b"/FontFile2 ", loose(&pdf));
     let fonts = pdf.windows(files.len()).filter(|part| part == files);
     let fonts = fonts.count();
     assert_eq!(fonts, 2);
