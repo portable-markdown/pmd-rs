@@ -489,6 +489,23 @@ fn a_pdf_has_the_comments_as_notes() {
     ] {
         assert!(find_in(&pdf, part).is_some(), "{part}");
     }
+    for part in [
+        // A note is in the tree where its comment starts: in the paragraph
+        // before the passage, and its reply is with it.
+        "<< /S /Annot /P 20 0 R /Pg 6 0 R /K [<< /Type /OBJR /Obj 10 0 R >> \
+         << /Type /OBJR /Obj 15 0 R >>] >>",
+        "<< /S /P /P 18 0 R /Pg 6 0 R /K [1 80 0 R 2 ",
+        // In a cell of a table, and before the first words of a block.
+        "<< /S /Annot /P 44 0 R /Pg 6 0 R /K << /Type /OBJR /Obj 11 0 R >> >>",
+        " /Pg 6 0 R /K [82 0 R ",
+        "<< /S /Annot /P 72 0 R /Pg 6 0 R /K << /Type /OBJR /Obj 12 0 R >> >>",
+        " /Pg 6 0 R /K [85 0 R ",
+        // A comment on the whole document comes after all of it.
+        "<< /S /Annot /P 18 0 R /Pg 6 0 R /K << /Type /OBJR /Obj 16 0 R >> >>",
+        " 79 0 R 87 0 R] >>",
+    ] {
+        assert!(find_in(&pdf, part).is_some(), "{part}");
+    }
     // The layout section gives the same notes.
     let recorded = pmd_parser::with_layout(&src, Some(&laid.record())).unwrap();
     let doc = pmd_parser::parse(&recorded).unwrap();

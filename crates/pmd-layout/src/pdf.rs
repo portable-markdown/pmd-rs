@@ -21,7 +21,8 @@
 //! The PDF is tagged: it holds the body as a tree of headings, paragraphs,
 //! lists, tables, figures and links, and every piece of a page says which
 //! of these it is part of, or that it is decoration. See `tags.rs`.
-//! A passage in another language than the text around it says so.
+//! A passage in another language than the text around it says so, and the
+//! note of a comment is in the tree where the comment starts.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -1310,6 +1311,8 @@ struct Tagger<'d> {
     /// The element of the last word, if it is one that states the word's
     /// language: what holds it, the language, and the element.
     span: Option<(usize, String, usize)>,
+    /// The element of each comment that has its notes in the tree.
+    notes: BTreeMap<usize, usize>,
 }
 
 impl Tagger<'_> {
@@ -1356,13 +1359,61 @@ impl Tagger<'_> {
         }
     }
 
-    /// Puts a note of a page in the tree, after everything of the body.
-    fn note(&mut self, page: usize, note: usize) {
-        if self.on {
-            let elem = self.tree.child(self.tree.root(), "Annot", String::new());
+    /// Gives the comments that start at a word their place in the tree,
+    /// before the word. A comment on a passage starts at the first word in
+    /// one of its boxes, and a comment on a block at the first word after
+    /// its place. `marked` holds the places that the page has shown of each
+    /// comment so far.
+    fn notes_at(
+        &mut self,
+        run: &TextRun,
+        marked: &BTreeMap<usize, Vec<[Units; 4]>>,
+        content: &mut Content,
+    ) {
+        let Some(leaf) = self.leaf.filter(|_| !marked.is_empty()) else {
+            return;
+        };
+        let reach = run.glyphs.last().map_or(0, |glyph| glyph.x);
+        let starts = |&[x, y, width, height]: &[Units; 4]| {
+            let over = run.x < x + width && run.x + reach >= x;
+            width == 0 || (over && (y..=y + height).contains(&run.baseline))
+        };
+        for (number, places) in marked {
+            if self.notes.contains_key(number) || !places.iter().any(starts) {
+                continue;
+            }
+            // The word starts content of its own, after the comment.
+            self.leave(content);
+            let elem = self.tree.child(leaf, "Annot", String::new());
             self.tree.hold(elem);
-            self.tree.object(elem, page, note);
-            self.held.push(elem);
+            self.notes.insert(*number, elem);
+            self.span = None;
+        }
+    }
+
+    /// Puts a note of a page in the tree: where its comment starts, or
+    /// after everything of the body if the comment starts at no word.
+    fn note(&mut self, comment: usize, page: usize, note: usize) {
+        if !self.on {
+            return;
+        }
+        let elem = match self.notes.get(&comment) {
+            Some(elem) => *elem,
+            None => {
+                let elem = self.tree.child(self.tree.root(), "Annot", String::new());
+                self.tree.hold(elem);
+                self.notes.insert(comment, elem);
+                elem
+            }
+        };
+        self.tree.object(elem, page, note);
+        self.held.push(elem);
+    }
+
+    /// A reply is in the tree with the comment it answers.
+    fn reply(&mut self, comment: usize, answered: usize) {
+        if let Some(elem) = self.notes.get(&answered) {
+            self.notes.insert(comment, *elem);
         }
     }
 
@@ -1751,6 +1802,7 @@ impl Layout {
             last: None,
             lang: None,
             span: None,
+            notes: BTreeMap::new(),
         };
         for items in &self.pages {
             let page = objects.reserve();
@@ -1779,6 +1831,7 @@ impl Layout {
                         content.rect(*x, *y, *width, *height, *color)
                     }
                     Item::Text(run) => {
+                        tagger.notes_at(run, &marked, &mut content);
                         let elem = tagger.word(run);
                         tagger.enter(&mut content, elem);
                         let font = &mut fonts[run.face];
@@ -1978,7 +2031,7 @@ impl Layout {
                 let entries = format!("{}{key}", note_entries(*number, comment));
                 let (note, rect) =
                     write_note(&mut objects, &entries, places, self.page.height, blank);
-                tagger.note(tagger.page(), note);
+                tagger.note(*number, tagger.page(), note);
                 let _ = write!(links, "{note} 0 R ");
                 noted.entry(*number).or_insert((written.len(), note, rect));
             }
@@ -2001,10 +2054,11 @@ impl Layout {
                 let (page, body, rect) = match comment.re {
                     Some(id) => {
                         let answered = comments.iter().position(|other| other.id == Some(id));
-                        let Some((page, note, rect)) = answered.and_then(|other| noted.get(&other))
-                        else {
+                        let answered = answered.and_then(|other| Some((other, noted.get(&other)?)));
+                        let Some((answered, (page, note, rect))) = answered else {
                             continue;
                         };
+                        tagger.reply(number, answered);
                         let body = format!(
                             "<< /Type /Annot /Subtype /Text /Rect {rect} /IRT {note} 0 R \
                              /AP << /N {blank} 0 R >>{entries} >>"
@@ -2022,7 +2076,7 @@ impl Layout {
                     }
                 };
                 let note = objects.add(body);
-                tagger.note(page, note);
+                tagger.note(number, page, note);
                 let _ = write!(written[page].2, "{note} 0 R ");
                 noted.insert(number, (page, note, rect));
                 found = true;
@@ -2689,7 +2743,9 @@ mod tests {
             "/Artifact BMC\n",
             "/H1 << /MCID 0 >> BDC\nBT\n",
             "/P << /MCID 1 >> BDC\n",
-            "/Link << /MCID 2 >> BDC\n",
+            // The paragraph goes on after the note of a comment on it.
+            "/P << /MCID 2 >> BDC\n",
+            "/Link << /MCID 3 >> BDC\n",
             "/TH << /MCID ",
             "/TD << /MCID ",
             "/Lbl << /MCID ",
