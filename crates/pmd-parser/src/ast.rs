@@ -195,7 +195,8 @@ pub enum BlockKind {
     },
     Table {
         align: Vec<Align>,
-        head: TableRow,
+        /// The header rows: those above the delimiter row. There is at least one.
+        head: Vec<TableRow>,
         rows: Vec<TableRow>,
     },
     Rule,

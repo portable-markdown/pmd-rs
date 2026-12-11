@@ -89,7 +89,7 @@ fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut
                 items.iter().for_each(|item| collect_ids(item, ids, errors))
             }
             BlockKind::Table { head, rows, .. } => {
-                for row in std::iter::once(head).chain(rows) {
+                for row in head.iter().chain(rows) {
                     add(&row.attrs.id, row.line, ids, errors);
                     for cell in &row.cells {
                         inline_ids(cell, row.line, ids, errors);
@@ -191,7 +191,7 @@ impl<'d> Checker<'d, '_> {
                 }
                 BlockKind::List { items, .. } => items.iter().for_each(|item| self.blocks(item)),
                 BlockKind::Table { head, rows, .. } => {
-                    for row in std::iter::once(head).chain(rows) {
+                    for row in head.iter().chain(rows) {
                         self.attrs(&row.attrs, row.line);
                         for cell in &row.cells {
                             self.inlines(cell, row.line);
@@ -360,8 +360,7 @@ impl<'d> Checker<'d, '_> {
                             Some(text_of(content).contains(quote))
                         }
                         BlockKind::Table { head, rows, .. } => {
-                            let rows = std::iter::once(head).chain(rows);
-                            let mut cells = rows.flat_map(|row| &row.cells);
+                            let mut cells = head.iter().chain(rows).flat_map(|row| &row.cells);
                             Some(cells.any(|cell| text_of(cell).contains(quote)))
                         }
                         _ => None,

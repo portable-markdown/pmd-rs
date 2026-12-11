@@ -970,6 +970,29 @@ fn a_page_reference_must_name_an_id_and_hold_nothing() {
 }
 
 #[test]
+fn every_header_row_is_repeated_and_none_is_cut_from_the_next() {
+    let rows = "| x | y |\n".repeat(12);
+    let body = format!("| Group | Group |\n| one | two |\n|--|--|\n{rows}");
+    let style = format!("{SMALL_PAGE}\ntd, th {{ padding: 0; border: none; }}");
+    let layout = lay(&body, &style);
+    assert!(layout.pages.len() > 1);
+    for page in 0..layout.pages.len() {
+        let texts = page_texts(&layout, page);
+        assert_eq!(texts[..5], ["Group", "Group", "one", "two", "x"]);
+    }
+    // The second header row is below the first by the same step on every page.
+    let baselines = |text: &str| -> Vec<i64> {
+        let found = runs(&layout).into_iter().filter(|run| run.text == text);
+        found.map(|run| run.baseline).collect()
+    };
+    let (groups, ones) = (baselines("Group"), baselines("one"));
+    assert_eq!(groups.len(), 2 * layout.pages.len());
+    for (page, one) in ones.iter().enumerate() {
+        assert_eq!(one - groups[2 * page], ones[0] - groups[0]);
+    }
+}
+
+#[test]
 fn a_repeated_table_header_keeps_its_id_in_one_place() {
     let rows = "| x |\n".repeat(12);
     let body = format!("| :span[head]{{#head}} |\n|--|\n{rows}\nsee :page{{of=head}}");

@@ -148,7 +148,7 @@ A block starts at the first column of its container. Blank lines separate blocks
 | Quote | Lines beginning with `>`. The content is blocks. |
 | Bulleted list | Items beginning with `- `. |
 | Ordered list | Items beginning with one to nine digits and `. `. The first number is the list's start. |
-| Table | Rows that start and end with a pipe. The second row is a delimiter row such as `\|:--\|--:\|`, which sets the column count and alignment. An attribute block may follow the last pipe of any other row. |
+| Table | Rows that start and end with a pipe. One row is a delimiter row such as `\|:--\|--:\|`, which sets the column count and alignment. The rows above it are header rows, and there is at least one. An attribute block may follow the last pipe of any other row. |
 | Rule | A line that is exactly `---`. |
 | Directive | `::: name {attributes}`, closed by a line of three or more colons. The content is blocks. Directives nest. |
 | Leaf directive | `:: name {attributes}` on one line, with no content. |
@@ -159,7 +159,7 @@ Rules that differ from CommonMark:
 - **Indentation:** any other indented line is an error (`bad-indent`). There are no indented code blocks.
 - **List markers:** a line beginning with `* ` or `+ ` is an error (`bad-list-marker`).
 - **Paragraphs:** a paragraph ends at a blank line or at the start of any other block. An ordered list interrupts a paragraph only if it starts at 1.
-- **Tables:** every row has the same number of cells as the delimiter row. Write a literal pipe in a cell as `\|`.
+- **Tables:** a table starts at a line that begins with a pipe, if every line after it begins with one down to a delimiter row. The first such row is the delimiter row, and a later row of dashes is a row like any other. Every row has the same number of cells as the delimiter row. Write a literal pipe in a cell as `\|`.
 
 Directive names match `[a-z][a-z0-9-]*`, for inline directives too (section 3.3). The set is open. Section 3.4 gives a meaning to a few names, and any other name has none. The samples use `figure`, `note` and `page-break`.
 

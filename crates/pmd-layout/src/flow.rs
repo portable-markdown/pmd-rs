@@ -41,10 +41,10 @@ pub(crate) struct Row {
     pub items: Vec<Item>,
     /// For a line of text, how far its baseline is below the row's top.
     pub baseline: Option<Units>,
-    /// A table's header row, which is painted again wherever the table continues.
+    /// A header row of a table, which is painted again wherever the table continues.
     pub header: bool,
-    /// For a table's other rows, the header row to repeat above a row that starts a page.
-    pub repeat: Option<usize>,
+    /// For a table's other rows, the header rows to repeat above a row that starts a page.
+    pub repeat: Option<Range<usize>>,
 }
 
 /// The borders of a box, by the side of the page they are on.
@@ -934,7 +934,7 @@ impl<'a> Flow<'a> {
         style: &Style,
         area: Area,
         align: &[Align],
-        head: &TableRow,
+        head: &[TableRow],
         body: &[TableRow],
     ) -> Result<(), Error> {
         if style.direction == Direction::Rtl {
@@ -942,8 +942,10 @@ impl<'a> Flow<'a> {
         }
         let limit = content_width(style, area);
 
-        let source = std::iter::once(("th", head)).chain(body.iter().map(|row| ("td", row)));
-        let mut grid: Vec<(&TableRow, Style, Vec<Cell>)> = Vec::with_capacity(body.len() + 1);
+        let source = head.iter().map(|row| ("th", row));
+        let source = source.chain(body.iter().map(|row| ("td", row)));
+        let mut grid: Vec<(&TableRow, Style, Vec<Cell>)> =
+            Vec::with_capacity(head.len() + body.len());
         for (name, source) in source {
             let row_style = self.cascade.enter(Element {
                 name: "tr",
@@ -982,7 +984,8 @@ impl<'a> Flow<'a> {
         let mut sized = style.clone();
         sized.width = Size::Length(widths.iter().sum());
         self.boxed(line, &sized, area, |flow, inner| {
-            let mut header = None;
+            let first = flow.rows.len();
+            let header = first..first + head.len();
             for (index, (source, row_style, cells)) in grid.iter().enumerate() {
                 let fail = |(code, message): Problem| Error::new(source.line, code, message);
                 let mut height = 0;
@@ -1041,14 +1044,14 @@ impl<'a> Flow<'a> {
                     }
                 }
 
-                // A cut may fall between rows, but not between the header and the row after it.
-                let inside = (index > 0).then_some(index > 1);
+                // A cut may fall between rows, but not between the header rows
+                // or between the last of them and the row after it.
+                let inside = (index > 0).then_some(index > head.len());
                 let row = flow.emit(height, items, inside);
-                if index == 0 {
+                if header.contains(&row) {
                     flow.rows[row].header = true;
-                    header = Some(row);
                 } else {
-                    flow.rows[row].repeat = header;
+                    flow.rows[row].repeat = Some(header.clone());
                 }
             }
             Ok(())
@@ -1132,14 +1135,21 @@ pub(crate) fn top_margin(row: &Row, used: Units) -> Units {
     if used > 0 { row.margin } else { 0 }
 }
 
+/// The height of the header rows that are painted again above row `index`,
+/// if a page starts with it.
+pub(crate) fn repeated_height(rows: &[Row], index: usize) -> Units {
+    let header = rows[index].repeat.clone().unwrap_or(0..0);
+    rows[header].iter().map(|row| row.height).sum()
+}
+
 /// Cuts the column into pages, section 8.2. Returns each page's rows and
 /// whether its content is taller than the page.
 pub(crate) fn paginate(rows: &[Row], height: Units) -> Vec<(Range<usize>, bool)> {
     let mut pages = Vec::new();
     let mut start = 0;
     while start < rows.len() {
-        // A table that continues here starts with its header row again.
-        let mut used = rows[start].repeat.map_or(0, |header| rows[header].height);
+        // A table that continues here starts with its header rows again.
+        let mut used = repeated_height(rows, start);
         // The last permitted cut so far at which the content fits.
         let mut best = None;
         let mut end = None;
@@ -1252,7 +1262,7 @@ mod tests {
         for (index, row) in rows.iter_mut().enumerate() {
             row.margin = 0;
             row.header = index == 0;
-            row.repeat = (index > 0).then_some(0);
+            row.repeat = (index > 0).then_some(0..1);
         }
         rows[1].cut = Cut::Forbidden;
         assert_eq!(

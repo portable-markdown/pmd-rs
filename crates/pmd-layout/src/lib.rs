@@ -281,8 +281,8 @@ fn lay_out_once(
                 format!("page {} is taller than the page's content area", number + 1),
             ));
         }
-        // A table that continues on this page starts with its header row again.
-        let header = rows[range.start].repeat;
+        // A table that continues on this page starts with its header rows again.
+        let header = rows[range.start].repeat.clone().unwrap_or(0..0);
         // Where each row of this page starts, where its content starts, and where it ends.
         let mut tops = Vec::with_capacity(range.len());
         let mut y = page.margin_top;
@@ -291,7 +291,7 @@ fn lay_out_once(
             y += flow::top_margin(row, y - page.margin_top);
             let top = y;
             if index == range.start {
-                y += header.map_or(0, |header| rows[header].height);
+                y += flow::repeated_height(&rows, index);
             }
             let content = y + row.lead;
             let bottom = content + row.height + row.trail;
@@ -336,16 +336,18 @@ fn lay_out_once(
                 borders,
             );
         }
-        if let Some(header) = header {
+        let mut repeated_top = page.margin_top;
+        for row in &rows[header] {
             // The header's ids stay where the header first is.
-            let painted = rows[header]
+            let painted = row
                 .items
                 .iter()
                 .filter(|item| !matches!(item, Item::Anchor { .. } | Item::Comment { .. }));
             for mut item in painted.cloned() {
-                item.shift_down(page.margin_top);
+                item.shift_down(repeated_top);
                 items.push(item);
             }
+            repeated_top += row.height;
         }
         for index in range.clone() {
             let content = at(index).1;

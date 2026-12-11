@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use crate::ast::{Align, Attrs, Block, BlockKind, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
 use crate::error::Error;
@@ -40,6 +42,28 @@ pub(crate) fn parse_body(content: &str, first_line: usize) -> Result<Vec<Block>,
     parse_blocks(&lines, 0)
 }
 
+/// A stretch of lines in which no table starts, so that looking ahead for a
+/// delimiter row from each of them in turn is not done twice.
+type NoTable = Cell<(usize, usize)>;
+
+/// Whether line `i` is the first header row of a table: it starts with a
+/// pipe, and so does every line after it down to a delimiter row.
+fn starts_table(lines: &[Line<'_>], i: usize, none: &NoTable) -> bool {
+    let (from, to) = none.get();
+    if !lines[i].text.starts_with('|') || (from..to).contains(&i) {
+        return false;
+    }
+    let mut j = i + 1;
+    while j < lines.len() && lines[j].text.starts_with('|') {
+        if delimiter_row(lines[j].text).is_some() {
+            return true;
+        }
+        j += 1;
+    }
+    none.set((i, j));
+    false
+}
+
 fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
     if depth > MAX_DEPTH {
         let line = lines.first().map_or(1, |l| l.no);
@@ -49,6 +73,7 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
             format!("blocks are nested more than {MAX_DEPTH} levels deep"),
         ));
     }
+    let none = NoTable::default();
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -57,7 +82,7 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
             i += 1;
             continue;
         }
-        let kind = match classify(lines, i, false)? {
+        let kind = match classify(lines, i, false, &none)? {
             Start::Fence(n, info) => {
                 let close = (i + 1..lines.len())
                     .find(|&j| is_closer(lines[j].text, b'`', n))
@@ -153,7 +178,7 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
                 let mut end = i + 1;
                 while end < lines.len()
                     && !is_blank(lines[end].text)
-                    && matches!(classify(lines, end, true)?, Start::Paragraph)
+                    && matches!(classify(lines, end, true, &none)?, Start::Paragraph)
                 {
                     end += 1;
                 }
@@ -173,7 +198,12 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
 
 /// Decides what the non-blank line `i` starts. Inside a paragraph, an ordered
 /// list interrupts only when it starts at 1, so "1986. A year" stays text.
-fn classify<'a>(lines: &[Line<'a>], i: usize, in_paragraph: bool) -> Result<Start<'a>, Error> {
+fn classify<'a>(
+    lines: &[Line<'a>],
+    i: usize,
+    in_paragraph: bool,
+    none: &NoTable,
+) -> Result<Start<'a>, Error> {
     let Line { no, text: t } = lines[i];
     if t.starts_with([' ', '\t']) {
         return Err(Error::new(
@@ -216,11 +246,7 @@ fn classify<'a>(lines: &[Line<'a>], i: usize, in_paragraph: bool) -> Result<Star
         Some((Some(n), _)) if !in_paragraph || n == 1 => return Ok(Start::List),
         _ => {}
     }
-    if t.starts_with('|')
-        && lines
-            .get(i + 1)
-            .is_some_and(|l| delimiter_row(l.text).is_some())
-    {
+    if starts_table(lines, i, none) {
         return Ok(Start::Table);
     }
     Ok(Start::Paragraph)
@@ -453,25 +479,29 @@ fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), E
         })
     };
 
-    let head = row(lines[start], None)?;
-    let align = delimiter_row(lines[start + 1].text).ok_or_else(|| {
-        bad(
-            lines[start + 1].no,
-            "expected a delimiter row such as `|---|---|`".to_string(),
-        )
-    })?;
-    if head.cells.len() != align.len() {
-        return Err(bad(
-            lines[start].no,
-            format!(
-                "header has {} cells but the delimiter row has {}",
-                head.cells.len(),
+    // The first delimiter row after the first row ends the header rows.
+    let mut head = Vec::new();
+    let mut j = start;
+    let align = loop {
+        match delimiter_row(lines[j].text) {
+            Some(align) if j > start => break align,
+            _ => head.push((lines[j], row(lines[j], None)?)),
+        }
+        j += 1;
+    };
+    for (line, row) in &head {
+        if row.cells.len() != align.len() {
+            let message = format!(
+                "row has {} cells but the delimiter row has {}",
+                row.cells.len(),
                 align.len()
-            ),
-        ));
+            );
+            return Err(bad(line.no, message));
+        }
     }
+    let head = head.into_iter().map(|(_, row)| row).collect();
     let mut rows = Vec::new();
-    let mut j = start + 2;
+    j += 1;
     while j < lines.len() && lines[j].text.starts_with('|') {
         rows.push(row(lines[j], Some(align.len()))?);
         j += 1;
@@ -630,7 +660,8 @@ mod tests {
             align,
             &[Align::None, Align::Left, Align::Right, Align::Center]
         );
-        assert_eq!((head.line, head.cells.len()), (1, 4));
+        assert_eq!(head.len(), 1);
+        assert_eq!((head[0].line, head[0].cells.len()), (1, 4));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].line, 3);
         assert_eq!(
@@ -654,7 +685,7 @@ mod tests {
         let BlockKind::Table { head, rows, .. } = &blocks[0] else {
             panic!("{blocks:?}")
         };
-        assert_eq!(head.attrs.classes, ["head"]);
+        assert_eq!(head[0].attrs.classes, ["head"]);
         // A block that is not the last thing on the line is a cell's text.
         assert_eq!(rows[0].attrs, Attrs::default());
         assert_eq!(rows[0].cells[1], [t("{x}")]);
@@ -671,6 +702,41 @@ mod tests {
         assert!(matches!(blocks[0], BlockKind::Paragraph(_)));
         assert_eq!(code_of("| a |\n|---|\n| 1 | {.x} y"), ("bad-table", 3));
         assert_eq!(code_of("| a |\n|---|\n| 1 | {.x"), ("bad-table", 3));
+    }
+
+    #[test]
+    fn the_rows_above_the_delimiter_row_are_header_rows() {
+        let blocks = kinds("text\n| a | b |\n| c | d |\n|---|---|\n| 1 | 2 |\n|---|---|\n");
+        assert_eq!(blocks[0], para("text"));
+        let BlockKind::Table { head, rows, .. } = &blocks[1] else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(head.len(), 2);
+        assert_eq!(head[1].cells, [vec![t("c")], vec![t("d")]]);
+        // Only the first delimiter row is one. A later one is a row of dashes.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].cells[0], [t("---")]);
+
+        // A first row may look like a delimiter row, and is a header row.
+        let blocks = kinds("|---|\n|---|\n");
+        assert!(matches!(&blocks[0], BlockKind::Table { head, rows, .. }
+            if head.len() == 1 && rows.is_empty()));
+
+        assert_eq!(code_of("| a | b |\n| c |\n|---|---|\n"), ("bad-table", 2));
+        assert_eq!(code_of("| a |\n| c\n|---|\n"), ("bad-table", 2));
+        // Without a delimiter row, lines of pipes are text.
+        assert!(matches!(
+            kinds("| a |\n| b |\n")[0],
+            BlockKind::Paragraph(_)
+        ));
+    }
+
+    #[test]
+    fn many_lines_of_pipes_with_no_delimiter_row_are_read_once() {
+        let started = std::time::Instant::now();
+        let src = "| a |\n".repeat(200_000);
+        assert_eq!(kinds(&src).len(), 1);
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]

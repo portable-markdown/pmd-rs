@@ -75,7 +75,7 @@ Style applies to a tree of elements built from the body.
 | Code block | `pre` |
 | Quote | `blockquote` |
 | Bulleted list, ordered list, list item | `ul`, `ol`, `li` |
-| Table, row, header cell, cell | `table`, `tr`, `th`, `td` |
+| Table, row, cell of a header row, other cell | `table`, `tr`, `th`, `td` |
 | Rule | `hr` |
 | Directive, leaf directive | An element named after the directive |
 | Emphasis, strong, code span, link, image | `em`, `strong`, `code`, `a`, `img` |
@@ -207,7 +207,7 @@ Every element with an id has an anchor: the point on a page where the element st
 - **Inline elements:** the anchor is at the top of the line that holds the element's first character, at the start edge of the content area of the block or cell the line is in. An element with no content takes the character after it in the block. If no character is after it, its anchor is on the block's last line.
 - **No text:** in a block whose only content is inline elements with no content, the anchors are where the top of the block's first line would be.
 
-A header row that is repeated (section 8.3) keeps its anchors on the page where the table starts.
+Header rows that are repeated (section 8.3) keep their anchors on the page where the table starts.
 
 ## 5. Images
 
@@ -403,7 +403,7 @@ A cut may not fall:
 - inside a line, an image or a table row;
 - inside an element with `break-inside: avoid`;
 - after an element with `break-after: avoid`, or before one with `break-before: avoid`;
-- between a table's header row and the row after it;
+- between a table's header rows, or between the last of them and the row after it;
 - between lines where it would leave fewer than `orphans` lines of the block before the cut, or fewer than `widows` after it.
 
 A cut must fall before an element with `break-before: page` and after one with `break-after: page`.
@@ -418,7 +418,7 @@ If no permitted cut fits, the page ends at the first permitted cut and overflows
 
 - **Spacing:** the margin between blocks at a cut is dropped on both sides. Margins stay dropped until something on the page has height, so an empty block at the top of a page, such as a `page-break` directive, does not push the content below it down.
 - **Split containers:** a container split by a cut keeps its side borders, padding and background on both pages. Its top and bottom borders and padding appear only at its real start and end.
-- **Tables:** the header row is repeated at the top of each continuation, and its height counts toward that page.
+- **Tables:** the header rows are repeated at the top of each continuation, and their height counts toward that page.
 - **Remaining space:** pages are not stretched. Space left over stays at the bottom.
 
 ### 8.4 Page references

@@ -163,7 +163,7 @@ fn block(s: &mut String, b: &Block) {
                 )
             });
             s.push_str(",\"head\":");
-            table_row(s, head);
+            list(s, head, table_row);
             s.push_str(",\"rows\":");
             list(s, rows, table_row);
         }
