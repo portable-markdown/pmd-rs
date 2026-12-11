@@ -45,6 +45,14 @@ impl Document<'_> {
         self.meta.len() + 3 + n
     }
 
+    /// The headings of the body, in order, wherever they are: also in a
+    /// quote, a list or a directive.
+    pub fn heading_list(&self) -> Vec<Heading<'_>> {
+        let mut found = Vec::new();
+        headings(&self.body, &mut found);
+        found
+    }
+
     /// The comments of the comments section, in order. A block of the
     /// section that is not a `comment` directive is left out.
     pub fn comment_list(&self) -> Vec<Comment<'_>> {
@@ -74,6 +82,36 @@ impl Document<'_> {
                 _ => None,
             })
             .collect()
+    }
+}
+
+/// One heading of the body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heading<'d> {
+    /// Line of the heading in the file.
+    pub line: usize,
+    /// From 1 to 6.
+    pub level: u8,
+    pub content: &'d [Inline],
+}
+
+/// Adds the headings of the blocks, and of the blocks inside them, in order.
+fn headings<'d>(blocks: &'d [Block], found: &mut Vec<Heading<'d>>) {
+    for block in blocks {
+        match &block.kind {
+            BlockKind::Heading { level, content, .. } => found.push(Heading {
+                line: block.line,
+                level: *level,
+                content,
+            }),
+            BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+                headings(children, found);
+            }
+            BlockKind::List { items, .. } => {
+                items.iter().for_each(|item| headings(item, found));
+            }
+            _ => {}
+        }
     }
 }
 

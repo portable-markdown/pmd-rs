@@ -204,6 +204,36 @@ fn a_pdf_holds_only_the_fonts_its_pages_use() {
     assert_eq!(fonts, 2);
 }
 
+#[test]
+fn every_heading_has_a_place_with_or_without_an_id() {
+    let body = "# One {#one}\n\nText.\n\n::: note\n## Two\n:::\n\nMore text.\n\n- ### Three";
+    let layout = lay(body, "");
+    let page = &layout.pages[0];
+    let place = |item: &Item| match item {
+        Item::Heading { x, y, heading } => Some((*heading, *x, *y)),
+        _ => None,
+    };
+    let places: Vec<(usize, i64, i64)> = page.iter().filter_map(place).collect();
+    let numbers: Vec<usize> = places.iter().map(|place| place.0).collect();
+    assert_eq!(numbers, [0, 1, 2]);
+    // The place is where the anchor of the block is, if it has one.
+    let anchor = page.iter().find_map(|item| match item {
+        Item::Anchor { x, y, id } if id == "one" => Some((*x, *y)),
+        _ => None,
+    });
+    assert_eq!(anchor, Some((places[0].1, places[0].2)));
+    assert!(places[0].2 < places[1].2 && places[1].2 < places[2].2);
+    // A heading inside a list starts where its own box does.
+    assert!(places[2].1 > places[0].1);
+    let record = layout.record();
+    let lines: Vec<&str> = record
+        .lines()
+        .filter(|line| line.starts_with("heading "))
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[2].ends_with(" 2"));
+}
+
 /// The links of a page: each with its box and where it leads.
 fn links(items: &[Item]) -> Vec<(i64, i64, i64, i64, &str)> {
     let mut links = Vec::new();

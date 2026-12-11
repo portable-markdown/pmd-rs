@@ -929,7 +929,7 @@ impl Layout {
                         ));
                         let _ = write!(links, "{link} 0 R ");
                     }
-                    Item::Comment { .. } | Item::Field { .. } => {}
+                    Item::Comment { .. } | Item::Field { .. } | Item::Heading { .. } => {}
                 }
             }
             content.text(false);

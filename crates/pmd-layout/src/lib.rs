@@ -106,6 +106,13 @@ pub enum Item {
         /// For a choice, the value it stands for.
         value: Option<String>,
     },
+    /// Where a heading starts: its top corner. `heading` counts the headings
+    /// of the body from zero.
+    Heading {
+        x: Units,
+        y: Units,
+        heading: usize,
+    },
     /// The part of a link on one line. `target` is what the link leads to:
     /// `#` and an id of the body, or a URL.
     Link {
@@ -130,6 +137,7 @@ impl Item {
             | Item::Anchor { x, y, .. }
             | Item::Comment { x, y, .. }
             | Item::Field { x, y, .. }
+            | Item::Heading { x, y, .. }
             | Item::Link { x, y, .. } => {
                 *x += right;
                 *y += down;
@@ -536,6 +544,11 @@ impl Layout {
                         name: Cow::Borrowed(name),
                         value: value.as_deref().map(Cow::Borrowed),
                     },
+                    Item::Heading { x, y, heading } => Record::Heading {
+                        x: *x,
+                        y: *y,
+                        heading: *heading,
+                    },
                     Item::Link {
                         x,
                         y,
@@ -719,6 +732,7 @@ pub fn paint(doc: &Document<'_>) -> Result<Layout, Error> {
                     name: name.into_owned(),
                     value: value.map(Cow::into_owned),
                 },
+                Record::Heading { x, y, heading } => Item::Heading { x, y, heading },
                 Record::Link {
                     x,
                     y,

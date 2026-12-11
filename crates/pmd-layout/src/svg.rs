@@ -123,6 +123,7 @@ impl Layout {
                 Item::Anchor { .. }
                 | Item::Field { .. }
                 | Item::Comment { .. }
+                | Item::Heading { .. }
                 | Item::Link { .. } => {}
             }
         }

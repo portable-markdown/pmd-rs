@@ -171,3 +171,18 @@ fn invalid_samples_fail_with_the_error_in_their_name() {
     }
     assert!(seen >= 16, "only {seen} invalid samples found");
 }
+
+#[test]
+fn the_headings_of_a_body_are_listed_in_order_wherever_they_are() {
+    let src = "%PMD-0.1\n%PMD:meta\ntitle: Headings\n%PMD:body\n# One *first*\n\nText.\n\n\
+        > ## Two\n\n- ### Three\n\n::: note\n#### Four\n:::\n%PMD:end\n";
+    let doc = pmd_parser::parse(src).unwrap();
+    assert_eq!(pmd_parser::check(&doc), []);
+    let headings = doc.heading_list();
+    let levels: Vec<u8> = headings.iter().map(|heading| heading.level).collect();
+    assert_eq!(levels, [1, 2, 3, 4]);
+    let lines: Vec<usize> = headings.iter().map(|heading| heading.line).collect();
+    assert_eq!(lines, [5, 9, 11, 14]);
+    assert_eq!(pmd_parser::text_of(headings[0].content), "One first");
+    assert_eq!(pmd_parser::text_of(headings[3].content), "Four");
+}

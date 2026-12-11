@@ -211,6 +211,10 @@ pub(crate) struct Flow<'a> {
     pub wanted: Vec<(String, usize)>,
     /// The id of the block about to be laid out as a box.
     id: Option<String>,
+    /// The lines that the headings of the body start on, in order.
+    headings: Vec<usize>,
+    /// The number of the heading about to be laid out as a box.
+    heading: Option<usize>,
     /// The comments that name a block, by the line the block starts on.
     notes: HashMap<usize, Vec<Note<'a>>>,
     /// The comments about the block about to be laid out as a box.
@@ -360,6 +364,12 @@ impl<'a> Flow<'a> {
             refs,
             wanted: Vec::new(),
             id: None,
+            headings: doc
+                .heading_list()
+                .iter()
+                .map(|heading| heading.line)
+                .collect(),
+            heading: None,
             notes,
             pinned: Vec::new(),
             quotes: Vec::new(),
@@ -422,6 +432,7 @@ impl<'a> Flow<'a> {
             return Err(not_implemented(line, "right-to-left blocks"));
         }
         let id = self.id.take();
+        let heading = self.heading.take();
         let pinned = take(&mut self.pinned);
         self.before = self.before.max(style.break_before);
         if let Some(label) = style.page_label {
@@ -464,6 +475,14 @@ impl<'a> Flow<'a> {
                 width: 0,
                 height: 0,
                 comment,
+            };
+            self.rows[first].items.insert(0, place);
+        }
+        if let Some(heading) = heading {
+            let place = Item::Heading {
+                x: box_x,
+                y: corner,
+                heading,
             };
             self.rows[first].items.insert(0, place);
         }
@@ -538,6 +557,9 @@ impl<'a> Flow<'a> {
             });
             self.separate(previous_bottom, &style);
             self.id = attrs.id.clone();
+            if matches!(block.kind, BlockKind::Heading { .. }) {
+                self.heading = self.headings.binary_search(&line).ok();
+            }
             if innermost(block) {
                 let has_text = matches!(
                     block.kind,

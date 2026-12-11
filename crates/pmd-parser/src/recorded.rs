@@ -92,6 +92,9 @@ pub enum Record<'a> {
         name: Cow<'a, str>,
         value: Option<Cow<'a, str>>,
     },
+    /// The place of a heading. `heading` counts the headings of the body
+    /// from zero.
+    Heading { x: i64, y: i64, heading: usize },
     /// The part of a link on one line, and what the link leads to.
     Link {
         x: i64,
@@ -340,6 +343,17 @@ impl<'a> Recorded<'a> {
                     })
                 })()
                 .ok_or_else(|| bad("expected `field <x> <y> <width> <height> <name> [<value>]`"))?,
+                "heading" => (|| {
+                    let [x, y, heading] = rest.as_slice() else {
+                        return None;
+                    };
+                    Some(Record::Heading {
+                        x: number(x)?,
+                        y: number(y)?,
+                        heading: count(heading)?,
+                    })
+                })()
+                .ok_or_else(|| bad("expected `heading <x> <y> <number>`"))?,
                 "link" => (|| {
                     let (x, y, width, height) = boxed(&rest)?;
                     let target = read_word(rest.get(4).filter(|_| rest.len() == 5)?)?;
@@ -446,6 +460,9 @@ impl<'a> Recorded<'a> {
                             write_word(&mut out, value);
                         }
                     }
+                    Record::Heading { x, y, heading } => {
+                        let _ = write!(out, "heading {x} {y} {heading}");
+                    }
                     Record::Link {
                         x,
                         y,
@@ -474,6 +491,7 @@ mod tests {
         image 0 0 40000 20000 chart\ncomment 1 2 0 0 3\n\
         field 1 2 3 4 full-name\nfield 1 2 3 4 size extra\\slarge\n\
         link 5 6 7 8 #top\nlink 5 6 7 8 https://example.org/a\\sb\n\
+        heading 70866 70866 0\n\
         page 595276 841890 v";
 
     fn read(text: &str) -> Result<Recorded<'_>, Error> {
@@ -489,7 +507,7 @@ mod tests {
         let page = &recorded.pages[0];
         assert_eq!((page.line, page.width, page.height), (24, 595276, 841890));
         assert_eq!(page.label, "iv");
-        assert_eq!(page.records.len(), 12);
+        assert_eq!(page.records.len(), 13);
         assert_eq!(
             page.records[4],
             Record::Font {
@@ -514,6 +532,12 @@ mod tests {
             &page.records[11],
             Record::Link { target, width: 7, .. } if target == "https://example.org/a b"
         ));
+        let heading = Record::Heading {
+            x: 70866,
+            y: 70866,
+            heading: 0,
+        };
+        assert_eq!(page.records[12], heading);
         assert!(recorded.pages[1].records.is_empty());
         assert_eq!(recorded.write(), SECTION);
     }
@@ -567,6 +591,9 @@ mod tests {
             "comment 0 0 0 0 -1",
             "field 0 0 1 1",
             "field 0 0 1 1 a b c",
+            "heading 0 0",
+            "heading 0 0 -1",
+            "heading 0 0 01",
             "link 0 0 1 1",
             "link 0 0 1 1 #a b",
             "link 0 0 1 -1 #a",

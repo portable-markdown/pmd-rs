@@ -214,6 +214,8 @@ Every element with an id has an anchor: the point on a page where the element st
 
 Header rows that are repeated (section 8.3) keep their anchors on the page where the table starts.
 
+A heading has a place as well, whether or not it has an id: the point where a block's anchor is. From the places of the headings a viewer makes an outline of the document, and goes to a heading that the reader picks there. Headings are counted from 0 in the order of the body, wherever they are: also in a quote, a list or a directive.
+
 ## 5. Images
 
 An image is an embedded asset with the media type `image/png`, `image/jpeg` or `image/svg+xml`. An image whose size cannot be read, or whose width or height is zero, is an error (`bad-image`).
@@ -567,6 +569,7 @@ Places are measured from the top left corner of the page, across and down. A bas
 | `anchor <x> <y> <id>` | The place of the element with that id (section 4.1). Nothing is painted for it. |
 | `comment <x> <y> <width> <height> <n>` | A place where a comment applies (section 6.9). Comments are counted from 0 in the order of the comments section. Nothing is painted for it. |
 | `field <x> <y> <width> <height> <name>` | The box of a form field (section 5.1). The record of a `choice` ends with one more word, the value it stands for. What the field shows, such as its border and its value, is in the records after it. |
+| `heading <x> <y> <n>` | The place of a heading (section 4.1). Headings are counted from 0 in the order of the body. Nothing is painted for it. |
 | `link <x> <y> <width> <height> <target>` | The part of a link on one line (section 6.10), and where the link leads: `#` and an id of the body, or a URL. Nothing is painted for it. |
 
 A feature is written `<tag>=<value>`, as in `tnum=1` or `liga=0`. A `font` record lists the features that `font-feature-settings` sets, after `liga=0 clig=0 calt=0` if the words are in `pre` or `code` (section 6.4). They apply in the order written, on top of the features that are on by default.
