@@ -1,8 +1,0 @@
-%PMD-0.1
-%PMD:meta
-title: A page reference with text of its own
-%PMD:body
-# Results {#results}
-
-The figures are on page :page[12]{of=results}.
-%PMD:end

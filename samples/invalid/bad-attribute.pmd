@@ -1,9 +1,0 @@
-%PMD-0.1
-%PMD:meta
-title: A language that is not a tag
-lang: en
-%PMD:body
-# Mottos
-
-The motto is :span[liberté, égalité, fraternité]{lang=french}.
-%PMD:end

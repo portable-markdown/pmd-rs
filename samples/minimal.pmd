@@ -1,8 +1,0 @@
-%PMD-0.1
-%PMD:meta
-title: Hello
-%PMD:body
-# Hello
-
-A single paragraph.
-%PMD:end

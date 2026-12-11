@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn default_stylesheet_matches_the_spec() {
-        let spec = include_str!("../../../LAYOUT.md");
+        let spec = include_str!("../../../spec/LAYOUT.md");
         assert!(
             spec.contains(DEFAULT_STYLESHEET),
             "LAYOUT.md section 9 and default.css differ"

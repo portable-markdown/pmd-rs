@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use pmd_parser::{BlockKind, ColumnKind, Encoding, Table, check, parse, to_json};
 
 fn samples() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/samples")
 }
 
 #[test]

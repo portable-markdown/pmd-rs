@@ -5,7 +5,7 @@ use pmd_layout::{Item, Layout, Part, TextRun, layout};
 use pmd_parser::Error;
 
 fn samples() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/samples")
 }
 
 fn article() -> String {

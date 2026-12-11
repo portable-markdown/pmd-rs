@@ -2247,7 +2247,10 @@ mod tests {
 
     #[test]
     fn streams_are_compressed_and_read_back_as_they_were() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/invoice.pmd");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../spec/samples/invoice.pmd"
+        );
         let src = std::fs::read_to_string(path).unwrap();
         let doc = pmd_parser::parse(&src).unwrap();
         let pdf = crate::layout(&doc).unwrap().pdf(&doc).unwrap();
@@ -2728,7 +2731,7 @@ mod tests {
 
     #[test]
     fn the_content_of_a_page_is_marked_with_what_it_is() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/report.pmd");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/samples/report.pmd");
         let src = std::fs::read_to_string(path).unwrap();
         let doc = pmd_parser::parse(&src).unwrap();
         let pdf = crate::layout(&doc).unwrap().pdf(&doc).unwrap();
@@ -2972,7 +2975,7 @@ mod tests {
 
     #[test]
     fn the_value_of_a_field_is_painted_by_the_field_and_not_by_the_page() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/form.pmd");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/samples/form.pmd");
         let src = std::fs::read_to_string(path).unwrap();
         let doc = pmd_parser::parse(&src).unwrap();
         let layout = crate::layout(&doc).unwrap();

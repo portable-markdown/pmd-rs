@@ -1,6 +1,0 @@
-%PMD-0.1
-%PMD:meta
-title: Invalid sample
-%PMD:body
-![A chart](asset:chart)
-%PMD:end
