@@ -187,7 +187,7 @@ fn table_row(s: &mut String, row: &TableRow) {
     let _ = write!(s, "{{\"line\":{}", row.line);
     attributes(s, &row.attrs);
     s.push_str(",\"cells\":");
-    list(s, &row.cells, |s, cell| inlines(s, cell));
+    list(s, &row.cells, |s, cell| inlines(s, &cell.content));
     s.push('}');
 }
 

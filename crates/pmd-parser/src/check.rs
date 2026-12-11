@@ -93,7 +93,7 @@ fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut
                 for row in head.iter().chain(rows) {
                     add(&row.attrs.id, row.line, ids, errors);
                     for cell in &row.cells {
-                        inline_ids(cell, row.line, ids, errors);
+                        inline_ids(&cell.content, row.line, ids, errors);
                     }
                 }
             }
@@ -183,11 +183,17 @@ impl<'d> Checker<'d, '_> {
             {
                 self.attrs(attrs, block.line);
             }
-            if let BlockKind::Directive { name, children, .. } = &block.kind
+            if let BlockKind::Directive {
+                name,
+                attrs,
+                children,
+            } = &block.kind
                 && name == "table"
-                && let Err(error) = Table::read(block.line, children)
             {
-                self.errors.push(error);
+                match Table::read(block.line, attrs, children) {
+                    Ok(table) => table.check(&mut self.errors),
+                    Err(error) => self.errors.push(error),
+                }
             }
             match &block.kind {
                 BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
@@ -201,7 +207,7 @@ impl<'d> Checker<'d, '_> {
                     for row in head.iter().chain(rows) {
                         self.attrs(&row.attrs, row.line);
                         for cell in &row.cells {
-                            self.inlines(cell, row.line);
+                            self.inlines(&cell.content, row.line);
                         }
                     }
                 }
@@ -368,7 +374,7 @@ impl<'d> Checker<'d, '_> {
                         }
                         BlockKind::Table { head, rows, .. } => {
                             let mut cells = head.iter().chain(rows).flat_map(|row| &row.cells);
-                            Some(cells.any(|cell| text_of(cell).contains(quote)))
+                            Some(cells.any(|cell| text_of(&cell.content).contains(quote)))
                         }
                         _ => None,
                     };
@@ -468,7 +474,7 @@ pub(crate) fn is_language_tag(tag: &str) -> bool {
 }
 
 /// `YYYY-MM-DD`, alone or followed by `Thh:mm:ss` and `Z` or `+hh:mm`.
-fn is_date(value: &str) -> bool {
+pub(crate) fn is_date(value: &str) -> bool {
     // Reads `digits` digits at the start of `s`.
     fn number(s: &str, digits: usize) -> Option<(u32, &str)> {
         let (head, rest) = s.split_at_checked(digits)?;
@@ -636,6 +642,105 @@ mod tests {
         ] {
             assert_eq!(codes(&body, ""), [("bad-table", line)], "{body}");
         }
+    }
+
+    /// The codes for a `table` directive with these lines before a table of
+    /// a text column, a number column and a date column, and this last row.
+    fn table_codes(attrs: &str, columns: &str, row: &str) -> Vec<(&'static str, usize)> {
+        let table = format!("| Item | Net | Due |\n|--|--|--|\n{row}");
+        codes(&format!("::: table {attrs}\n{columns}\n{table}\n:::"), "")
+    }
+
+    const COLUMNS: &str = ":: column {name=item}\n:: column {name=net type=number decimals=2 unit=EUR .num}\n:: column {type=date}";
+
+    #[test]
+    fn columns_are_declared_one_by_one_before_the_table() {
+        assert_eq!(table_codes("", COLUMNS, "| a | 1.00 | 2026-10-05 |"), []);
+        assert_eq!(table_codes("{header-columns=1}", COLUMNS, "| a | | |"), []);
+        assert_eq!(table_codes("{header-columns=3}", "", "| a | b | c |"), []);
+        for (attrs, columns, line) in [
+            ("", ":: column\n:: column", 5),
+            ("", ":: column\n:: column\n:: column\n:: column", 5),
+            ("", ":: column {#id}\n:: column\n:: column", 5),
+            ("", ":: column {name=Net}\n:: column\n:: column", 5),
+            ("", ":: column {name=net-total}\n:: column\n:: column", 5),
+            (
+                "",
+                ":: column {name=a}\n:: column {name=b}\n:: column {name=a}",
+                7,
+            ),
+            ("", ":: column {type=money}\n:: column\n:: column", 5),
+            ("", ":: column\n:: column {decimals=2}\n:: column", 6),
+            (
+                "",
+                ":: column\n:: column {type=date unit=day}\n:: column",
+                6,
+            ),
+            (
+                "",
+                ":: column {type=number decimals=10}\n:: column\n:: column",
+                5,
+            ),
+            (
+                "",
+                ":: column {type=number decimals=02}\n:: column\n:: column",
+                5,
+            ),
+            (
+                "",
+                ":: column {type=number unit=\"\"}\n:: column\n:: column",
+                5,
+            ),
+            ("", ":: column {width=3}\n:: column\n:: column", 5),
+        ] {
+            let found = table_codes(attrs, columns, "| a | b | c |");
+            assert_eq!(found, [("bad-column", line)], "{columns}");
+        }
+        for attrs in [
+            "{header-columns=4}",
+            "{header-columns=one}",
+            "{header-columns=01}",
+        ] {
+            let found = table_codes(attrs, "", "| a | b | c |");
+            assert_eq!(found, [("bad-table", 4)], "{attrs}");
+        }
+        // A column line after the table or the caption is too late.
+        let late = "::: table\nCaption.\n\n:: column\n\n| a |\n|--|\n:::";
+        assert_eq!(codes(late, ""), [("bad-column", 7)]);
+    }
+
+    #[test]
+    fn the_cells_of_a_column_are_of_its_type() {
+        for row in [
+            "| a | 1238.00 | 2026-10-05 |",
+            "| a | -0.05 | 2024-02-29 |",
+            "| *a* `b` | | |",
+        ] {
+            assert_eq!(table_codes("", COLUMNS, row), [], "{row}");
+        }
+        for row in [
+            "| a | 1238 | |",
+            "| a | 1238.0 | |",
+            "| a | 1,238.00 | |",
+            "| a | 1238,00 | |",
+            "| a | 01.00 | |",
+            "| a | +1.00 | |",
+            "| a | -0.00 | |",
+            "| a | **1.00** | |",
+            "| a | 1\\.00 | |",
+            "| a | n/a | |",
+            "| a | | 05/10/2026 |",
+            "| a | | 2026-02-30 |",
+            "| a | | *2026-10-05* |",
+        ] {
+            assert_eq!(table_codes("", COLUMNS, row), [("bad-cell", 10)], "{row}");
+        }
+        // Header rows are not held to the types, and each bad cell is reported.
+        let two = "| a | x | y |\n| b | 2.00 | 2026-01-01 |\n| c | 3 | 2026-01-01 |";
+        assert_eq!(
+            table_codes("", COLUMNS, two),
+            [("bad-cell", 10), ("bad-cell", 10), ("bad-cell", 12)]
+        );
     }
 
     #[test]

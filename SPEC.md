@@ -211,20 +211,48 @@ A form field has no content. Its `name` matches `[a-z][a-z0-9-]*`, as a meta key
 
 ### 3.5 The table directive
 
-A `table` directive holds one table, and says about it what the rows cannot. The directive's id and classes are the table's.
+A `table` directive holds one table, and says about it what the rows cannot: what each column holds, which columns are headers, and what the table is called. The directive's id and classes are the table's.
 
 ```
-::: table {#sales .wide}
-Sales by region, in thousands of euros.
+::: table {#lines header-columns=1}
+:: column {name=item}
+:: column {name=qty type=number}
+:: column {name=price type=number decimals=2 unit=EUR}
+:: column {name=net type=number decimals=2 unit=EUR}
 
-| Region | 2025 | 2026 |
-|:--|--:|--:|
-| North | 120 | 135 |
-| South | 80 | 96 |
+| Item | Qty | Unit price | Net |
+|:--|--:|--:|--:|
+| Paper, A4 | 12 | 4.50 | 54.00 |
+| Toner | 20 | 61.90 | 1238.00 |
+
+Order lines, net of VAT.
 :::
 ```
 
-One paragraph may come before the table or after it. It is the table's caption. The directive holds nothing else (`bad-table`).
+The directive holds, in this order, and nothing else (`bad-table`):
+
+- **Columns:** `column` leaf directives, one for each column of the table, in the order of the columns. There may be none at all.
+- **Table:** exactly one table.
+- **Caption:** one paragraph, before the table or after it.
+
+The `header-columns` attribute of the directive says how many columns, counted from the first, hold the headers of their rows. It is a whole number from 0, which is the default, to the number of columns.
+
+A `column` line has these attributes, all optional. It may have classes. It has no id and no other attribute (`bad-column`).
+
+| Attribute | Value |
+|:--|:--|
+| `name` | A name for the column, matching `[a-z][a-z0-9_]*`. No two columns of a table have the same name. |
+| `type` | What the column's cells hold: `text`, which is the default, `number` or `date`. |
+| `decimals` | For a number column, how many digits each number has after its decimal point: 0, which is the default, to 9. |
+| `unit` | For a number column, what its numbers measure, such as `EUR`, `kg` or `%`. PMD 0.1 does not interpret it. A currency is best given by its ISO 4217 code, and another unit by its UCUM code. |
+
+A column's type holds for its cells in the rows below the delimiter row. Header rows are text in every column. A cell that breaks these rules is an error (`bad-cell`):
+
+- **Text:** inlines, as in any table.
+- **Number:** the cell is empty, or it holds one number and nothing else, written in the only way this section allows: `-` if the number is below zero, the digits before the decimal point, and then, if `decimals` is not 0, a point and exactly `decimals` digits. There is at least one digit before the point, and no zero before it unless it is the only digit. There is no `+`, no space, no separator between groups of digits and no exponent. Zero has no `-`. The number has at most 18 digits in all. With two decimals, `1238.00`, `-0.05` and `0.00` are numbers, and `1238`, `1,238.00`, `.50` and `-0.00` are not.
+- **Date:** the cell is empty, or it holds one date and nothing else, written as the `date` meta key is.
+
+A number or a date is written as plain text: no emphasis around it and no escapes in it. A program can therefore read a typed column from the rows as they are written, and two tables with the same numbers have the same bytes. What a number looks like on the page, such as its decimal mark, is a matter of style (`LAYOUT.md`).
 
 ### 3.6 Not in 0.1
 
@@ -243,7 +271,7 @@ A file that parses is valid when all of these also hold:
 - **Fields:** every `field`, `check` and `choice` inline directive has a `name` and no content, and a `choice` has a `value`. A name belongs to one `field`, to one `check`, or to the `choice`s of one group, whose values all differ (`bad-field`).
 - **Form:** every entry of the form section names a field of the body, and no name has two entries. The value of a check is `yes` or `no`, and the value of a group of choices is the `value` of one of them (`bad-form`).
 - **Comments:** the comments section follows the rules of section 2.4: only `comment` directives, each with a `by`, a `date` that is a date, an `at` that names a line where a block starts, a `quote` that is in that block's text, and a `re` that names another comment (`bad-comment`). Links and images in a comment are checked as those of the body are.
-- **Tables:** every `table` directive follows the rules of section 3.5 (`bad-table`).
+- **Tables:** every `table` directive follows the rules of section 3.5: what it holds (`bad-table`), its `column` lines (`bad-column`) and the cells of its typed columns (`bad-cell`).
 - **Page references:** every `page` inline directive has an `of` attribute and no content (`bad-directive`), and its `of` names an id in the body (`unknown-id`).
 - **Other links:** every other target has a URL scheme (`relative-link`).
 

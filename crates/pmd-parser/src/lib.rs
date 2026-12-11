@@ -19,16 +19,17 @@ mod container;
 mod error;
 mod inline;
 mod json;
+mod number;
 mod table;
 mod text;
 
 pub use ast::{
-    Align, Asset, Attrs, Block, BlockKind, Comment, Comments, Document, Encoding, Form, Inline,
-    Raw, Signature, TableRow,
+    Align, Asset, Attrs, Block, BlockKind, Cell, Comment, Comments, Document, Encoding, Form,
+    Inline, Raw, Signature, TableRow,
 };
 pub use check::check;
 pub use container::parse;
 pub use error::Error;
 pub use json::to_json;
-pub use table::{Caption, Table};
+pub use table::{Caption, Column, ColumnKind, Table};
 pub use text::text_of;

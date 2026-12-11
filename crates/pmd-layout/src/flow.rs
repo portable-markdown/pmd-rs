@@ -523,9 +523,11 @@ impl<'a> Flow<'a> {
                 self.take_notes(line, has_text)?;
             }
             let table = match &block.kind {
-                BlockKind::Directive { name, children, .. } if name == "table" => {
-                    Some(Table::read(line, children)?)
-                }
+                BlockKind::Directive {
+                    name,
+                    attrs,
+                    children,
+                } if name == "table" => Some(Table::read(line, attrs, children)?),
                 _ => Table::bare(block),
             };
             match &block.kind {
@@ -1003,9 +1005,9 @@ impl<'a> Flow<'a> {
                 classes: &source.attrs.classes,
             });
             let mut row = Vec::with_capacity(source.cells.len());
-            for (column, inlines) in source.cells.iter().enumerate() {
+            for (column, cell) in source.cells.iter().enumerate() {
                 let align = align.get(column).copied().unwrap_or(Align::None);
-                row.push(self.cell(source.line, name, align, inlines, limit)?);
+                row.push(self.cell(source.line, name, align, &cell.content, limit)?);
             }
             self.cascade.leave();
             grid.push((source, row_style, row));

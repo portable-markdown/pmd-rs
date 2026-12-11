@@ -215,7 +215,28 @@ pub struct TableRow {
     pub line: usize,
     /// The attribute block after the row's last pipe.
     pub attrs: Attrs,
-    pub cells: Vec<Vec<Inline>>,
+    pub cells: Vec<Cell>,
+}
+
+/// One cell of a table row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cell {
+    pub content: Vec<Inline>,
+    /// The cell is written as the text it holds, with no markup and no
+    /// escapes, or is empty.
+    pub plain: bool,
+}
+
+impl Cell {
+    /// The cell's text as it is written between its pipes, if that is all
+    /// the cell holds. An empty cell has the empty text.
+    pub fn text(&self) -> Option<&str> {
+        match self.content.as_slice() {
+            [] => Some(""),
+            [Inline::Text(text)] if self.plain => Some(text),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,6 +1,4 @@
-use std::cell::Cell;
-
-use crate::ast::{Align, Attrs, Block, BlockKind, TableRow};
+use crate::ast::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow};
 use crate::attrs::{parse_attrs, split_trailing_attrs};
 use crate::error::Error;
 use crate::inline::parse_inlines;
@@ -44,7 +42,7 @@ pub(crate) fn parse_body(content: &str, first_line: usize) -> Result<Vec<Block>,
 
 /// A stretch of lines in which no table starts, so that looking ahead for a
 /// delimiter row from each of them in turn is not done twice.
-type NoTable = Cell<(usize, usize)>;
+type NoTable = std::cell::Cell<(usize, usize)>;
 
 /// Whether line `i` is the first header row of a table: it starts with a
 /// pipe, and so does every line after it down to a delimiter row.
@@ -454,6 +452,16 @@ fn delimiter_row(t: &str) -> Option<Vec<Align>> {
         .collect()
 }
 
+fn cell(text: &str) -> Cell {
+    let content = parse_inlines(text);
+    let plain = match content.as_slice() {
+        [] => true,
+        [Inline::Text(read)] => read == text,
+        _ => false,
+    };
+    Cell { content, plain }
+}
+
 fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), Error> {
     fn bad(line: usize, message: String) -> Error {
         Error::new(line, "bad-table", message)
@@ -475,7 +483,7 @@ fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), E
         Ok(TableRow {
             line: l.no,
             attrs,
-            cells: cells.into_iter().map(parse_inlines).collect(),
+            cells: cells.into_iter().map(cell).collect(),
         })
     };
 
@@ -512,7 +520,6 @@ fn parse_table(lines: &[Line<'_>], start: usize) -> Result<(BlockKind, usize), E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::Inline;
 
     fn kinds(src: &str) -> Vec<BlockKind> {
         parse_body(src, 1)
@@ -664,15 +671,19 @@ mod tests {
         assert_eq!((head[0].line, head[0].cells.len()), (1, 4));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].line, 3);
+        let cells: Vec<_> = rows[0].cells.iter().map(|cell| &cell.content).collect();
         assert_eq!(
-            rows[0].cells,
+            cells,
             [
-                vec![t("1")],
-                vec![t("x | y")],
-                vec![Inline::Code("z".to_string())],
-                vec![]
+                &vec![t("1")],
+                &vec![t("x | y")],
+                &vec![Inline::Code("z".to_string())],
+                &vec![]
             ]
         );
+        // Only the first and the last are written as the text they hold.
+        let texts: Vec<_> = rows[0].cells.iter().map(Cell::text).collect();
+        assert_eq!(texts, [Some("1"), None, None, Some("")]);
         assert_eq!(blocks[1], para("text"));
         assert_eq!(kinds("| just text"), [para("| just text")]);
     }
@@ -688,7 +699,7 @@ mod tests {
         assert_eq!(head[0].attrs.classes, ["head"]);
         // A block that is not the last thing on the line is a cell's text.
         assert_eq!(rows[0].attrs, Attrs::default());
-        assert_eq!(rows[0].cells[1], [t("{x}")]);
+        assert_eq!(rows[0].cells[1].content, [t("{x}")]);
         let attrs = &rows[1].attrs;
         assert_eq!(
             (attrs.id.as_deref(), attrs.classes.as_slice()),
@@ -712,10 +723,10 @@ mod tests {
             panic!("{blocks:?}")
         };
         assert_eq!(head.len(), 2);
-        assert_eq!(head[1].cells, [vec![t("c")], vec![t("d")]]);
+        assert_eq!(head[1].cells[1].content, [t("d")]);
         // Only the first delimiter row is one. A later one is a row of dashes.
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1].cells[0], [t("---")]);
+        assert_eq!(rows[1].cells[0].content, [t("---")]);
 
         // A first row may look like a delimiter row, and is a header row.
         let blocks = kinds("|---|\n|---|\n");
