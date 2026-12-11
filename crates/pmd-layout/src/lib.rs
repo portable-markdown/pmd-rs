@@ -10,6 +10,7 @@ mod flow;
 mod fonts;
 mod images;
 mod margins;
+mod pdf;
 mod svg;
 mod text;
 
@@ -36,6 +37,9 @@ pub struct Glyph {
     pub id: u32,
     pub x: Units,
     pub y: Units,
+    /// Where the text this glyph stands for starts in its run's text, in
+    /// bytes. The glyphs of one ligature or one accented letter share it.
+    pub cluster: u32,
 }
 
 /// Text in one face, size and colour, on one line.

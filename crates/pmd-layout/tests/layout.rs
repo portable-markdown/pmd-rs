@@ -120,6 +120,103 @@ fn invoice_matches_the_recorded_layout() {
     matches_the_recorded_layout("invoice");
 }
 
+/// Where `needle` is in a PDF file.
+fn find_in(pdf: &[u8], needle: &str) -> Option<usize> {
+    pdf.windows(needle.len())
+        .position(|part| part == needle.as_bytes())
+}
+
+/// Checks the frame of a PDF file: its first and last lines, and that every
+/// object is where the table at the end says. Gives the number of objects.
+fn pdf_objects(pdf: &[u8]) -> usize {
+    assert!(pdf.starts_with(b"%PDF-1.7\n"));
+    assert!(pdf.ends_with(b"\n%%EOF\n"));
+    let table = find_in(pdf, "\nxref\n").expect("a table of objects") + 1;
+    let tail = std::str::from_utf8(&pdf[table..]).unwrap();
+    assert!(tail.contains(&format!("startxref\n{table}\n")));
+    let entries: Vec<&str> = tail
+        .lines()
+        .skip(3)
+        .take_while(|line| line.ends_with(" n "))
+        .collect();
+    for (index, entry) in entries.iter().enumerate() {
+        let offset: usize = entry[..10].parse().unwrap();
+        let head = format!("{} 0 obj\n", index + 1);
+        assert!(
+            pdf[offset..].starts_with(head.as_bytes()),
+            "object {}",
+            index + 1
+        );
+    }
+    entries.len()
+}
+
+#[test]
+fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
+    let src = fs::read_to_string(samples().join("invoice.pmd")).unwrap();
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    let pdf = laid.pdf(&doc).unwrap();
+    // The catalogue, the pages, the information, the resources, a page and
+    // its content, and five objects for each of three fonts.
+    assert_eq!(pdf_objects(&pdf), 4 + 2 + 3 * 5);
+    for part in [
+        "/Type /Pages /Count 1 ",
+        "/MediaBox [0 0 595.276 841.89]",
+        "/Title (Invoice 2026-0412)",
+        "/Author (Northwind Paper Ltd)",
+        "/CreationDate (D:20261201)",
+        "/Lang (en)",
+        "/PageLabels << /Nums [0 << /P (1) >> ]",
+        "/BaseFont /serif-bold /Encoding /Identity-H",
+        "/Subtype /CIDFontType2 /BaseFont /serif-italic",
+        "/CIDToGIDMap /Identity",
+        // The ids of the document are places that a link to the PDF can name.
+        "(order) [",
+        "(total) [",
+    ] {
+        assert!(find_in(&pdf, part).is_some(), "{part}");
+    }
+    // The same bytes come every time, and from the layout section as well.
+    assert_eq!(layout(&doc).unwrap().pdf(&doc).unwrap(), pdf);
+    let recorded = pmd_parser::with_layout(&src, Some(&laid.record())).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_layout::paint(&doc).unwrap().pdf(&doc).unwrap(), pdf);
+}
+
+#[test]
+fn a_pdf_says_what_text_its_glyphs_stand_for() {
+    let src = document("An office, a café.\n\n`office`", "");
+    let doc = pmd_parser::parse(&src).unwrap();
+    let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
+    pdf_objects(&pdf);
+    // The ligature stands for three letters, and the accented letter for one.
+    assert!(find_in(&pdf, "> <006600660069>\n").is_some());
+    assert!(find_in(&pdf, "> <00E9>\n").is_some());
+    assert!(find_in(&pdf, "beginbfchar\n").is_some());
+    // Faces that no page uses are left out: here the italic and the bold.
+    assert!(find_in(&pdf, "/BaseFont /serif-italic").is_none());
+    assert!(find_in(&pdf, "/BaseFont /serif-regular").is_some());
+    let files = b"/FontFile2 ";
+    let fonts = pdf.windows(files.len()).filter(|part| part == files);
+    let fonts = fonts.count();
+    assert_eq!(fonts, 2);
+}
+
+#[test]
+fn a_pdf_holds_images_it_can_write_and_refuses_the_others() {
+    let pdf_of = |body: &str| {
+        let src = document(body, "");
+        let doc = pmd_parser::parse(&src).unwrap();
+        layout(&doc).unwrap().pdf(&doc)
+    };
+    // The test document's images are SVG.
+    let error = pdf_of("![box](asset:box)").unwrap_err();
+    assert_eq!(error.code, "not-implemented");
+    assert!(error.message.contains("`box`"));
+    assert!(pdf_of("No image.").is_ok());
+}
+
 #[test]
 fn a_layout_section_that_is_not_the_layout_of_its_document_is_stale() {
     let src = document("One line of text.\n\nAnother.", "");

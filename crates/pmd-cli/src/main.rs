@@ -9,15 +9,17 @@ commands:
   json    print the document's structure as JSON
   layout  print the layout section that the document's layout gives
   record  write the file to <output> with its layout in the layout section
-  svg     write each page as an SVG file into the directory <output>. If the
-          file has a layout section, the pages are painted from it";
+  pdf     write the pages as the PDF file <output>
+  svg     write each page as an SVG file into the directory <output>
+
+pdf and svg paint from the layout section if the file has one.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (command, path, output) = match args.as_slice() {
         [command @ ("check" | "json" | "layout"), path] => (*command, *path, ""),
-        [command @ ("record" | "svg"), path, output] => (*command, *path, *output),
+        [command @ ("record" | "pdf" | "svg"), path, output] => (*command, *path, *output),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -51,7 +53,7 @@ fn main() -> ExitCode {
 
     // A viewer paints what the layout section says. Everything else lays the
     // document out.
-    let painted = command == "svg" && doc.layout.is_some();
+    let painted = matches!(command, "pdf" | "svg") && doc.layout.is_some();
     let layout = match (command, &doc.layout) {
         ("check", None) => {
             println!("{path}: ok");
@@ -70,7 +72,7 @@ fn main() -> ExitCode {
     for warning in &layout.warnings {
         eprintln!("{path}:{warning} (warning)");
     }
-    let write = |file: &str, text: String| {
+    let write = |file: &str, text: Vec<u8>| {
         fs::write(file, text).map_err(|e| {
             eprintln!("{file}: {e}");
             ExitCode::from(2)
@@ -95,11 +97,26 @@ fn main() -> ExitCode {
                 }
             };
             let (before, after) = (src.len(), recorded.len());
-            if let Err(code) = write(output, recorded) {
+            if let Err(code) = write(output, recorded.into_bytes()) {
                 return code;
             }
             let pages = layout.pages.len();
             println!("{output}: {pages} pages recorded, {after} bytes from {before}");
+        }
+        "pdf" => {
+            let pdf = match layout.pdf(&doc) {
+                Ok(pdf) => pdf,
+                Err(e) => {
+                    eprintln!("{path}:{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let bytes = pdf.len();
+            if let Err(code) = write(output, pdf) {
+                return code;
+            }
+            let pages = layout.pages.len();
+            println!("{output}: {pages} pages, {bytes} bytes");
         }
         _ => {
             if let Err(e) = fs::create_dir_all(output) {
@@ -108,7 +125,7 @@ fn main() -> ExitCode {
             }
             for index in 0..layout.pages.len() {
                 let file = format!("{output}/page-{:03}.svg", index + 1);
-                if let Err(code) = write(&file, layout.page_svg(index)) {
+                if let Err(code) = write(&file, layout.page_svg(index).into_bytes()) {
                     return code;
                 }
             }

@@ -393,12 +393,14 @@ impl Shaped {
     /// The glyphs at a font size, each placed from the start of the string:
     /// section 6.5.
     fn placed(&self, size: Units, units_per_em: i64) -> Vec<Glyph> {
-        let glyphs = self.glyphs.iter().map(|&(id, x, y)| Glyph {
+        let glyphs = self.glyphs.iter().zip(&self.starts);
+        let placed = glyphs.map(|(&(id, x, y), &(cluster, _))| Glyph {
             id,
             x: scale(x, size, units_per_em),
             y: scale(y, size, units_per_em),
+            cluster,
         });
-        glyphs.collect()
+        placed.collect()
     }
 }
 
