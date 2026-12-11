@@ -6,6 +6,7 @@
 //! boxes. Right-to-left text reports `not-implemented`.
 #![forbid(unsafe_code)]
 
+mod flate;
 mod flow;
 mod fonts;
 mod images;

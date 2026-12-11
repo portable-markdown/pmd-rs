@@ -11,7 +11,7 @@ use std::fmt::Write;
 use pmd_parser::{Document, Error};
 use pmd_style::{Rgb, Units, div_round};
 
-use crate::{Item, Layout, TextRun};
+use crate::{Item, Layout, TextRun, flate};
 
 fn not_implemented(what: String) -> Error {
     Error::new(0, "not-implemented", format!("PDF export: {what}"))
@@ -86,6 +86,12 @@ impl Objects {
         body.extend_from_slice(data);
         body.extend_from_slice(b"\nendstream");
         self.add(body)
+    }
+
+    /// Adds a stream of bytes that are worth compressing.
+    fn packed(&mut self, dict: &str, data: &[u8]) -> usize {
+        let dict = format!("{dict} /Filter /FlateDecode");
+        self.stream(dict.trim_start(), &flate::deflate(data))
     }
 
     fn finish(self, root: usize, info: usize) -> Vec<u8> {
@@ -451,7 +457,9 @@ struct Png<'a> {
     color_type: u8,
     interlaced: bool,
     palette: &'a [u8],
-    transparency: bool,
+    /// The `tRNS` chunk: how opaque each colour of the palette is, or the one
+    /// colour that is see-through.
+    transparency: Option<&'a [u8]>,
     /// The compressed rows, from every `IDAT` chunk.
     data: Vec<u8>,
 }
@@ -465,7 +473,7 @@ fn read_png(bytes: &[u8]) -> Option<Png<'_>> {
         color_type: header[17],
         interlaced: header[20] != 0,
         palette: &[],
-        transparency: false,
+        transparency: None,
         data: Vec::new(),
     };
     let mut at = 8;
@@ -473,13 +481,129 @@ fn read_png(bytes: &[u8]) -> Option<Png<'_>> {
         let content = bytes.get(at + 8..at + 8 + length as usize)?;
         match bytes.get(at + 4..at + 8)? {
             b"PLTE" => png.palette = content,
-            b"tRNS" => png.transparency = true,
+            b"tRNS" => png.transparency = Some(content),
             b"IDAT" => png.data.extend_from_slice(content),
             _ => {}
         }
         at += 12 + length as usize;
     }
     Some(png)
+}
+
+/// The passes of an interlaced image: where the first pixel of each is, and
+/// how far apart its pixels are, across and down.
+const PASSES: [(usize, usize, usize, usize); 7] = [
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+];
+
+/// Takes the filter off a row of a PNG image. `step` is how many bytes
+/// before a byte the same part of the pixel before is.
+fn unfilter(filter: u8, row: &mut [u8], above: &[u8], step: usize) -> Option<()> {
+    for at in 0..row.len() {
+        let (left, corner) = match at.checked_sub(step) {
+            Some(before) => (row[before], above[before]),
+            None => (0, 0),
+        };
+        let up = above[at];
+        let guess = match filter {
+            0 => 0,
+            1 => left,
+            2 => up,
+            3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+            4 => {
+                let (a, b, c) = (i16::from(left), i16::from(up), i16::from(corner));
+                let (pa, pb, pc) = ((b - c).abs(), (a - c).abs(), (a + b - 2 * c).abs());
+                if pa <= pb && pa <= pc {
+                    left
+                } else if pb <= pc {
+                    up
+                } else {
+                    corner
+                }
+            }
+            _ => return None,
+        };
+        row[at] = row[at].wrapping_add(guess);
+    }
+    Some(())
+}
+
+impl Png<'_> {
+    /// How many numbers make a pixel. `None` if the image has a kind of
+    /// pixel that PNG does not have.
+    fn channels(&self) -> Option<usize> {
+        let (channels, depths): (usize, &[u8]) = match self.color_type {
+            0 => (1, &[1, 2, 4, 8, 16]),
+            2 => (3, &[8, 16]),
+            3 => (1, &[1, 2, 4, 8]),
+            4 => (2, &[8, 16]),
+            6 => (4, &[8, 16]),
+            _ => return None,
+        };
+        depths.contains(&self.depth).then_some(channels)
+    }
+
+    /// The pixels, row after row from the top: with no filter, with no
+    /// interlacing, and each row from a whole byte.
+    fn rows(&self) -> Option<Vec<u8>> {
+        let bits = self.channels()? * usize::from(self.depth);
+        let (width, height) = (self.width as usize, self.height as usize);
+        let bytes = |pixels: usize| Some(pixels.checked_mul(bits)?.checked_add(7)? / 8);
+        let stride = bytes(width)?;
+        let packed = flate::inflate(&self.data)?;
+        // An image cannot hold many more pixels than it has bytes for.
+        let size = stride.checked_mul(height)?;
+        if size / 8 > packed.len() {
+            return None;
+        }
+        let mut out = vec![0u8; size];
+        let step = (bits / 8).max(1);
+        let passes = if self.interlaced {
+            &PASSES[..]
+        } else {
+            &[(0, 0, 1, 1)]
+        };
+        let mut at = 0;
+        for &(x0, y0, dx, dy) in passes {
+            let across = width.saturating_sub(x0).div_ceil(dx);
+            let down = height.saturating_sub(y0).div_ceil(dy);
+            if across == 0 || down == 0 {
+                continue;
+            }
+            let length = bytes(across)?;
+            let mut above = vec![0u8; length];
+            for y in (y0..height).step_by(dy) {
+                let filter = *packed.get(at)?;
+                let mut row = packed.get(at + 1..at + 1 + length)?.to_vec();
+                at += 1 + length;
+                unfilter(filter, &mut row, &above, step)?;
+                let to = &mut out[y * stride..(y + 1) * stride];
+                if dx == 1 {
+                    to.copy_from_slice(&row);
+                } else if bits >= 8 {
+                    for (index, pixel) in row.chunks_exact(step).enumerate() {
+                        let x = (x0 + index * dx) * step;
+                        to[x..x + step].copy_from_slice(pixel);
+                    }
+                } else {
+                    for index in 0..across {
+                        let from = index * bits;
+                        let pixel = row[from / 8] >> (8 - bits - from % 8) & ((1 << bits) - 1);
+                        let x = (x0 + index * dx) * bits;
+                        to[x / 8] |= pixel << (8 - bits - x % 8);
+                    }
+                }
+                above = row;
+            }
+        }
+        (at == packed.len()).then_some(out)
+    }
 }
 
 /// How many colour components a JPEG image has: from its frame header.
@@ -520,10 +644,11 @@ fn write_image(objects: &mut Objects, image: &crate::Image) -> Result<usize, Err
         }
         "image/png" => {
             let png = read_png(&image.bytes).ok_or_else(bad)?;
+            let channels = png.channels().ok_or_else(bad)?;
             let (space, colors) = match png.color_type {
-                0 => ("/DeviceGray".to_string(), 1),
-                2 => ("/DeviceRGB".to_string(), 3),
-                3 => {
+                0 | 4 => ("/DeviceGray".to_string(), 1),
+                2 | 6 => ("/DeviceRGB".to_string(), 3),
+                _ => {
                     let mut palette = String::with_capacity(png.palette.len() * 2);
                     for byte in png.palette {
                         let _ = write!(palette, "{byte:02X}");
@@ -531,21 +656,65 @@ fn write_image(objects: &mut Objects, image: &crate::Image) -> Result<usize, Err
                     let last = (png.palette.len() / 3).saturating_sub(1);
                     (format!("[/Indexed /DeviceRGB {last} <{palette}>]"), 1)
                 }
-                _ => (String::new(), 0),
             };
-            if colors == 0 || png.interlaced || png.transparency {
-                return Err(not_implemented(format!(
-                    "asset `{id}` is a PNG image with transparency or interlacing"
-                )));
+            let (width, height, depth) = (png.width, png.height, png.depth);
+            let size = format!("/Type /XObject /Subtype /Image /Width {width} /Height {height}");
+            let mut dict = format!("{size} /ColorSpace {space} /BitsPerComponent {depth}");
+            let opacity = match (png.color_type, png.transparency) {
+                // One colour is see-through, and the PDF names it.
+                (0 | 2, Some(color)) => {
+                    dict.push_str(" /Mask [");
+                    for &[high, low] in color.as_chunks::<2>().0.iter().take(colors) {
+                        let value = u32::from(high) << 8 | u32::from(low);
+                        let value = value & ((1 << depth) - 1);
+                        let _ = write!(dict, "{value} {value} ");
+                    }
+                    dict.push(']');
+                    None
+                }
+                (3, Some(opacity)) => Some(opacity),
+                _ => None,
+            };
+            if !png.interlaced && channels == colors && opacity.is_none() {
+                // The rows are stored in the PDF as the PNG file compressed them.
+                let _ = write!(
+                    dict,
+                    " /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors {colors} \
+                     /BitsPerComponent {depth} /Columns {width} >>"
+                );
+                return Ok(objects.stream(&dict, &png.data));
             }
-            // The rows are stored in the PDF as the PNG file compressed them.
-            let dict = format!(
-                "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {space} \
-                 /BitsPerComponent {} /Filter /FlateDecode /DecodeParms << /Predictor 15 \
-                 /Colors {colors} /BitsPerComponent {} /Columns {} >>",
-                png.width, png.height, png.depth, png.depth, png.width
-            );
-            Ok(objects.stream(&dict, &png.data))
+            let mut rows = png.rows().ok_or_else(bad)?;
+            // How opaque each pixel is goes in an image of its own.
+            let mut mask = Vec::new();
+            let mut mask_depth = depth;
+            if channels > colors {
+                let sample = usize::from(depth / 8);
+                let mut kept = Vec::with_capacity(rows.len() / channels * colors);
+                for pixel in rows.chunks_exact(channels * sample) {
+                    let (color, opacity) = pixel.split_at(colors * sample);
+                    kept.extend_from_slice(color);
+                    mask.extend_from_slice(opacity);
+                }
+                rows = kept;
+            } else if let Some(opacity) = opacity {
+                let (bits, stride) = (usize::from(depth), rows.len() / (height as usize).max(1));
+                for row in rows.chunks_exact(stride.max(1)) {
+                    for x in 0..width as usize {
+                        let index = row[x * bits / 8] >> (8 - bits - x * bits % 8);
+                        let index = usize::from(index) & ((1 << bits) - 1);
+                        mask.push(opacity.get(index).copied().unwrap_or(255));
+                    }
+                }
+                mask_depth = 8;
+            }
+            if !mask.is_empty() {
+                let mask_dict =
+                    format!("{size} /ColorSpace /DeviceGray /BitsPerComponent {mask_depth}");
+                let mask = objects.packed(&mask_dict, &mask);
+                let _ = write!(dict, " /SMask {mask} 0 R");
+            }
+            Ok(objects.packed(&dict, &rows))
         }
         other => Err(not_implemented(format!(
             "asset `{id}` is `{other}`, and only JPEG and PNG images are written"
@@ -727,6 +896,31 @@ mod tests {
     use super::*;
     use crate::Glyph;
 
+    /// The streams of a PDF file, each as it was before it was compressed.
+    fn streams(pdf: &[u8]) -> Vec<Vec<u8>> {
+        let find = |from: usize, needle: &[u8]| {
+            let found = pdf[from..]
+                .windows(needle.len())
+                .position(|part| part == needle);
+            found.map(|at| from + at)
+        };
+        let (mut streams, mut at) = (Vec::new(), 0);
+        while let Some(start) = find(at, b" >>\nstream\n") {
+            let before = String::from_utf8_lossy(&pdf[at..start]);
+            let (_, dict) = before.rsplit_once(" 0 obj\n").unwrap();
+            let (_, length) = dict.rsplit_once("/Length ").unwrap();
+            let data = &pdf[start + 11..start + 11 + length.parse::<usize>().unwrap()];
+            at = start + 11 + data.len();
+            assert!(pdf[at..].starts_with(b"\nendstream\nendobj\n"));
+            if dict.contains("/Filter /FlateDecode") && !dict.contains("/Predictor") {
+                streams.push(flate::inflate(data).expect("a stream that can be read"));
+            } else {
+                streams.push(data.to_vec());
+            }
+        }
+        streams
+    }
+
     #[test]
     fn numbers_strings_and_dates_are_written_as_pdf_writes_them() {
         assert_eq!(thousandths(70866), "70.866");
@@ -857,6 +1051,138 @@ mod tests {
             "BT\n1 0 0 1 20 70 Tm\n/Span << /ActualText <FEFF006100620063> >> BDC\n\
              [<0001>] TJ 2 Ts [<0002>] TJ 0 Ts [100<0003>] TJ\nEMC\n"
         );
+    }
+
+    /// Writes a PNG image of the tests. Gives the dictionaries of the file
+    /// as text, and its streams as they were before they were compressed.
+    fn png(name: &str) -> (String, Vec<Vec<u8>>) {
+        let path = format!("{}/tests/images/{name}.png", env!("CARGO_MANIFEST_DIR"));
+        let image = crate::Image {
+            id: name.to_string(),
+            media_type: "image/png".to_string(),
+            bytes: std::fs::read(path).unwrap(),
+            width: 0,
+            height: 0,
+        };
+        let mut objects = Objects::default();
+        let id = write_image(&mut objects, &image).unwrap();
+        assert_eq!(id, objects.bodies.len(), "the image comes after its mask");
+        let pdf = objects.finish(1, 1);
+        (String::from_utf8_lossy(&pdf).into_owned(), streams(&pdf))
+    }
+
+    /// The pixels of the images that `tests/images/make.js` writes.
+    fn rgba(x: usize, y: usize) -> [u8; 4] {
+        let pixel = [x * 29 + y * 3, y * 31 + x, x * y * 7, x * 40 + y * 20];
+        pixel.map(|part| part as u8)
+    }
+
+    fn pixels<const N: usize>(
+        width: usize,
+        height: usize,
+        of: fn(usize, usize) -> [u8; N],
+    ) -> Vec<u8> {
+        let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        places.flat_map(|(x, y)| of(x, y)).collect()
+    }
+
+    /// Rows of pixels that are smaller than a byte, each row from a whole byte.
+    fn small(width: usize, height: usize, bits: usize, of: fn(usize, usize) -> u8) -> Vec<u8> {
+        let stride = (width * bits).div_ceil(8);
+        let mut rows = vec![0u8; stride * height];
+        for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+            rows[y * stride + x * bits / 8] |= of(x, y) << (8 - bits - x * bits % 8);
+        }
+        rows
+    }
+
+    #[test]
+    fn a_png_image_keeps_how_opaque_its_pixels_are() {
+        for name in ["rgba", "rgba-interlaced"] {
+            let (pdf, streams) = png(name);
+            assert!(pdf.contains(
+                "/Width 11 /Height 9 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 1 0 R"
+            ));
+            assert!(pdf.contains(
+                "/Width 11 /Height 9 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter"
+            ));
+            let opacity = pixels(11, 9, |x, y| [rgba(x, y)[3]]);
+            let colors = pixels(11, 9, |x, y| [rgba(x, y)[0], rgba(x, y)[1], rgba(x, y)[2]]);
+            assert_eq!(streams, [opacity, colors], "{name}");
+        }
+
+        // Numbers of two bytes stay as they are.
+        let (pdf, streams) = png("graya16-interlaced");
+        assert_eq!(
+            pdf.matches("/ColorSpace /DeviceGray /BitsPerComponent 16")
+                .count(),
+            2
+        );
+        let gray = pixels(5, 6, |x, y| ((x * 4099 + y * 257) as u16).to_be_bytes());
+        let opacity = pixels(5, 6, |x, y| ((x * 9000 + y * 5000) as u16).to_be_bytes());
+        assert_eq!(streams, [opacity, gray]);
+
+        // The colours of a palette are opaque or not, one by one.
+        for name in ["palette", "palette-interlaced"] {
+            let (pdf, streams) = png(name);
+            assert!(pdf.contains("/ColorSpace [/Indexed /DeviceRGB 3 <FF000000FF000000FFFFFFFF>] /BitsPerComponent 2 /SMask 1 0 R"));
+            assert!(pdf.contains("/ColorSpace /DeviceGray /BitsPerComponent 8 "));
+            let opacity = pixels(7, 5, |x, y| [[0, 128, 255, 255][(x + 2 * y) % 4]]);
+            let indexes = small(7, 5, 2, |x, y| ((x + 2 * y) % 4) as u8);
+            assert_eq!(streams, [opacity, indexes], "{name}");
+        }
+
+        // One colour that is see-through is named, and the rows stay as the
+        // PNG file compressed them.
+        let (pdf, streams) = png("rgb-key");
+        assert!(pdf.contains(
+            "/Mask [32 32 32 32 7 7 ] /Filter /FlateDecode /DecodeParms << /Predictor 15 "
+        ));
+        assert_eq!(streams.len(), 1);
+    }
+
+    #[test]
+    fn an_interlaced_png_image_is_put_back_in_rows() {
+        let (pdf, streams) = png("rgb-interlaced");
+        assert!(!pdf.contains("/SMask") && !pdf.contains("/Predictor"));
+        let colors = pixels(11, 9, |x, y| [rgba(x, y)[0], rgba(x, y)[1], rgba(x, y)[2]]);
+        assert_eq!(streams, [colors]);
+        let (pdf, streams) = png("gray1-interlaced");
+        assert!(
+            pdf.contains(
+                "/Width 13 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter"
+            )
+        );
+        assert_eq!(streams, [small(13, 10, 1, |x, y| ((x ^ y) & 1) as u8)]);
+    }
+
+    #[test]
+    fn a_png_image_that_cannot_be_read_is_an_error() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/images/rgba.png");
+        let good = std::fs::read(path).unwrap();
+        let write = |bytes: Vec<u8>| {
+            let image = crate::Image {
+                id: "picture".to_string(),
+                media_type: "image/png".to_string(),
+                bytes,
+                width: 0,
+                height: 0,
+            };
+            write_image(&mut Objects::default(), &image).map_err(|error| error.code)
+        };
+        assert!(write(good.clone()).is_ok());
+        // A kind of pixel that PNG does not have, a taller image than the
+        // file has rows for, and rows that are damaged.
+        let mut kind = good.clone();
+        kind[25] = 5;
+        assert_eq!(write(kind), Err("bad-image"));
+        let mut taller = good.clone();
+        taller[23] = 10;
+        assert_eq!(write(taller), Err("bad-image"));
+        let mut damaged = good.clone();
+        damaged[60] ^= 0x55;
+        assert_eq!(write(damaged), Err("bad-image"));
+        assert_eq!(write(good[..40].to_vec()), Err("bad-image"));
     }
 
     #[test]
