@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/pmd-parser", "crates/pmd-style", "crates/pmd-layout", "crates/pmd-cli"]
+members = ["crates/pmd-parser", "crates/pmd-style", "crates/pmd-layout", "crates/pmd-cli", "crates/pmd-web"]
 
 [workspace.package]
 version = "0.1.0"

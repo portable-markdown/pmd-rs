@@ -698,6 +698,12 @@ impl Layout {
         self.recorded().write()
     }
 
+    /// The font asset of each face, in the order in which the `face` of a
+    /// word counts them.
+    pub fn faces(&self) -> impl Iterator<Item = &str> {
+        self.fonts.faces.iter().map(|face| face.asset.as_str())
+    }
+
     /// Checks a layout section against this layout, which must be the layout
     /// of the section's document. The section is right only if it is, byte
     /// for byte, what [`Layout::record`] gives.
