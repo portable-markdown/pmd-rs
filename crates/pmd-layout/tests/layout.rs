@@ -159,8 +159,10 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
     let pdf = laid.pdf(&doc).unwrap();
     // The catalogue, the pages, the information, the resources, a page with
     // its content and its one link, five objects for each of three fonts,
-    // and the outline with its three headings.
-    assert_eq!(pdf_objects(&pdf), 4 + 3 + 3 * 5 + 4);
+    // and the outline with its three headings. Then the tree of the
+    // document: its root, its 71 elements, and the way from the content of
+    // the page to them.
+    assert_eq!(pdf_objects(&pdf), 4 + 3 + 3 * 5 + 4 + 73);
     for part in [
         "/Type /Pages /Count 1 ",
         "/MediaBox [0 0 595.276 841.89]",
@@ -184,7 +186,7 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
         "/Title (Deliveries) /Parent ",
         // The link at the foot of the page leads to its top.
         "/Subtype /Link /Rect [",
-        "/Dest (top) >>",
+        "/Dest (top) /Contents (order confirmation) /StructParent 1 >>",
     ] {
         assert!(find_in(&pdf, part).is_some(), "{part}");
     }
@@ -317,8 +319,9 @@ fn a_pdf_has_the_links_of_its_pages() {
     for part in [
         " /Annots [",
         "/Subtype /Link /Rect [",
-        "/Border [0 0 0] /A << /S /URI /URI (https://example.org/a) >>",
-        "/Border [0 0 0] /Dest (top) >>",
+        // A link says what its words say.
+        "/Border [0 0 0] /A << /S /URI /URI (https://example.org/a) >> /Contents (the site) ",
+        "/Border [0 0 0] /Dest (top) /Contents (the top) /StructParent ",
         "(top) [",
     ] {
         assert!(find_in(&pdf, part).is_some(), "{part}");
@@ -338,13 +341,13 @@ fn a_pdf_has_the_form_with_its_values() {
         " /AcroForm << /Fields [".to_string(),
         "/BaseFont /Helvetica /Encoding /WinAnsiEncoding".to_string(),
         "/Subtype /Widget /Rect [163.824 613.124 415.824 628.349] /F 4 /P ".to_string(),
-        format!("/FT /Tx /T (full-name) {typed} /V (Ada Lovelace) >>"),
+        format!("/FT /Tx /T (full-name) /TU (full-name) {typed} /V (Ada Lovelace) >>"),
         // A field with no value says nothing of it.
-        format!("/FT /Tx /T (organisation) {typed} >>"),
-        format!("/AS /Yes /FT /Btn /T (day-1) {square} /V /Yes >>"),
-        format!("/AS /Off /FT /Btn /T (day-2) {square} /V /Off >>"),
+        format!("/FT /Tx /T (organisation) /TU (organisation) {typed} >>"),
+        format!("/AS /Yes /FT /Btn /T (day-1) /TU (day-1) {square} /V /Yes >>"),
+        format!("/AS /Off /FT /Btn /T (day-2) /TU (day-2) {square} /V /Off >>"),
         // The choices of a name are one field with a box for each value.
-        format!("/FT /Btn /Ff 32768 /T (lunch) {square} /V /vegetarian /Kids ["),
+        format!("/FT /Btn /Ff 32768 /T (lunch) /TU (lunch) {square} /V /vegetarian /Kids ["),
         "/MK << /CA (n) >> /AP << /N << /vegetarian ".to_string(),
     ] {
         assert!(find_in(&pdf, &part).is_some(), "{part}");
@@ -359,6 +362,75 @@ fn a_pdf_has_the_form_with_its_values() {
     let doc = pmd_parser::parse(&src).unwrap();
     let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
     assert!(find_in(&pdf, "/AcroForm").is_none() && find_in(&pdf, "/Helvetica").is_none());
+}
+
+#[test]
+fn a_pdf_says_what_its_content_is() {
+    let src = fs::read_to_string(samples().join("report.pmd")).unwrap();
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    let pdf = laid.pdf(&doc).unwrap();
+    pdf_objects(&pdf);
+    for part in [
+        // The file says that it has a tree of what its content is, and
+        // each page that its content is read in the order of the tree.
+        " /MarkInfo << /Marked true >> /StructTreeRoot ",
+        " /ViewerPreferences << /DisplayDocTitle true >>",
+        " /StructParents 0 /Tabs /S",
+        "<< /Type /StructTreeRoot /K ",
+        "<< /S /Document /P ",
+        "<< /S /H1 /P ",
+        "<< /S /H2 /P ",
+        "/A << /O /List /ListNumbering /Decimal >>",
+        "<< /S /Lbl /P ",
+        "<< /S /Table /P ",
+        "/A << /O /Table /Scope /Column >>",
+        // A figure says what it shows and where it is on its page.
+        "<< /S /Figure /P ",
+        " /Alt (Bar chart",
+        " /A << /O /Layout /BBox [",
+        // A link and a note hold what a reader acts on.
+        "<< /S /Link /P ",
+        "<< /S /Annot /P ",
+        "<< /Type /OBJR /Obj ",
+        "<< /S /Div /P ",
+    ] {
+        assert!(find_in(&pdf, part).is_some(), "{part}");
+    }
+
+    // The layout section gives the same PDF.
+    let record = laid.record();
+    let recorded = pmd_parser::with_layout(&src, Some(&record)).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_layout::paint(&doc).unwrap().pdf(&doc).unwrap(), pdf);
+
+    // A table says which cells are joined and what its headers are of.
+    let invoice = fs::read_to_string(samples().join("invoice.pmd")).unwrap();
+    let invoice = pmd_parser::parse(&invoice).unwrap();
+    let tables = layout(&invoice).unwrap().pdf(&invoice).unwrap();
+    for part in [
+        "<< /S /Caption /P ",
+        "<< /S /THead /P ",
+        " /A << /O /Table /Scope /Column /ColSpan 2 >>",
+        " /A << /O /Table /Scope /Column /RowSpan 2 >>",
+        " /A << /O /Table /Scope /Row /ColSpan 3 >>",
+        " /A << /O /Table /Scope /Row /RowSpan 2 >>",
+    ] {
+        assert!(find_in(&tables, part).is_some(), "{part}");
+    }
+
+    // A layout section that does not say which part of the body its words
+    // are of, gives the pages without the tree.
+    let of_part = |line: &&str| line.starts_with("block ") || line.starts_with("marker ");
+    let bare: Vec<&str> = record.lines().filter(|line| !of_part(line)).collect();
+    let recorded = pmd_parser::with_layout(&src, Some(&bare.join("\n"))).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    let plain = pmd_layout::paint(&doc).unwrap().pdf(&doc).unwrap();
+    pdf_objects(&plain);
+    for part in ["/StructTreeRoot", "/MarkInfo", "/StructParent", "/S /P "] {
+        assert!(find_in(&plain, part).is_none(), "{part}");
+    }
+    assert!(plain.len() < pdf.len());
 }
 
 #[test]

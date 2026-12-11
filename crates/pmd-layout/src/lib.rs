@@ -15,6 +15,7 @@ mod margins;
 mod pdf;
 mod subset;
 mod svg;
+mod tags;
 mod text;
 
 use std::borrow::Cow;

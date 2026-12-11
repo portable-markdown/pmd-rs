@@ -14,6 +14,9 @@
 //! value of the form section, and it paints its value as the page would.
 //! Text that is typed into a field is in Helvetica, at the size and in the
 //! colour of the field.
+//! The PDF is tagged: it holds the body as a tree of headings, paragraphs,
+//! lists, tables, figures and links, and every piece of a page says which
+//! of these it is part of, or that it is decoration. See `tags.rs`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -23,7 +26,8 @@ use pmd_style::{Rgb, Units, div_round};
 
 use crate::drawing::{self, Drawing, Refusal, number};
 use crate::subset::subset;
-use crate::{Item, Layout, TextRun, flate};
+use crate::tags::Tree;
+use crate::{Item, Layout, Part, TextRun, flate};
 
 fn not_implemented(what: String) -> Error {
     Error::new(0, "not-implemented", format!("PDF export: {what}"))
@@ -45,7 +49,7 @@ fn thousandths(value: i64) -> String {
 
 /// A text string of a PDF dictionary: plain if it is printable ASCII, and
 /// UTF-16 otherwise.
-fn text_string(text: &str) -> String {
+pub(crate) fn text_string(text: &str) -> String {
     if text.bytes().all(|byte| (0x20..0x7f).contains(&byte)) {
         let mut out = String::with_capacity(text.len() + 2);
         out.push('(');
@@ -71,22 +75,22 @@ fn utf16_hex(text: &str) -> String {
 
 /// The objects of a PDF file. An object's number is its place here, from one.
 #[derive(Default)]
-struct Objects {
-    bodies: Vec<Vec<u8>>,
+pub(crate) struct Objects {
+    pub(crate) bodies: Vec<Vec<u8>>,
 }
 
 impl Objects {
     /// Takes a number for an object that is written later.
-    fn reserve(&mut self) -> usize {
+    pub(crate) fn reserve(&mut self) -> usize {
         self.bodies.push(Vec::new());
         self.bodies.len()
     }
 
-    fn set(&mut self, id: usize, body: impl Into<Vec<u8>>) {
+    pub(crate) fn set(&mut self, id: usize, body: impl Into<Vec<u8>>) {
         self.bodies[id - 1] = body.into();
     }
 
-    fn add(&mut self, body: impl Into<Vec<u8>>) -> usize {
+    pub(crate) fn add(&mut self, body: impl Into<Vec<u8>>) -> usize {
         let id = self.reserve();
         self.set(id, body);
         id
@@ -174,6 +178,8 @@ struct FontUse {
     text: BTreeMap<u16, String>,
     /// Every glyph the pages use.
     used: BTreeMap<u16, ()>,
+    /// The glyph of a space, if the font has one.
+    space: Option<u16>,
 }
 
 impl FontUse {
@@ -199,7 +205,34 @@ impl FontUse {
             bytes,
             text: BTreeMap::new(),
             used: BTreeMap::new(),
+            space: None,
         })
+    }
+
+    /// The glyph of a space, if a word needs one after it. The pages place
+    /// each word and have no spaces, and a program that reads the text of a
+    /// part of the body would run its words together. A space comes after a
+    /// word if the next word of its part is on another line, or starts
+    /// further on than the word ends. `after` holds what the page has after
+    /// the word.
+    fn space_after(&mut self, run: &TextRun, after: &[Item]) -> Option<u16> {
+        let space = self.space?;
+        let last = run.glyphs.last()?;
+        let advance = i128::from(self.width(last.id as u16)) * i128::from(run.size);
+        let end = run.x + last.x + div_round(advance, 1_000_000);
+        let apart = after.iter().find_map(|item| match item {
+            Item::Text(next) => Some(next.baseline != run.baseline || next.x > end + run.size / 20),
+            Item::Part(_) => Some(false),
+            _ => None,
+        });
+        // The glyph may already stand for something that is not a space.
+        let known = self.text.get(&space).is_none_or(|text| text == " ");
+        if apart != Some(true) || !known {
+            return None;
+        }
+        self.text.insert(space, " ".to_string());
+        self.used.insert(space, ());
+        Some(space)
     }
 
     /// A glyph's advance in thousandths of the unit that PDF measures glyphs
@@ -345,7 +378,10 @@ impl Content {
 
     /// Shows a run. Each glyph goes where layout put it: the numbers between
     /// the glyphs make up for what the glyphs' own advances do not give.
-    fn run(&mut self, run: &TextRun, font: &FontUse, plain: bool) {
+    ///
+    /// `space` is the glyph of a space to show after the run, where it
+    /// paints nothing: [`FontUse::space_after`].
+    fn run(&mut self, run: &TextRun, font: &FontUse, plain: bool, space: Option<u16>) {
         self.text(true);
         self.fill(run.color);
         if self.font != Some((run.face, run.size)) {
@@ -355,7 +391,10 @@ impl Content {
         let baseline = self.height - run.baseline;
         let _ = writeln!(self.out, "1 0 0 1 {} {} Tm", pt(run.x), pt(baseline));
         if !plain {
-            let text = utf16_hex(&run.text);
+            let mut text = utf16_hex(&run.text);
+            if space.is_some() {
+                text.push_str("0020");
+            }
             let _ = writeln!(self.out, "/Span << /ActualText <FEFF{text}> >> BDC");
         }
         // Where the pen is, in millionths of a unit.
@@ -396,6 +435,13 @@ impl Content {
                 let _ = write!(self.out, "{id:04X}");
             }
             pen += i128::from(font.width(id)) * size;
+        }
+        if let Some(space) = space {
+            if !open {
+                self.out.push('<');
+                open = true;
+            }
+            let _ = write!(self.out, "{space:04X}");
         }
         if open {
             self.out.push('>');
@@ -1039,6 +1085,208 @@ struct FormField<'a> {
     widgets: Vec<Widget<'a>>,
 }
 
+/// The marked content that is open in the content of a page.
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    Nothing,
+    /// What says nothing: backgrounds, borders, and the text of the margins.
+    Decoration,
+    Elem(usize),
+}
+
+/// The part of a link on a page, until the page is written.
+struct LinkBox {
+    place: [Units; 4],
+    target: String,
+    /// The element of the part of the body the link is in, and its own.
+    leaf: Option<usize>,
+    elem: Option<usize>,
+    object: usize,
+    /// Its object, up to the entries that come from its words.
+    body: String,
+    /// The words of the link, with a space between them.
+    text: String,
+}
+
+/// The link that the last part of a link was put under.
+struct LastLink {
+    leaf: usize,
+    elem: usize,
+    target: String,
+    /// Whether a word was put under it since its last part started, and
+    /// whether a word that is not in it came after that.
+    words: bool,
+    left: bool,
+}
+
+/// Puts what the pages paint under the elements of the document's tree.
+struct Tagger<'d> {
+    tree: Tree<'d>,
+    /// Whether the pages say which parts of the body their content is of.
+    /// If they do not, nothing is put in the tree and it is not written.
+    on: bool,
+    /// How many pages there are.
+    pages: usize,
+    /// The element of the part of the body in force.
+    leaf: Option<usize>,
+    open: Open,
+    /// The element of each piece of marked content, page by page.
+    marked: Vec<Vec<usize>>,
+    /// The element of each object that the tree holds, in the order of
+    /// the numbers they say they have, which come after the pages'.
+    held: Vec<usize>,
+    links: Vec<LinkBox>,
+    last: Option<LastLink>,
+}
+
+impl Tagger<'_> {
+    /// The page being written, counted from zero.
+    fn page(&self) -> usize {
+        self.marked.len() - 1
+    }
+
+    /// Opens the marked content that what is painted next belongs to: that
+    /// of an element, or with none what says nothing.
+    fn enter(&mut self, content: &mut Content, elem: Option<usize>) {
+        let wanted = elem.map_or(Open::Decoration, Open::Elem);
+        if self.open == wanted || !self.on {
+            return;
+        }
+        self.leave(content);
+        match elem {
+            None => content.out.push_str("/Artifact BMC\n"),
+            Some(elem) => {
+                let page = self.page();
+                let mark = self.marked[page].len();
+                self.marked[page].push(elem);
+                self.tree.mark(elem, page, mark);
+                let tag = self.tree.tag(elem);
+                let _ = writeln!(content.out, "/{tag} << /MCID {mark} >> BDC");
+            }
+        }
+        self.open = wanted;
+    }
+
+    fn leave(&mut self, content: &mut Content) {
+        if self.open != Open::Nothing {
+            content.text(false);
+            content.out.push_str("EMC\n");
+            self.open = Open::Nothing;
+        }
+    }
+
+    /// What the next object that the tree holds says of its place there.
+    fn next_key(&self) -> String {
+        match self.on {
+            true => format!(" /StructParent {}", self.pages + self.held.len()),
+            false => String::new(),
+        }
+    }
+
+    /// Puts a note of a page in the tree, after everything of the body.
+    fn note(&mut self, page: usize, note: usize) {
+        if self.on {
+            let elem = self.tree.child(self.tree.root(), "Annot", String::new());
+            self.tree.hold(elem);
+            self.tree.object(elem, page, note);
+            self.held.push(elem);
+        }
+    }
+
+    /// Puts an object of the page being written under an element, and
+    /// gives the number by which the object says so.
+    fn hold(&mut self, elem: usize, object: usize) -> usize {
+        let page = self.page();
+        self.tree.hold(elem);
+        self.tree.object(elem, page, object);
+        self.held.push(elem);
+        self.pages + self.held.len() - 1
+    }
+
+    /// The element a word goes under: that of the link it is in, or that
+    /// of its part of the body.
+    fn word(&mut self, run: &TextRun) -> Option<usize> {
+        let leaf = self.leaf;
+        let around = |link: &&mut LinkBox| {
+            let [x, y, width, height] = link.place;
+            let inside =
+                (x..x + width).contains(&run.x) && (y..=y + height).contains(&run.baseline);
+            link.leaf == leaf && inside
+        };
+        let Some(link) = self.links.iter_mut().find(around) else {
+            if let Some(last) = &mut self.last {
+                last.left = true;
+            }
+            return leaf;
+        };
+        if !link.text.is_empty() {
+            link.text.push(' ');
+        }
+        link.text.push_str(&run.text);
+        let elem = link.elem?;
+        // The link comes where its first word does among the words around it.
+        self.tree.hold(elem);
+        if let Some(last) = &mut self.last {
+            match last.elem == elem {
+                true => (last.words, last.left) = (true, false),
+                false => last.left = true,
+            }
+        }
+        Some(elem)
+    }
+
+    /// Takes up the part of a link on one line. A link that goes on from
+    /// the line before is one element with both parts.
+    fn link(&mut self, place: [Units; 4], target: &str, object: usize, body: String) {
+        let elem = self.leaf.map(|leaf| {
+            let same = |last: &&LastLink| {
+                last.leaf == leaf && last.target == target && last.words && !last.left
+            };
+            let elem = match self.last.as_ref().filter(same) {
+                Some(last) => last.elem,
+                None => self.tree.child(leaf, "Link", String::new()),
+            };
+            self.last = Some(LastLink {
+                leaf,
+                elem,
+                target: target.to_string(),
+                words: false,
+                left: false,
+            });
+            elem
+        });
+        self.links.push(LinkBox {
+            place,
+            target: target.to_string(),
+            leaf: self.leaf,
+            elem,
+            object,
+            body,
+            text: String::new(),
+        });
+    }
+
+    /// Ends the content of a page and writes its links, which say what
+    /// their words say.
+    fn end_page(&mut self, content: &mut Content, objects: &mut Objects) {
+        self.leave(content);
+        for link in std::mem::take(&mut self.links) {
+            let mut body = link.body;
+            let said = match link.text.is_empty() {
+                true => link.target.trim_start_matches('#'),
+                false => &link.text,
+            };
+            let _ = write!(body, " /Contents {}", text_string(said));
+            if let Some(elem) = link.elem {
+                let key = self.hold(elem, link.object);
+                let _ = write!(body, " /StructParent {key}");
+            }
+            body.push_str(" >>");
+            objects.set(link.object, body);
+        }
+    }
+}
+
 /// The items after the box of a `field` that are the words of its value,
 /// counted from the first item after the box. Section 5.1 of `LAYOUT.md`:
 /// the words spell the value without its spaces.
@@ -1118,7 +1366,10 @@ fn write_fields(objects: &mut Objects, fields: &[FormField<'_>], doc: &Document<
                 let on = vec!["/Yes".to_string(); options.len()];
                 (
                     on,
-                    format!("/FT /Btn /T {title} /DA ({}) /V {state}", field.typed),
+                    format!(
+                        "/FT /Btn /T {title} /TU {title} /DA ({}) /V {state}",
+                        field.typed
+                    ),
                 )
             }
             "choice" => {
@@ -1137,7 +1388,8 @@ fn write_fields(objects: &mut Objects, fields: &[FormField<'_>], doc: &Document<
                 let state = chosen.map_or("/Off", |index| on[index].as_str());
                 // The choices of a name are radio buttons.
                 let typed = &field.typed;
-                let mut entries = format!("/FT /Btn /Ff 32768 /T {title} /DA ({typed}) /V {state}");
+                let mut entries =
+                    format!("/FT /Btn /Ff 32768 /T {title} /TU {title} /DA ({typed}) /V {state}");
                 if !named {
                     let values: Vec<String> = options.iter().map(|o| text_string(o)).collect();
                     let _ = write!(entries, " /Opt [{}]", values.join(" "));
@@ -1146,7 +1398,10 @@ fn write_fields(objects: &mut Objects, fields: &[FormField<'_>], doc: &Document<
             }
             _ => {
                 let value = filled.map_or(String::new(), |v| format!(" /V {}", text_string(v)));
-                let entries = format!("/FT /Tx /T {title} /DA ({}){value}", field.typed);
+                let entries = format!(
+                    "/FT /Tx /T {title} /TU {title} /DA ({}){value}",
+                    field.typed
+                );
                 (Vec::new(), entries)
             }
         };
@@ -1240,7 +1495,10 @@ impl Layout {
                 Error::new(0, "unknown-asset", message)
             };
             let asset = doc.asset(&face.asset).ok_or_else(missing)?;
-            fonts.push(FontUse::read(asset.bytes()?, &face.asset)?);
+            let mut font = FontUse::read(asset.bytes()?, &face.asset)?;
+            let space = face.font.charmap().map_unicode(' ');
+            font.space = space.and_then(|glyph| u16::try_from(glyph.to_u32()).ok());
+            fonts.push(font);
         }
 
         // The shapes of the images that are drawings, which say how large
@@ -1287,8 +1545,23 @@ impl Layout {
             .collect();
         // What paints the checks and choices of each size and colour.
         let mut marks: BTreeMap<(Units, Units, Option<Rgb>), usize> = BTreeMap::new();
+        let of_part = |item: &Item| matches!(item, Item::Part(part) if *part != Part::None);
+        let mut tagger = Tagger {
+            tree: Tree::new(doc),
+            on: self.pages.iter().flatten().any(of_part),
+            pages: self.pages.len(),
+            leaf: None,
+            open: Open::Nothing,
+            marked: Vec::with_capacity(self.pages.len()),
+            held: Vec::new(),
+            links: Vec::new(),
+            last: None,
+        };
         for items in &self.pages {
             let page = objects.reserve();
+            // A page starts with what is no part of the body.
+            tagger.marked.push(Vec::new());
+            tagger.leaf = None;
             let mut links = String::new();
             let mut marked: BTreeMap<usize, Vec<[Units; 4]>> = BTreeMap::new();
             let mut content = Content::new(self.page.height);
@@ -1306,11 +1579,17 @@ impl Layout {
                         width,
                         height,
                         color,
-                    } => content.rect(*x, *y, *width, *height, *color),
+                    } => {
+                        tagger.enter(&mut content, None);
+                        content.rect(*x, *y, *width, *height, *color)
+                    }
                     Item::Text(run) => {
+                        let elem = tagger.word(run);
+                        tagger.enter(&mut content, elem);
                         let font = &mut fonts[run.face];
                         let plain = font.note(run);
-                        content.run(run, font, plain);
+                        let space = font.space_after(run, &items[index + 1..]);
+                        content.run(run, font, plain, space);
                     }
                     Item::Image {
                         x,
@@ -1319,6 +1598,28 @@ impl Layout {
                         height,
                         image,
                     } => {
+                        // An image that says something is a figure. One
+                        // that says nothing is there to be looked at only.
+                        let said = tagger.leaf.and_then(|leaf| {
+                            let said = tagger.tree.next_said(leaf)?;
+                            (!said.trim().is_empty()).then_some((leaf, said))
+                        });
+                        let figure = said.map(|(leaf, said)| {
+                            let (top, bottom) =
+                                (self.page.height - *y, self.page.height - *y - *height);
+                            let entries = format!(
+                                " /Alt {} /A << /O /Layout /BBox [{} {} {} {}] >>",
+                                text_string(said),
+                                pt(*x),
+                                pt(bottom),
+                                pt(*x + *width),
+                                pt(top)
+                            );
+                            let figure = tagger.tree.child(leaf, "Figure", entries);
+                            tagger.tree.hold(figure);
+                            figure
+                        });
+                        tagger.enter(&mut content, figure);
                         content.image([*x, *y, *width, *height], *image, drawings[*image].as_ref())
                     }
                     Item::Anchor { x, y, id } => {
@@ -1338,13 +1639,17 @@ impl Layout {
                         };
                         let (top, bottom) =
                             (self.page.height - *y, self.page.height - *y - *height);
-                        let link = objects.add(format!(
-                            "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
+                        // The link is written with its page, when its
+                        // words are known.
+                        let link = objects.reserve();
+                        let body = format!(
+                            "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {action}",
                             pt(*x),
                             pt(bottom),
                             pt(*x + *width),
                             pt(top)
-                        ));
+                        );
+                        tagger.link([*x, *y, *width, *height], target, link, body);
                         let _ = write!(links, "{link} 0 R ");
                     }
                     Item::Heading { x, y, heading } => {
@@ -1362,7 +1667,7 @@ impl Layout {
                         .entry(*comment)
                         .or_default()
                         .push([*x, *y, *width, *height]),
-                    Item::Part(_) => {}
+                    Item::Part(part) => tagger.leaf = tagger.tree.part(*part),
                     Item::Field {
                         x,
                         y,
@@ -1383,6 +1688,11 @@ impl Layout {
                         let mut entries = format!(
                             "/Type /Annot /Subtype /Widget /Rect {rect} /F 4 /P {page} 0 R"
                         );
+                        if let Some(leaf) = tagger.leaf {
+                            let elem = tagger.tree.child(leaf, "Form", String::new());
+                            let key = tagger.hold(elem, object);
+                            let _ = write!(entries, " /StructParent {key}");
+                        }
                         let stated = if value.is_some() { "choice" } else { "field" };
                         let kind = kinds.get(name.as_str()).copied().unwrap_or(stated);
                         let after = &items[index + 1..];
@@ -1395,7 +1705,7 @@ impl Layout {
                                 };
                                 let font = &mut fonts[run.face];
                                 let plain = font.note(run);
-                                shown.run(run, font, plain);
+                                shown.run(run, font, plain, None);
                                 taken[index + 1 + at] = true;
                             }
                             shown.text(false);
@@ -1454,15 +1764,18 @@ impl Layout {
                     }
                 }
             }
+            tagger.end_page(&mut content, &mut objects);
             content.text(false);
             let stream = objects.packed("", content.out.trim_end().as_bytes());
             for (number, places) in &marked {
                 let Some(comment) = comments.get(*number) else {
                     continue;
                 };
-                let entries = note_entries(*number, comment);
+                let key = tagger.next_key();
+                let entries = format!("{}{key}", note_entries(*number, comment));
                 let (note, rect) =
                     write_note(&mut objects, &entries, places, self.page.height, blank);
+                tagger.note(tagger.page(), note);
                 let _ = write!(links, "{note} 0 R ");
                 noted.entry(*number).or_insert((written.len(), note, rect));
             }
@@ -1480,7 +1793,8 @@ impl Layout {
                 if noted.contains_key(&number) {
                     continue;
                 }
-                let entries = note_entries(number, comment);
+                let key = tagger.next_key();
+                let entries = format!("{}{key}", note_entries(number, comment));
                 let (page, body, rect) = match comment.re {
                     Some(id) => {
                         let answered = comments.iter().position(|other| other.id == Some(id));
@@ -1505,21 +1819,33 @@ impl Layout {
                     }
                 };
                 let note = objects.add(body);
+                tagger.note(page, note);
                 let _ = write!(written[page].2, "{note} 0 R ");
                 noted.insert(number, (page, note, rect));
                 found = true;
             }
         }
-        for (page, stream, links) in &written {
+        // The tree of the document, if anything of the pages is in it.
+        let Tagger {
+            tree, marked, held, ..
+        } = tagger;
+        let tree = tree.write(&mut objects, &kids, &marked, &held);
+        for (index, (page, stream, links)) in written.iter().enumerate() {
             let links = match links.is_empty() {
                 true => String::new(),
                 false => format!(" /Annots [{}]", links.trim_end()),
+            };
+            // The content of a page says which element each piece of it is
+            // of, and a reader goes through its fields in that order.
+            let tagged = match tree {
+                Some(_) => format!(" /StructParents {index} /Tabs /S"),
+                None => String::new(),
             };
             objects.set(
                 *page,
                 format!(
                     "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 {} {}] \
-                     /Resources {resources} 0 R /Contents {stream} 0 R{links} >>",
+                     /Resources {resources} 0 R /Contents {stream} 0 R{links}{tagged} >>",
                     pt(self.page.width),
                     pt(self.page.height)
                 ),
@@ -1571,6 +1897,14 @@ impl Layout {
         let lang = doc.meta_value("lang").map_or(String::new(), |lang| {
             format!(" /Lang {}", text_string(lang))
         });
+        // A reader shows the title of a document that has one, not the
+        // name of its file.
+        let mut tree = tree.map_or(String::new(), |root| {
+            format!(" /MarkInfo << /Marked true >> /StructTreeRoot {root} 0 R")
+        });
+        if doc.meta_value("title").is_some() {
+            tree.push_str(" /ViewerPreferences << /DisplayDocTitle true >>");
+        }
         // The headings of the document are its outline.
         let outline = write_outline(&mut objects, &doc.heading_list(), &headings);
         let outline = outline.map_or(String::new(), |root| format!(" /Outlines {root} 0 R"));
@@ -1596,7 +1930,7 @@ impl Layout {
             catalog,
             format!(
                 "<< /Type /Catalog /Pages {pages} 0 R /PageLabels << /Nums [{labels}] >> \
-                 /Names << /Dests << /Names [{names}] >> >>{outline}{form}{lang} >>"
+                 /Names << /Dests << /Names [{names}] >> >>{outline}{form}{tree}{lang} >>"
             ),
         );
 
@@ -1668,7 +2002,7 @@ mod tests {
         let text = |stream: &Vec<u8>| String::from_utf8(stream.clone()).ok();
         let content = text(&streams[0]).unwrap();
         assert!(
-            content.contains(" Tf\n") && content.ends_with("ET"),
+            content.contains(" Tf\n") && content.ends_with("ET\nEMC"),
             "{content}"
         );
         let fonts = streams
@@ -1692,9 +2026,9 @@ mod tests {
         assert_eq!(maps.len(), 3);
         // A ligature stands for its letters.
         assert!(maps.iter().any(|map| map.contains("> <00660069>\n")));
-        // The file is much smaller than what its streams hold.
+        // The file is smaller than what its streams hold.
         let held: usize = streams.iter().map(Vec::len).sum();
-        assert!(pdf.len() * 10 < held * 7, "{} of {held}", pdf.len());
+        assert!(pdf.len() * 10 < held * 8, "{} of {held}", pdf.len());
     }
 
     #[test]
@@ -1777,6 +2111,7 @@ mod tests {
             advances: vec![500; 10],
             text: BTreeMap::new(),
             used: BTreeMap::new(),
+            space: None,
         }
     }
 
@@ -1811,7 +2146,7 @@ mod tests {
         // its advance puts it, and the third is kerned back by one unit.
         (word.x, word.baseline) = (20_000, 30_000);
         (word.glyphs[1].x, word.glyphs[2].x) = (5_000, 9_000);
-        content.run(&word, &font, true);
+        content.run(&word, &font, true, None);
         content.text(false);
         assert_eq!(
             content.out,
@@ -1821,7 +2156,7 @@ mod tests {
         // spell is given beside them.
         content.out.clear();
         word.glyphs[1].y = 2_000;
-        content.run(&word, &font, false);
+        content.run(&word, &font, false, None);
         assert_eq!(
             content.out,
             "BT\n1 0 0 1 20 70 Tm\n/Span << /ActualText <FEFF006100620063> >> BDC\n\
@@ -2111,6 +2446,95 @@ mod tests {
     }
 
     #[test]
+    fn the_content_of_a_page_is_marked_with_what_it_is() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/report.pmd");
+        let src = std::fs::read_to_string(path).unwrap();
+        let doc = pmd_parser::parse(&src).unwrap();
+        let pdf = crate::layout(&doc).unwrap().pdf(&doc).unwrap();
+        let streams = streams(&pdf);
+        let page = streams
+            .iter()
+            .find(|stream| stream.starts_with(b"/Artifact"));
+        let page = String::from_utf8(page.unwrap().clone()).unwrap();
+        for part in [
+            // The first thing of the page is the title, and what is painted
+            // before it says nothing.
+            "/Artifact BMC\n",
+            "/H1 << /MCID 0 >> BDC\nBT\n",
+            "/P << /MCID 1 >> BDC\n",
+            "/Link << /MCID 2 >> BDC\n",
+            "/TH << /MCID ",
+            "/TD << /MCID ",
+            "/Lbl << /MCID ",
+            "/Figure << /MCID ",
+        ] {
+            assert!(page.contains(part), "{part}");
+        }
+        // Everything that is painted is in marked content, and a piece of
+        // marked content is whole inside a text object or whole outside one.
+        let (mut depth, mut text) = (0, None);
+        for line in page.lines() {
+            match line {
+                "BT" => text = Some(depth),
+                "ET" => assert_eq!(text.take(), Some(depth)),
+                "EMC" => depth -= 1,
+                _ if line.ends_with(" BDC") || line.ends_with(" BMC") => depth += 1,
+                _ => assert!(depth > 0, "{line}"),
+            }
+            assert!(depth > 0 || line == "EMC", "{line}");
+        }
+        assert_eq!((depth, text), (0, None));
+        // The numbers of a page count up from zero.
+        let marks = page.matches(" << /MCID ").count();
+        assert!(page.contains(&format!("<< /MCID {} >> BDC", marks - 1)));
+        assert!(!page.contains(&format!("<< /MCID {marks} >> BDC")));
+    }
+
+    #[test]
+    fn a_space_follows_a_word_that_has_a_word_after_it() {
+        let mut font = font();
+        font.space = Some(3);
+        // A glyph is half as wide as the font is tall: 5000 units here.
+        let word = |x: Units, baseline: Units| {
+            let mut word = run("a", &[(5, 0)]);
+            (word.x, word.baseline) = (x, baseline);
+            word
+        };
+        let first = word(0, 0);
+        let after = |next: Item| [next];
+        let mut space = |after: &[Item]| font.space_after(&first, after);
+        // A word further on, and a word on the next line.
+        assert_eq!(space(&after(Item::Text(word(8000, 0)))), Some(3));
+        assert_eq!(space(&after(Item::Text(word(0, 12_000)))), Some(3));
+        // A word that goes on where this one ends is the same word.
+        assert_eq!(space(&after(Item::Text(word(5000, 0)))), None);
+        // The last word of a part of the body, and of a page.
+        let part = Item::Part(crate::Part::Text(4));
+        assert_eq!(space(&[part, Item::Text(word(8000, 0))]), None);
+        assert_eq!(space(&[]), None);
+        assert_eq!(font.text.get(&3).map(String::as_str), Some(" "));
+        assert!(font.used.contains_key(&3));
+
+        // The space is the last glyph that the word shows.
+        let mut content = Content::new(100_000);
+        content.run(&first, &font, true, Some(3));
+        assert!(
+            content.out.ends_with("[<00050003>] TJ\n"),
+            "{}",
+            content.out
+        );
+        let mut content = Content::new(100_000);
+        content.run(&first, &font, false, Some(3));
+        assert!(content.out.contains("/ActualText <FEFF00610020>"));
+
+        // A font whose space glyph stands for other text shows none.
+        font.text.insert(3, "x".to_string());
+        assert_eq!(font.space_after(&first, &[Item::Text(word(8000, 0))]), None);
+        font.space = None;
+        assert_eq!(font.space_after(&first, &[Item::Text(word(8000, 0))]), None);
+    }
+
+    #[test]
     fn a_name_says_any_text() {
         assert_eq!(name_of("vegetarian"), "/vegetarian");
         assert_eq!(name_of("extra large"), "/extra#20large");
@@ -2164,30 +2588,30 @@ mod tests {
         let states = "/AP << /N << /Yes 20 0 R /Off 21 0 R >> >>";
         assert_eq!(
             body(1),
-            "<< /W /FT /Tx /T (who) /DA (/Helv 9 Tf 0 0 0 rg) /V (Ada \\(L\\)) >>"
+            "<< /W /FT /Tx /T (who) /TU (who) /DA (/Helv 9 Tf 0 0 0 rg) /V (Ada \\(L\\)) >>"
         );
         assert_eq!(body(2), "<< /W /Parent 11 0 R >>");
         assert_eq!(
             body(11),
-            "<< /FT /Tx /T (notes) /DA (/Helv 9 Tf 0 0 0 rg) /Kids [2 0 R 3 0 R] >>"
+            "<< /FT /Tx /T (notes) /TU (notes) /DA (/Helv 9 Tf 0 0 0 rg) /Kids [2 0 R 3 0 R] >>"
         );
         assert_eq!(
             body(4),
             format!(
-                "<< /W {states} /AS /Yes /FT /Btn /T (ok) /DA (/ZaDb 0 Tf 1 0 0 rg) /V /Yes >>"
+                "<< /W {states} /AS /Yes /FT /Btn /T (ok) /TU (ok) /DA (/ZaDb 0 Tf 1 0 0 rg) /V /Yes >>"
             )
         );
         assert_eq!(
             body(5),
             format!(
-                "<< /W {states} /AS /Off /FT /Btn /T (more) /DA (/ZaDb 0 Tf 1 0 0 rg) /V /Off >>"
+                "<< /W {states} /AS /Off /FT /Btn /T (more) /TU (more) /DA (/ZaDb 0 Tf 1 0 0 rg) /V /Off >>"
             )
         );
 
         // The state of a choice has the name of its value.
         assert_eq!(
             body(12),
-            "<< /FT /Btn /Ff 32768 /T (size) /DA (/ZaDb 0 Tf 0 g) /V /extra#20large /Kids [6 0 R 7 0 R] >>"
+            "<< /FT /Btn /Ff 32768 /T (size) /TU (size) /DA (/ZaDb 0 Tf 0 g) /V /extra#20large /Kids [6 0 R 7 0 R] >>"
         );
         assert_eq!(
             body(6),
@@ -2201,7 +2625,7 @@ mod tests {
         // cannot have that name: the states are numbered.
         assert_eq!(
             body(13),
-            "<< /FT /Btn /Ff 32768 /T (mode) /DA (/ZaDb 0 Tf 0 g) /V /1 /Opt [(On) (Off)] /Kids [8 0 R 9 0 R] >>"
+            "<< /FT /Btn /Ff 32768 /T (mode) /TU (mode) /DA (/ZaDb 0 Tf 0 g) /V /1 /Opt [(On) (Off)] /Kids [8 0 R 9 0 R] >>"
         );
         assert_eq!(
             body(9),
@@ -2210,7 +2634,7 @@ mod tests {
         // A choice that the form section says nothing of.
         assert_eq!(
             body(14),
-            "<< /FT /Btn /Ff 32768 /T (none) /DA (/ZaDb 0 Tf 0 g) /V /Off /Kids [10 0 R] >>"
+            "<< /FT /Btn /Ff 32768 /T (none) /TU (none) /DA (/ZaDb 0 Tf 0 g) /V /Off /Kids [10 0 R] >>"
         );
     }
 
