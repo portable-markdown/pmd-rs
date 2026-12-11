@@ -10,6 +10,10 @@
 //! Links work: one to an id goes to the place of that id, and one to a URL
 //! opens it. The headings of the body are the outline of the PDF, and the
 //! comments are its notes.
+//! The form fields can be filled in: each is a field of the PDF with the
+//! value of the form section, and it paints its value as the page would.
+//! Text that is typed into a field is in Helvetica, at the size and in the
+//! colour of the field.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -236,7 +240,27 @@ impl FontUse {
     }
 }
 
-/// The content stream of one page.
+/// A colour as the three numbers of a PDF operator.
+fn rgb(color: Rgb) -> String {
+    let part = |value: u8| thousandths(div_round(i128::from(value) * 1000, 255));
+    format!("{} {} {}", part(color[0]), part(color[1]), part(color[2]))
+}
+
+/// A PDF name for any text. A byte that a name cannot hold as it is, is
+/// written as its number.
+fn name_of(text: &str) -> String {
+    let mut out = String::from("/");
+    for byte in text.bytes() {
+        if byte.is_ascii_graphic() && !b"()<>[]{}/%#".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "#{byte:02X}");
+        }
+    }
+    out
+}
+
+/// The content stream of one page, or of what a form field shows.
 struct Content {
     out: String,
     height: Units,
@@ -246,6 +270,17 @@ struct Content {
 }
 
 impl Content {
+    /// `height` is the height of the page: places are measured down it.
+    fn new(height: Units) -> Self {
+        Content {
+            out: String::new(),
+            height,
+            in_text: false,
+            fill: None,
+            font: None,
+        }
+    }
+
     fn text(&mut self, on: bool) {
         if on != self.in_text {
             self.out.push_str(if on { "BT\n" } else { "ET\n" });
@@ -255,9 +290,7 @@ impl Content {
 
     fn fill(&mut self, color: Rgb) {
         if self.fill != Some(color) {
-            let part = |value: u8| thousandths(div_round(i128::from(value) * 1000, 255));
-            let (r, g, b) = (part(color[0]), part(color[1]), part(color[2]));
-            let _ = writeln!(self.out, "{r} {g} {b} rg");
+            let _ = writeln!(self.out, "{} rg", rgb(color));
             self.fill = Some(color);
         }
     }
@@ -983,6 +1016,176 @@ fn write_outline(
     Some(root)
 }
 
+/// One box of a form field on a page.
+struct Widget<'a> {
+    object: usize,
+    /// What the box says of itself as an annotation of its page.
+    entries: String,
+    /// What paints a check or a choice when it is filled in, and when it
+    /// is not.
+    states: Option<(usize, usize)>,
+    /// For a choice, the value it stands for.
+    option: Option<&'a str>,
+}
+
+/// A form field of the PDF, with every box that has its name.
+struct FormField<'a> {
+    /// `field`, `check` or `choice`.
+    kind: &'a str,
+    name: &'a str,
+    /// How text that is typed into a `field` looks, or the square that a
+    /// reader draws in a check or a choice.
+    typed: String,
+    widgets: Vec<Widget<'a>>,
+}
+
+/// The items after the box of a `field` that are the words of its value,
+/// counted from the first item after the box. Section 5.1 of `LAYOUT.md`:
+/// the words spell the value without its spaces.
+fn value_words(after: &[Item], value: &str) -> Vec<usize> {
+    let unspaced =
+        |text: &str| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
+    let value = unspaced(value);
+    let (mut rest, mut words) = (value.as_str(), Vec::new());
+    for (at, item) in after.iter().enumerate() {
+        let run = match item {
+            Item::Rect { .. } => continue,
+            Item::Text(run) => run,
+            _ => break,
+        };
+        let word = unspaced(&run.text);
+        match rest.strip_prefix(word.as_str()) {
+            Some(left) if !word.is_empty() => rest = left,
+            _ => break,
+        }
+        words.push(at);
+    }
+    // Words that spell only a part of the value are not the value.
+    match rest.is_empty() {
+        true => words,
+        false => Vec::new(),
+    }
+}
+
+/// What paints a check or a choice of this size: the square of section 5.1
+/// of `LAYOUT.md` in a colour, or nothing.
+fn write_mark(objects: &mut Objects, width: Units, height: Units, color: Option<Rgb>) -> usize {
+    let mut content = String::new();
+    if let Some(color) = color {
+        let inset = div_round(i128::from(width), 4);
+        let side = width - 2 * inset;
+        let _ = write!(
+            content,
+            "{} rg {} {} {} {} re f",
+            rgb(color),
+            pt(inset),
+            pt(height - inset - side),
+            pt(side),
+            pt(side)
+        );
+    }
+    let dict = format!(
+        "/Type /XObject /Subtype /Form /BBox [0 0 {} {}] /Resources << >>",
+        pt(width),
+        pt(height)
+    );
+    objects.stream(&dict, content.as_bytes())
+}
+
+/// Writes the fields with the values that the form section gives them. The
+/// result lists the fields that the form of the PDF starts from.
+///
+/// A field with one box is one object with that box. A choice, and a field
+/// with more boxes than one, is an object with a child for each box.
+fn write_fields(objects: &mut Objects, fields: &[FormField<'_>], doc: &Document<'_>) -> String {
+    let mut roots = String::new();
+    for field in fields {
+        let filled = doc.form_value(field.name);
+        let title = text_string(field.name);
+        let options: Vec<&str> = field
+            .widgets
+            .iter()
+            .map(|w| w.option.unwrap_or(""))
+            .collect();
+        // The state of each box in which it is filled in, and whether it is.
+        let (on, entries): (Vec<String>, String) = match field.kind {
+            "check" => {
+                let state = if filled == Some("yes") {
+                    "/Yes"
+                } else {
+                    "/Off"
+                };
+                let on = vec!["/Yes".to_string(); options.len()];
+                (
+                    on,
+                    format!("/FT /Btn /T {title} /DA ({}) /V {state}", field.typed),
+                )
+            }
+            "choice" => {
+                // The state of a choice has its value as its name. If a
+                // name cannot say a value, the states are numbered, and
+                // the field lists the values.
+                let named =
+                    |option: &&str| !option.is_empty() && *option != "Off" && option.len() <= 127;
+                let named = options.iter().all(named);
+                let state = |(index, option): (usize, &&str)| match named {
+                    true => name_of(option),
+                    false => format!("/{index}"),
+                };
+                let on: Vec<String> = options.iter().enumerate().map(state).collect();
+                let chosen = options.iter().position(|option| filled == Some(*option));
+                let state = chosen.map_or("/Off", |index| on[index].as_str());
+                // The choices of a name are radio buttons.
+                let typed = &field.typed;
+                let mut entries = format!("/FT /Btn /Ff 32768 /T {title} /DA ({typed}) /V {state}");
+                if !named {
+                    let values: Vec<String> = options.iter().map(|o| text_string(o)).collect();
+                    let _ = write!(entries, " /Opt [{}]", values.join(" "));
+                }
+                (on, entries)
+            }
+            _ => {
+                let value = filled.map_or(String::new(), |v| format!(" /V {}", text_string(v)));
+                let entries = format!("/FT /Tx /T {title} /DA ({}){value}", field.typed);
+                (Vec::new(), entries)
+            }
+        };
+        let parent = (field.kind == "choice" || field.widgets.len() > 1).then(|| objects.reserve());
+        let mut kids = String::new();
+        for (index, widget) in field.widgets.iter().enumerate() {
+            let mut body = format!("<< {}", widget.entries);
+            if let (Some((marked, empty)), Some(state)) = (widget.states, on.get(index)) {
+                let is_on = match field.kind {
+                    "check" => filled == Some("yes"),
+                    _ => widget.option.is_some() && filled == widget.option,
+                };
+                let shown = if is_on { state } else { "/Off" };
+                let _ = write!(
+                    body,
+                    " /AP << /N << {state} {marked} 0 R /Off {empty} 0 R >> >> /AS {shown}"
+                );
+            }
+            match parent {
+                Some(parent) => {
+                    let _ = write!(body, " /Parent {parent} 0 R >>");
+                    let _ = write!(kids, "{} 0 R ", widget.object);
+                }
+                None => {
+                    let _ = write!(body, " {entries} >>");
+                    let _ = write!(roots, "{} 0 R ", widget.object);
+                }
+            }
+            objects.set(widget.object, body);
+        }
+        if let Some(parent) = parent {
+            let kids = kids.trim_end();
+            objects.set(parent, format!("<< {entries} /Kids [{kids}] >>"));
+            let _ = write!(roots, "{parent} 0 R ");
+        }
+    }
+    roots
+}
+
 /// What a link does in a PDF: it goes to a place of the file that has a
 /// name, or it opens a URL. A link to an asset does nothing.
 fn link_action(target: &str) -> Option<String> {
@@ -1073,18 +1276,29 @@ impl Layout {
         };
         // The first note of each comment: its page, its number and its rectangle.
         let mut noted: BTreeMap<usize, (usize, usize, String)> = BTreeMap::new();
+        // The form fields in the order of their first boxes, and where each
+        // name is among them. The body says what kind of field a name is.
+        let mut form: Vec<FormField<'_>> = Vec::new();
+        let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+        let field_list = doc.field_list();
+        let kinds: BTreeMap<&str, &str> = field_list
+            .iter()
+            .map(|field| (field.name, field.kind))
+            .collect();
+        // What paints the checks and choices of each size and colour.
+        let mut marks: BTreeMap<(Units, Units, Option<Rgb>), usize> = BTreeMap::new();
         for items in &self.pages {
             let page = objects.reserve();
             let mut links = String::new();
             let mut marked: BTreeMap<usize, Vec<[Units; 4]>> = BTreeMap::new();
-            let mut content = Content {
-                out: String::new(),
-                height: self.page.height,
-                in_text: false,
-                fill: None,
-                font: None,
-            };
-            for item in items {
+            let mut content = Content::new(self.page.height);
+            // What a form field shows of its value is not on the page: the
+            // field paints it.
+            let mut taken = vec![false; items.len()];
+            for (index, item) in items.iter().enumerate() {
+                if taken[index] {
+                    continue;
+                }
                 match item {
                     Item::Rect {
                         x,
@@ -1148,7 +1362,95 @@ impl Layout {
                         .entry(*comment)
                         .or_default()
                         .push([*x, *y, *width, *height]),
-                    Item::Field { .. } => {}
+                    Item::Field {
+                        x,
+                        y,
+                        width,
+                        height,
+                        name,
+                        value,
+                        size,
+                        color,
+                        ..
+                    } => {
+                        let (x, y, width, height) = (*x, *y, *width, *height);
+                        let (top, bottom) = (self.page.height - y, self.page.height - y - height);
+                        let rect =
+                            format!("[{} {} {} {}]", pt(x), pt(bottom), pt(x + width), pt(top));
+                        let object = objects.reserve();
+                        let _ = write!(links, "{object} 0 R ");
+                        let mut entries = format!(
+                            "/Type /Annot /Subtype /Widget /Rect {rect} /F 4 /P {page} 0 R"
+                        );
+                        let stated = if value.is_some() { "choice" } else { "field" };
+                        let kind = kinds.get(name.as_str()).copied().unwrap_or(stated);
+                        let after = &items[index + 1..];
+                        let states = if kind == "field" {
+                            let mut shown = Content::new(self.page.height);
+                            let filled = doc.form_value(name).unwrap_or("");
+                            for at in value_words(after, filled) {
+                                let Item::Text(run) = &after[at] else {
+                                    continue;
+                                };
+                                let font = &mut fonts[run.face];
+                                let plain = font.note(run);
+                                shown.run(run, font, plain);
+                                taken[index + 1 + at] = true;
+                            }
+                            shown.text(false);
+                            let dict = format!(
+                                "/Type /XObject /Subtype /Form /BBox {rect} /Resources {resources} 0 R"
+                            );
+                            let body = format!("/Tx BMC\nq\n{}Q\nEMC", shown.out);
+                            let painted = objects.packed(&dict, body.as_bytes());
+                            let _ = write!(entries, " /AP << /N {painted} 0 R >>");
+                            None
+                        } else {
+                            let inset = div_round(i128::from(width), 4);
+                            let side = width - 2 * inset;
+                            let square = Item::Rect {
+                                x: x + inset,
+                                y: y + inset,
+                                width: side,
+                                height: side,
+                                color: *color,
+                            };
+                            // The last of the rectangles after the box
+                            // that is where the square is.
+                            let rect = |item: &&Item| matches!(item, Item::Rect { .. });
+                            let rects = &after[..after.iter().take_while(rect).count()];
+                            if let Some(at) = rects.iter().rposition(|item| *item == square) {
+                                taken[index + 1 + at] = true;
+                            }
+                            let mut mark = |color: Option<Rgb>| {
+                                *marks.entry((width, height, color)).or_insert_with(|| {
+                                    write_mark(&mut objects, width, height, color)
+                                })
+                            };
+                            // A reader that paints the box again draws a
+                            // square: the letter `n` of its font of signs.
+                            entries.push_str(" /MK << /CA (n) >>");
+                            Some((mark(Some(*color)), mark(None)))
+                        };
+                        let field = *named.entry(name.as_str()).or_insert_with(|| {
+                            form.push(FormField {
+                                kind,
+                                name,
+                                typed: match kind {
+                                    "field" => format!("/Helv {} Tf {} rg", pt(*size), rgb(*color)),
+                                    _ => format!("/ZaDb 0 Tf {} rg", rgb(*color)),
+                                },
+                                widgets: Vec::new(),
+                            });
+                            form.len() - 1
+                        });
+                        form[field].widgets.push(Widget {
+                            object,
+                            entries,
+                            states,
+                            option: value.as_deref(),
+                        });
+                    }
                 }
             }
             content.text(false);
@@ -1271,11 +1573,29 @@ impl Layout {
         // The headings of the document are its outline.
         let outline = write_outline(&mut objects, &doc.heading_list(), &headings);
         let outline = outline.map_or(String::new(), |root| format!(" /Outlines {root} 0 R"));
+        // Text that is typed into a field is in a font every reader has,
+        // since the fonts of the file have only the glyphs of its pages.
+        let roots = write_fields(&mut objects, &form, doc);
+        let form = match roots.is_empty() {
+            true => String::new(),
+            false => {
+                let typed = objects.add(
+                    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+                );
+                let marked =
+                    objects.add("<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>");
+                format!(
+                    " /AcroForm << /Fields [{}] /DR << /Font << /Helv {typed} 0 R /ZaDb {marked} 0 R >> >> \
+                     /DA (/Helv 0 Tf 0 g) >>",
+                    roots.trim_end()
+                )
+            }
+        };
         objects.set(
             catalog,
             format!(
                 "<< /Type /Catalog /Pages {pages} 0 R /PageLabels << /Nums [{labels}] >> \
-                 /Names << /Dests << /Names [{names}] >> >>{outline}{lang} >>"
+                 /Names << /Dests << /Names [{names}] >> >>{outline}{form}{lang} >>"
             ),
         );
 
@@ -1787,6 +2107,190 @@ mod tests {
             "/A << /S /URI /URI (https://example.org/a%20\\(b\\)?q=caf%C3%A9) >>"
         );
         assert_eq!(link_action("asset:chart"), None);
+    }
+
+    #[test]
+    fn a_name_says_any_text() {
+        assert_eq!(name_of("vegetarian"), "/vegetarian");
+        assert_eq!(name_of("extra large"), "/extra#20large");
+        assert_eq!(name_of("a/b#(c)"), "/a#2Fb#23#28c#29");
+        assert_eq!(name_of("caf\u{e9}"), "/caf#C3#A9");
+    }
+
+    #[test]
+    fn a_form_field_is_one_object_or_one_with_a_child_for_each_box() {
+        let src = "%PMD-0.1\n%PMD:meta\ntitle: T\n%PMD:body\nText.\n%PMD:form\n\
+            who: Ada (L)\nok: yes\nsize: extra large\nmode: Off\n%PMD:end\n";
+        let doc = pmd_parser::parse(src).unwrap();
+        let mut objects = Objects::default();
+        let mut field = |kind, name, typed: &str, boxes: &[Option<&'static str>]| {
+            let widget = |option: &Option<&'static str>| Widget {
+                object: objects.reserve(),
+                entries: "/W".to_string(),
+                states: (kind != "field").then_some((20, 21)),
+                option: *option,
+            };
+            FormField {
+                kind,
+                name,
+                typed: typed.to_string(),
+                widgets: boxes.iter().map(widget).collect(),
+            }
+        };
+        let fields = [
+            field("field", "who", "/Helv 9 Tf 0 0 0 rg", &[None]),
+            field("field", "notes", "/Helv 9 Tf 0 0 0 rg", &[None, None]),
+            field("check", "ok", "/ZaDb 0 Tf 1 0 0 rg", &[None]),
+            field("check", "more", "/ZaDb 0 Tf 1 0 0 rg", &[None]),
+            field(
+                "choice",
+                "size",
+                "/ZaDb 0 Tf 0 g",
+                &[Some("s"), Some("extra large")],
+            ),
+            field(
+                "choice",
+                "mode",
+                "/ZaDb 0 Tf 0 g",
+                &[Some("On"), Some("Off")],
+            ),
+            field("choice", "none", "/ZaDb 0 Tf 0 g", &[Some("a")]),
+        ];
+        let roots = write_fields(&mut objects, &fields, &doc);
+        // A field with boxes on two pages, and every choice, has children.
+        assert_eq!(roots, "1 0 R 11 0 R 4 0 R 5 0 R 12 0 R 13 0 R 14 0 R ");
+        let body = |id: usize| String::from_utf8(objects.bodies[id - 1].clone()).unwrap();
+        let states = "/AP << /N << /Yes 20 0 R /Off 21 0 R >> >>";
+        assert_eq!(
+            body(1),
+            "<< /W /FT /Tx /T (who) /DA (/Helv 9 Tf 0 0 0 rg) /V (Ada \\(L\\)) >>"
+        );
+        assert_eq!(body(2), "<< /W /Parent 11 0 R >>");
+        assert_eq!(
+            body(11),
+            "<< /FT /Tx /T (notes) /DA (/Helv 9 Tf 0 0 0 rg) /Kids [2 0 R 3 0 R] >>"
+        );
+        assert_eq!(
+            body(4),
+            format!(
+                "<< /W {states} /AS /Yes /FT /Btn /T (ok) /DA (/ZaDb 0 Tf 1 0 0 rg) /V /Yes >>"
+            )
+        );
+        assert_eq!(
+            body(5),
+            format!(
+                "<< /W {states} /AS /Off /FT /Btn /T (more) /DA (/ZaDb 0 Tf 1 0 0 rg) /V /Off >>"
+            )
+        );
+
+        // The state of a choice has the name of its value.
+        assert_eq!(
+            body(12),
+            "<< /FT /Btn /Ff 32768 /T (size) /DA (/ZaDb 0 Tf 0 g) /V /extra#20large /Kids [6 0 R 7 0 R] >>"
+        );
+        assert_eq!(
+            body(6),
+            "<< /W /AP << /N << /s 20 0 R /Off 21 0 R >> >> /AS /Off /Parent 12 0 R >>"
+        );
+        assert_eq!(
+            body(7),
+            "<< /W /AP << /N << /extra#20large 20 0 R /Off 21 0 R >> >> /AS /extra#20large /Parent 12 0 R >>"
+        );
+        // `Off` is the state of a box that is not filled in, so a value
+        // cannot have that name: the states are numbered.
+        assert_eq!(
+            body(13),
+            "<< /FT /Btn /Ff 32768 /T (mode) /DA (/ZaDb 0 Tf 0 g) /V /1 /Opt [(On) (Off)] /Kids [8 0 R 9 0 R] >>"
+        );
+        assert_eq!(
+            body(9),
+            "<< /W /AP << /N << /1 20 0 R /Off 21 0 R >> >> /AS /1 /Parent 13 0 R >>"
+        );
+        // A choice that the form section says nothing of.
+        assert_eq!(
+            body(14),
+            "<< /FT /Btn /Ff 32768 /T (none) /DA (/ZaDb 0 Tf 0 g) /V /Off /Kids [10 0 R] >>"
+        );
+    }
+
+    #[test]
+    fn the_words_of_a_value_are_those_that_spell_it() {
+        let word = |text: &str| Item::Text(run(text, &[]));
+        let rect = Item::Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            color: [0, 0, 0],
+        };
+        let after = [
+            rect.clone(),
+            word("Ada"),
+            rect.clone(),
+            word("Lovelace"),
+            word("Ada"),
+            rect,
+        ];
+        // The words after the value are not its words, though they are
+        // where a value that is wider than its field would be.
+        assert_eq!(value_words(&after, "Ada  Lovelace"), [1, 3]);
+        assert_eq!(value_words(&after, " Ada Lovelace Ada"), [1, 3, 4]);
+        assert_eq!(value_words(&after, "Ada"), [1]);
+        // A value that the words do not spell, and no value.
+        assert_eq!(value_words(&after, "Adam"), [] as [usize; 0]);
+        assert_eq!(value_words(&after, ""), [] as [usize; 0]);
+        // Only rectangles stand between the box and the words.
+        let anchor = Item::Anchor {
+            x: 0,
+            y: 0,
+            id: "a".to_string(),
+        };
+        assert_eq!(value_words(&[anchor, word("Ada")], "Ada"), [] as [usize; 0]);
+    }
+
+    #[test]
+    fn a_square_fills_a_check_a_quarter_in_from_its_edges() {
+        let mut objects = Objects::default();
+        assert_eq!(write_mark(&mut objects, 9000, 9000, Some([255, 0, 0])), 1);
+        assert_eq!(write_mark(&mut objects, 9000, 9000, None), 2);
+        let body = |id: usize| String::from_utf8(objects.bodies[id - 1].clone()).unwrap();
+        assert_eq!(
+            body(1),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << >> /Length 31 >>\n\
+             stream\n1 0 0 rg 2.25 2.25 4.5 4.5 re f\nendstream"
+        );
+        assert!(body(2).ends_with("/Length 0 >>\nstream\n\nendstream"));
+    }
+
+    #[test]
+    fn the_value_of_a_field_is_painted_by_the_field_and_not_by_the_page() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/form.pmd");
+        let src = std::fs::read_to_string(path).unwrap();
+        let doc = pmd_parser::parse(&src).unwrap();
+        let layout = crate::layout(&doc).unwrap();
+        let pdf = layout.pdf(&doc).unwrap();
+        let streams: Vec<String> = streams(&pdf)
+            .into_iter()
+            .map(|stream| String::from_utf8_lossy(&stream).into_owned())
+            .collect();
+        let shown = |stream: &&String| stream.starts_with("/Tx BMC\nq\n");
+        let words = |stream: &String| stream.matches("] TJ\n").count();
+        // The four fields of text: two have a value, of three words in all.
+        let fields: Vec<usize> = streams.iter().filter(shown).map(words).collect();
+        assert_eq!(fields, [2, 1, 0, 0]);
+        assert!(streams.iter().filter(shown).all(|s| s.ends_with("Q\nEMC")));
+        // Every other word is on the page, and no word is in both places.
+        let items = layout.pages.iter().flatten();
+        let runs = items.filter(|item| matches!(item, Item::Text(_))).count();
+        let page = streams
+            .iter()
+            .find(|stream| stream.contains("BT\n") && !shown(stream));
+        assert_eq!(words(page.unwrap()), runs - 3);
+        // The square of the check and of the choice that are filled in is
+        // one drawing, which the page does not paint itself.
+        let square = "0.102 0.31 0.545 rg 2.25 2.25 4.5 4.5 re f";
+        assert_eq!(streams.iter().filter(|s| s.as_str() == square).count(), 1);
+        assert!(!page.unwrap().contains("4.5 4.5 re f"));
     }
 
     #[test]

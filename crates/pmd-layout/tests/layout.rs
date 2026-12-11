@@ -326,6 +326,42 @@ fn a_pdf_has_the_links_of_its_pages() {
 }
 
 #[test]
+fn a_pdf_has_the_form_with_its_values() {
+    let src = fs::read_to_string(samples().join("form.pmd")).unwrap();
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    let pdf = laid.pdf(&doc).unwrap();
+    pdf_objects(&pdf);
+    let typed = "/DA (/Helv 10.5 Tf 0.102 0.31 0.545 rg)";
+    let square = "/DA (/ZaDb 0 Tf 0.102 0.31 0.545 rg)";
+    for part in [
+        " /AcroForm << /Fields [".to_string(),
+        "/BaseFont /Helvetica /Encoding /WinAnsiEncoding".to_string(),
+        "/Subtype /Widget /Rect [163.824 613.124 415.824 628.349] /F 4 /P ".to_string(),
+        format!("/FT /Tx /T (full-name) {typed} /V (Ada Lovelace) >>"),
+        // A field with no value says nothing of it.
+        format!("/FT /Tx /T (organisation) {typed} >>"),
+        format!("/AS /Yes /FT /Btn /T (day-1) {square} /V /Yes >>"),
+        format!("/AS /Off /FT /Btn /T (day-2) {square} /V /Off >>"),
+        // The choices of a name are one field with a box for each value.
+        format!("/FT /Btn /Ff 32768 /T (lunch) {square} /V /vegetarian /Kids ["),
+        "/MK << /CA (n) >> /AP << /N << /vegetarian ".to_string(),
+    ] {
+        assert!(find_in(&pdf, &part).is_some(), "{part}");
+    }
+    // The layout section gives the same form.
+    let recorded = pmd_parser::with_layout(&src, Some(&laid.record())).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_layout::paint(&doc).unwrap().pdf(&doc).unwrap(), pdf);
+
+    // A file with no fields has no form.
+    let src = fs::read_to_string(samples().join("invoice.pmd")).unwrap();
+    let doc = pmd_parser::parse(&src).unwrap();
+    let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
+    assert!(find_in(&pdf, "/AcroForm").is_none() && find_in(&pdf, "/Helvetica").is_none());
+}
+
+#[test]
 fn a_pdf_has_the_comments_as_notes() {
     let src = fs::read_to_string(samples().join("report.pmd")).unwrap();
     // One more comment, about the whole document.
