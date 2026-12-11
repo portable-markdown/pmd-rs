@@ -69,13 +69,18 @@ pub(crate) struct Highlight {
     pub below: Units,
 }
 
+/// The primary face of a style: the first face of its `font-family` that
+/// the document has.
+pub(crate) fn primary(style: &Style, fonts: &Fonts) -> Result<usize, Problem> {
+    let primary = fonts.candidates(style).first().copied();
+    primary.ok_or_else(|| fonts.for_char(&[], style, ' ').unwrap_err())
+}
+
 /// How far the text of an inline element with this style reaches above the
 /// baseline and below it. Section 6.8: the ascent and the descent of the
 /// element's primary face.
 pub(crate) fn extent(style: &Style, fonts: &Fonts) -> Result<(Units, Units), Problem> {
-    let primary = fonts.candidates(style).first().copied();
-    let primary =
-        &fonts.faces[primary.ok_or_else(|| fonts.for_char(&[], style, ' ').unwrap_err())?];
+    let primary = &fonts.faces[primary(style, fonts)?];
     Ok((
         scale(primary.ascent, style.font_size, primary.units_per_em),
         scale(primary.descent, style.font_size, primary.units_per_em),

@@ -882,6 +882,10 @@ impl<'a> Flow<'a> {
             height: above + below,
             name: name.to_string(),
             value: option.map(str::to_string),
+            face: text::primary(style, self.fonts)?,
+            size: style.font_size,
+            color: style.color,
+            features: style.features.clone(),
         }];
         let borders = Borders::of(style);
         paint_box(

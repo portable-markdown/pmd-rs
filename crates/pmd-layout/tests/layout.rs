@@ -1678,6 +1678,7 @@ fn fields(layout: &Layout) -> Vec<FieldBox<'_>> {
                 height,
                 name,
                 value,
+                ..
             } => Some((*x, *y, *width, *height, name.as_str(), value.as_deref())),
             _ => None,
         })
@@ -1705,6 +1706,43 @@ fn a_field_is_a_box_on_its_line() {
             .record()
             .contains(&format!("field {x} {y} 126000 15225 full-name\n"))
     );
+}
+
+#[test]
+fn a_field_has_the_font_of_what_is_typed_into_it() {
+    let style = "field { font-size: 9pt; color: #1a4f8b; }\ncheck { color: #cc0000; }";
+    let layout = lay("Name: :field{name=who} and :check{name=ok} yes", style);
+    let items = layout.pages.iter().flatten();
+    let fonts: Vec<_> = items
+        .filter_map(|item| match item {
+            Item::Field {
+                face, size, color, ..
+            } => Some((*face, *size, *color)),
+            _ => None,
+        })
+        .collect();
+    let face = run(&layout, "Name:").face;
+    assert_eq!(
+        fonts,
+        [
+            (face, 9000, [0x1a, 0x4f, 0x8b]),
+            (face, 10_500, [0xcc, 0, 0])
+        ]
+    );
+
+    // The font is in force where the record of the field stands, though the
+    // field shows no text.
+    let record = layout.record();
+    let lines: Vec<&str> = record.lines().collect();
+    let before = |name: &str| {
+        let field = |line: &&str| line.starts_with("field ") && line.ends_with(name);
+        lines[lines.iter().position(field).expect("a field") - 1]
+    };
+    assert_eq!(before("who"), format!("font {face} 9000 1a4f8b"));
+    assert_eq!(before("ok"), format!("font {face} 10500 cc0000"));
+    // One for each of the two fields, and one for the words before, between
+    // and after them.
+    assert_eq!(record.matches("\nfont ").count(), 5);
 }
 
 #[test]

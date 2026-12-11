@@ -51,8 +51,8 @@ pub enum Record<'a> {
         height: i64,
         color: Rgb,
     },
-    /// The font of the `text` records after it, up to the next `font`
-    /// record or the end of the page.
+    /// The font of the `text` and `field` records after it, up to the next
+    /// `font` record or the end of the page.
     Font {
         face: usize,
         size: i64,
@@ -329,8 +329,8 @@ impl<'a> Recorded<'a> {
                 "field" => (|| {
                     let (x, y, width, height) = boxed(&rest)?;
                     let value = match rest.len() {
-                        5 => None,
-                        6 => Some(read_word(rest[5])?),
+                        5 if font => None,
+                        6 if font => Some(read_word(rest[5])?),
                         _ => return None,
                     };
                     Some(Record::Field {
@@ -342,7 +342,9 @@ impl<'a> Recorded<'a> {
                         value,
                     })
                 })()
-                .ok_or_else(|| bad("expected `field <x> <y> <width> <height> <name> [<value>]`"))?,
+                .ok_or_else(|| {
+                    bad("expected `field <x> <y> <width> <height> <name> [<value>]`, after a `font`")
+                })?,
                 "heading" => (|| {
                     let [x, y, heading] = rest.as_slice() else {
                         return None;
@@ -590,6 +592,7 @@ mod tests {
             "anchor 0 0 a b",
             "comment 0 0 0 0 -1",
             "field 0 0 1 1",
+            "field 0 0 1 1 a",
             "field 0 0 1 1 a b c",
             "heading 0 0",
             "heading 0 0 -1",

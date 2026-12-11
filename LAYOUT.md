@@ -250,7 +250,12 @@ A form field is an inline box of a fixed size, like an image. Its size comes fro
 
 A value is text like any other: a character that no face of the field's `font-family` has is an error (`missing-glyph`). A document with fields should therefore embed whole fonts for them, not fonts cut down to the characters of its own text.
 
-The layout gives the box of every field, with its name, so a viewer can put a control over it.
+The layout gives the box of every field, with its name, so a viewer can put a control over it. It also gives the field's font: the primary face of the field's style (section 6.8), its font size, its colour and its font features. That is how text that is typed into the field looks, and the colour is the colour of the square of a `check` or a `choice`. A document with a field and no face for the field's style is an error (`no-font`).
+
+What a field shows comes after its box in the layout, in this order: the background and the borders, and then the value. A viewer that puts a control over a field takes the value away from the page by these rules.
+
+- **Words of a value:** the words of a `field`'s value come after its box, and only rectangles stand between the box and them. Together they spell the value of the form section without its spaces, so a viewer counts them off against the value. They may reach past the box, if the value is wider than its room.
+- **Square:** the square of a `check` or a `choice` is the rectangle after its box that is a quarter of the box's width in from each of its edges.
 
 ## 6. Text
 
@@ -563,12 +568,12 @@ Places are measured from the top left corner of the page, across and down. A bas
 | `face <asset>` | A font face, by the id of its font asset. The faces follow the version, and are numbered from 0 in the order they stand in. |
 | `page <width> <height> <label>` | A page of that size starts. The label is the page's number as section 3.7 writes it. The records up to the next `page` are on this page. |
 | `rect <x> <y> <width> <height> <colour>` | A filled rectangle. Backgrounds, borders, underlines and the highlights of quoted passages are all rectangles. |
-| `font <face> <size> <colour> <features>` | The font of the words that follow on the page: the number of a face, the font size, the colour of the text, and then any number of features. |
+| `font <face> <size> <colour> <features>` | The font of the words and the form fields that follow on the page: the number of a face, the font size, the colour of the text, and then any number of features. |
 | `text <baseline> <x> <word> ...` | Words on one baseline, in the font in force. Each word comes after the place of its left end. |
 | `image <x> <y> <width> <height> <asset>` | An image asset, stretched to fill the rectangle. |
 | `anchor <x> <y> <id>` | The place of the element with that id (section 4.1). Nothing is painted for it. |
 | `comment <x> <y> <width> <height> <n>` | A place where a comment applies (section 6.9). Comments are counted from 0 in the order of the comments section. Nothing is painted for it. |
-| `field <x> <y> <width> <height> <name>` | The box of a form field (section 5.1). The record of a `choice` ends with one more word, the value it stands for. What the field shows, such as its border and its value, is in the records after it. |
+| `field <x> <y> <width> <height> <name>` | The box of a form field (section 5.1), whose font is the font in force. The record of a `choice` ends with one more word, the value it stands for. What the field shows, such as its border and its value, is in the records after it. |
 | `heading <x> <y> <n>` | The place of a heading (section 4.1). Headings are counted from 0 in the order of the body. Nothing is painted for it. |
 | `link <x> <y> <width> <height> <target>` | The part of a link on one line (section 6.10), and where the link leads: `#` and an id of the body, or a URL. Nothing is painted for it. |
 
@@ -600,7 +605,7 @@ A layout has exactly one layout section, so that comparing two of them is compar
 
 - **Faces:** one `face` record for each `@font-face` rule of the style section, in the order of the rules, whether or not a word uses the face.
 - **Pages:** every page in order, each with every item that sections 4 to 8 place on it.
-- **Fonts:** a `font` record stands before the first word of a page, and before every word whose face, size, colour or features are not those of the word before it on the page. There is no other `font` record.
+- **Fonts:** a `font` record stands before the first word or form field of a page, and before every word or form field whose face, size, colour or features are not those of the font in force. There is no other `font` record.
 - **Words:** a word is added to the record before it if that record is a `text` record with the word's baseline and the word needs no `font` record. Otherwise it starts a `text` record.
 - **End:** there is no line after the last record.
 

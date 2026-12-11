@@ -105,6 +105,12 @@ pub enum Item {
         name: String,
         /// For a choice, the value it stands for.
         value: Option<String>,
+        /// The font of the field: how text that is typed into it looks.
+        /// The face is the first of the field's style.
+        face: usize,
+        size: Units,
+        color: Rgb,
+        features: Features,
     },
     /// Where a heading starts: its top corner. `heading` counts the headings
     /// of the body from zero.
@@ -536,14 +542,31 @@ impl Layout {
                         height,
                         name,
                         value,
-                    } => Record::Field {
-                        x: *x,
-                        y: *y,
-                        width: *width,
-                        height: *height,
-                        name: Cow::Borrowed(name),
-                        value: value.as_deref().map(Cow::Borrowed),
-                    },
+                        face,
+                        size,
+                        color,
+                        features,
+                    } => {
+                        // The font in force is the font of the field.
+                        let stated = (*face, *size, *color, features);
+                        if font != Some(stated) {
+                            font = Some(stated);
+                            records.push(Record::Font {
+                                face: *face,
+                                size: *size,
+                                color: *color,
+                                features: features.to_vec(),
+                            });
+                        }
+                        Record::Field {
+                            x: *x,
+                            y: *y,
+                            width: *width,
+                            height: *height,
+                            name: Cow::Borrowed(name),
+                            value: value.as_deref().map(Cow::Borrowed),
+                        }
+                    }
                     Item::Heading { x, y, heading } => Record::Heading {
                         x: *x,
                         y: *y,
@@ -724,14 +747,24 @@ pub fn paint(doc: &Document<'_>) -> Result<Layout, Error> {
                     height,
                     name,
                     value,
-                } => Item::Field {
-                    x,
-                    y,
-                    width,
-                    height,
-                    name: name.into_owned(),
-                    value: value.map(Cow::into_owned),
-                },
+                } => {
+                    // The reader has seen to it that a font comes first.
+                    let Some((face, size, color, features)) = &font else {
+                        continue;
+                    };
+                    Item::Field {
+                        x,
+                        y,
+                        width,
+                        height,
+                        name: name.into_owned(),
+                        value: value.map(Cow::into_owned),
+                        face: *face,
+                        size: *size,
+                        color: *color,
+                        features: features.clone(),
+                    }
+                }
                 Record::Heading { x, y, heading } => Item::Heading { x, y, heading },
                 Record::Link {
                     x,
