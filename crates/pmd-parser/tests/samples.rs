@@ -186,3 +186,27 @@ fn the_headings_of_a_body_are_listed_in_order_wherever_they_are() {
     assert_eq!(pmd_parser::text_of(headings[0].content), "One first");
     assert_eq!(pmd_parser::text_of(headings[3].content), "Four");
 }
+
+#[test]
+fn the_fields_of_a_body_are_listed_in_order_wherever_they_are() {
+    let src = "%PMD-0.1\n%PMD:meta\ntitle: Fields\n%PMD:body\n# Name :field{name=who}\n\n\
+        | Day | Coming |\n|:--|:--|\n| One | :check{name=day-1} |\n\n\
+        > - *:choice{name=size value=s} small* [:choice{name=size value=\"extra large\"}](#top)\n\n\
+        ::: note\n:page{of=top} :field{name=notes}\n:::\n%PMD:end\n";
+    let doc = pmd_parser::parse(src).unwrap();
+    let fields = doc.field_list();
+    let listed: Vec<_> = fields
+        .iter()
+        .map(|field| (field.kind, field.name, field.option))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("field", "who", None),
+            ("check", "day-1", None),
+            ("choice", "size", Some("s")),
+            ("choice", "size", Some("extra large")),
+            ("field", "notes", None),
+        ]
+    );
+}

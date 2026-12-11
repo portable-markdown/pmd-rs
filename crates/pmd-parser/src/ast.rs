@@ -53,6 +53,14 @@ impl Document<'_> {
         found
     }
 
+    /// The form fields of the body, in order, wherever they are. A choice
+    /// is listed once for each value of its name.
+    pub fn field_list(&self) -> Vec<Field<'_>> {
+        let mut found = Vec::new();
+        block_fields(&self.body, &mut found);
+        found
+    }
+
     /// The comments of the comments section, in order. A block of the
     /// section that is not a `comment` directive is left out.
     pub fn comment_list(&self) -> Vec<Comment<'_>> {
@@ -109,6 +117,68 @@ fn headings<'d>(blocks: &'d [Block], found: &mut Vec<Heading<'d>>) {
             }
             BlockKind::List { items, .. } => {
                 items.iter().for_each(|item| headings(item, found));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One form field of the body, as its directive gives it. Nothing here is
+/// checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Field<'d> {
+    /// The name of its directive: `field`, `check` or `choice`.
+    pub kind: &'d str,
+    pub name: &'d str,
+    /// For a choice, the value it stands for.
+    pub option: Option<&'d str>,
+}
+
+/// Adds the form fields of the blocks, and of the blocks inside them, in order.
+fn block_fields<'d>(blocks: &'d [Block], found: &mut Vec<Field<'d>>) {
+    for block in blocks {
+        match &block.kind {
+            BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
+                inline_fields(content, found);
+            }
+            BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+                block_fields(children, found);
+            }
+            BlockKind::List { items, .. } => {
+                items.iter().for_each(|item| block_fields(item, found));
+            }
+            BlockKind::Table { head, rows, .. } => {
+                let cells = head.iter().chain(rows).flat_map(|row| &row.cells);
+                cells.for_each(|cell| inline_fields(&cell.content, found));
+            }
+            BlockKind::Code { .. } | BlockKind::Rule => {}
+        }
+    }
+}
+
+fn inline_fields<'d>(inlines: &'d [Inline], found: &mut Vec<Field<'d>>) {
+    for inline in inlines {
+        match inline {
+            Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
+                inline_fields(content, found);
+            }
+            Inline::Directive {
+                name,
+                attrs,
+                content,
+            } => {
+                let pair = |key: &str| {
+                    let found = attrs.pairs.iter().find(|(k, _)| k == key);
+                    found.map(|(_, value)| value.as_str())
+                };
+                match (name.as_str(), pair("name")) {
+                    ("field" | "check" | "choice", Some(field)) => found.push(Field {
+                        kind: name,
+                        name: field,
+                        option: pair("value").filter(|_| name == "choice"),
+                    }),
+                    _ => inline_fields(content, found),
+                }
             }
             _ => {}
         }
