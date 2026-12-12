@@ -1,0 +1,9 @@
+[package]
+name = "pmd-compile"
+description = "Compiler from Markdown to the Portable Markdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pmd-parser = { path = "../pmd-parser" }
