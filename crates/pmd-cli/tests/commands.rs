@@ -145,3 +145,30 @@ fn a_recorded_layout_is_recorded_again() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn pdf_says_whether_the_file_is_pdf_ua() {
+    let dir = scratch("pdf");
+    let (source, out) = (dir.join("source.pmd"), dir.join("out.pdf"));
+    let (source, out) = (source.to_str().unwrap(), out.to_str().unwrap());
+    let form = format!("{}/../../spec/samples/form.pmd", env!("CARGO_MANIFEST_DIR"));
+    let pdf = pmd(&["pdf", &form, out]);
+    assert!(pdf.status.success(), "{}", said(&pdf));
+    assert!(said(&pdf).ends_with(" bytes, PDF/UA-1\n"), "{}", said(&pdf));
+    assert!(fs::read(out).unwrap().starts_with(b"%PDF-1.7\n"));
+
+    // A document with no language has its PDF all the same, and is told
+    // what the PDF lacks.
+    fs::write(source, sample("form.pmd").replacen("\nlang: en\n", "\n", 1)).unwrap();
+    let pdf = pmd(&["pdf", source, out]);
+    assert!(pdf.status.success(), "{}", said(&pdf));
+    let said = said(&pdf);
+    assert!(!said.contains(", PDF/UA-1"), "{said}");
+    assert!(said.contains("not PDF/UA-1, for want of:\n"), "{said}");
+    assert!(
+        said.ends_with(":0: the meta section has no `lang` [no-lang]\n"),
+        "{said}"
+    );
+    assert!(fs::read(out).unwrap().starts_with(b"%PDF-1.7\n"));
+    fs::remove_dir_all(dir).unwrap();
+}

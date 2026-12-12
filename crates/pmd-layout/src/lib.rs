@@ -17,6 +17,7 @@ mod subset;
 mod svg;
 mod tags;
 mod text;
+mod ua;
 
 use std::borrow::Cow;
 use std::collections::HashMap;

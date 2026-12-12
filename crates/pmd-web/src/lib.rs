@@ -86,7 +86,8 @@ impl Viewer {
     /// its pages: whether it is valid, with every problem found; its title
     /// and language; how many pages it has and how large they are; the
     /// label of each page; how many fonts it embeds; the place of every
-    /// id; and its headings with their places.
+    /// id; its headings with their places; and what keeps its PDF from
+    /// being PDF/UA, which is nothing if the list is empty.
     pub fn open(&mut self, source: String) -> String {
         *self = Viewer {
             source,
@@ -116,6 +117,15 @@ impl Viewer {
             match pages(doc) {
                 Ok(layout) => {
                     describe(&mut out, &layout, doc);
+                    // What keeps the PDF of the pages from being PDF/UA.
+                    out.push_str("\"pdfua\":[");
+                    for (index, lack) in layout.pdf_ua(doc).iter().enumerate() {
+                        if index > 0 {
+                            out.push(',');
+                        }
+                        problem(&mut out, lack, true);
+                    }
+                    out.push_str("],");
                     let warnings = layout.warnings.iter().cloned();
                     problems.extend(warnings.map(|warning| (warning, true)));
                     self.layout = Some(layout);
@@ -352,7 +362,8 @@ mod tests {
             // The headings are in the order of the body.
             "\"outline\":[[1,\"Q3 2026 revenue report\",0,",
             "[2,\"Results\",0,",
-            "\"valid\":true,\"problems\":[]}",
+            // The PDF of the report lacks nothing to be PDF/UA.
+            "\"pdfua\":[],\"valid\":true,\"problems\":[]}",
         ] {
             assert!(info.contains(part), "{part}\n{info}");
         }

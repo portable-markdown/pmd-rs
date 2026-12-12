@@ -159,8 +159,8 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
     // its content and its one link, five objects for each of three fonts,
     // and the outline with its three headings. Then the tree of the
     // document: its root, its 71 elements, and the way from the content of
-    // the page to them.
-    assert_eq!(pdf_objects(&pdf), 4 + 3 + 3 * 5 + 4 + 73);
+    // the page to them. Last, what the meta section says, as XMP.
+    assert_eq!(pdf_objects(&pdf), 4 + 3 + 3 * 5 + 4 + 73 + 1);
     for part in [
         "/Type /Pages /Count 1 ",
         "/MediaBox [0 0 595.276 841.89]",
@@ -185,6 +185,12 @@ fn a_pdf_holds_the_pages_with_their_fonts_and_what_the_meta_section_says() {
         // The link at the foot of the page leads to its top.
         "/Subtype /Link /Rect [",
         "/Dest (top) /Contents (order confirmation) /StructParent 1 >>",
+        // The meta section again, where a program of today looks for it.
+        "<< /Type /Metadata /Subtype /XML /Length ",
+        "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Invoice 2026-0412</rdf:li></rdf:Alt></dc:title>",
+        "<dc:creator><rdf:Seq><rdf:li>Northwind Paper Ltd</rdf:li></rdf:Seq></dc:creator>",
+        "<dc:language><rdf:Bag><rdf:li>en</rdf:li></rdf:Bag></dc:language>",
+        "<xmp:CreateDate>2026-12-01</xmp:CreateDate>",
     ] {
         assert!(find_in(&pdf, part).is_some(), "{part}");
     }
@@ -429,6 +435,117 @@ fn a_pdf_says_what_its_content_is() {
         assert!(find_in(&plain, part).is_none(), "{part}");
     }
     assert!(plain.len() < pdf.len());
+}
+
+/// The report sample with `to` in place of the line that starts with
+/// `from`, or without that line.
+fn report_with(from: &str, to: Option<&str>) -> String {
+    let src = fs::read_to_string(samples().join("report.pmd")).unwrap();
+    let mut lines = Vec::new();
+    for line in src.lines() {
+        match (line.starts_with(from), to) {
+            (false, _) => lines.push(line),
+            (true, Some(to)) => lines.push(to),
+            (true, None) => {}
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn a_pdf_says_that_it_is_pdf_ua_if_its_document_gives_what_that_asks() {
+    const MARK: &str = "<pdfuaid:part>1</pdfuaid:part>";
+    // The report has a title, a language and headings whose levels follow
+    // one another.
+    let src = fs::read_to_string(samples().join("report.pmd")).unwrap();
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    assert_eq!(laid.pdf_ua(&doc), []);
+    let pdf = laid.pdf(&doc).unwrap();
+    for part in [
+        " /Metadata ",
+        "xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"",
+        MARK,
+    ] {
+        assert!(find_in(&pdf, part).is_some(), "{part}");
+    }
+
+    // Without a language, the PDF is the same but for what it says of
+    // itself. It still has its tree.
+    let src = report_with("lang: ", None);
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    let lacks: Vec<&str> = laid.pdf_ua(&doc).iter().map(|lack| lack.code).collect();
+    assert_eq!(lacks, ["no-lang"]);
+    let plain = laid.pdf(&doc).unwrap();
+    assert!(find_in(&plain, MARK).is_none());
+    assert!(find_in(&plain, "<dc:title>").is_some());
+    assert!(find_in(&plain, "/StructTreeRoot").is_some());
+
+    // A heading that skips a level keeps the mark away as well.
+    let src = report_with("## Results", Some("#### Results {#results}"));
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    let lacks: Vec<(usize, &str)> = laid.pdf_ua(&doc).iter().map(|l| (l.line, l.code)).collect();
+    assert_eq!(lacks, [(14, "heading-gap")]);
+    assert!(find_in(&laid.pdf(&doc).unwrap(), MARK).is_none());
+
+    // So does a layout section that does not say which part of the body
+    // its words are of, for the PDF then has no tree.
+    let src = fs::read_to_string(samples().join("report.pmd")).unwrap();
+    let doc = pmd_parser::parse(&src).unwrap();
+    let record = layout(&doc).unwrap().record();
+    let of_part = |line: &&str| line.starts_with("block ") || line.starts_with("marker ");
+    let bare: Vec<&str> = record.lines().filter(|line| !of_part(line)).collect();
+    let recorded = pmd_parser::with_layout(&src, Some(&bare.join("\n"))).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    let painted = pmd_layout::paint(&doc).unwrap();
+    let lacks: Vec<&str> = painted.pdf_ua(&doc).iter().map(|lack| lack.code).collect();
+    assert_eq!(lacks, ["no-parts"]);
+    assert!(find_in(&painted.pdf(&doc).unwrap(), MARK).is_none());
+}
+
+#[test]
+fn what_the_meta_section_says_is_xml_in_the_packet() {
+    let src = report_with(
+        "title: ",
+        Some("title: Profit & loss <draft>, \u{e9}t\u{e9}"),
+    );
+    let doc = pmd_parser::parse(&src).unwrap();
+    let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
+    let title =
+        "<rdf:li xml:lang=\"x-default\">Profit &amp; loss &lt;draft&gt;, \u{e9}t\u{e9}</rdf:li>";
+    assert!(find_in(&pdf, title).is_some());
+    // The two authors are two of a list, in the order of the file.
+    let authors = "<dc:creator><rdf:Seq><rdf:li>Jane Doe</rdf:li><rdf:li>Sam Lee</rdf:li></rdf:Seq></dc:creator>";
+    assert!(find_in(&pdf, authors).is_some());
+}
+
+/// Every sample passes the checks of veraPDF for PDF/UA-1, which are the
+/// checks that a program can make. It needs veraPDF (https://verapdf.org):
+/// `VERAPDF=/path/to/verapdf cargo test -p pmd-layout -- --ignored`.
+#[test]
+#[ignore = "needs veraPDF: set VERAPDF to the program"]
+fn the_samples_pass_verapdf_for_pdf_ua_1() {
+    let verapdf = env::var("VERAPDF").expect("VERAPDF is the veraPDF program");
+    let dir = env::temp_dir().join(format!("pmd-ua-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["article", "report", "invoice", "form"] {
+        let src = fs::read_to_string(samples().join(format!("{name}.pmd"))).unwrap();
+        let doc = pmd_parser::parse(&src).unwrap();
+        let laid = layout(&doc).unwrap();
+        assert_eq!(laid.pdf_ua(&doc), [], "{name}");
+        let path = dir.join(format!("{name}.pdf"));
+        fs::write(&path, laid.pdf(&doc).unwrap()).unwrap();
+        let run = std::process::Command::new(&verapdf)
+            .args(["--flavour", "ua1", "--format", "text"])
+            .arg(&path)
+            .output()
+            .expect("veraPDF runs");
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(said.starts_with("PASS "), "{name}: {said}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

@@ -34,7 +34,7 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 | `json` | Prints the document's structure as JSON. |
 | `layout` | Prints the layout section that the document's layout gives. |
 | `record` | Writes the file to `<output>` with its layout in the layout section. |
-| `pdf` | Writes the pages as the PDF file `<output>`. |
+| `pdf` | Writes the pages as the PDF file `<output>`. The PDF is tagged. It says that it is PDF/UA-1 (ISO 14289-1) if the document has a title, a language and headings whose levels follow one another, and the command says what is missing if not. |
 | `svg` | Writes each page as an SVG file into the directory `<output>`. |
 | `recalc` | Writes the file to `<output>` with every cell that a formula is about holding what the formula gives. |
 | `fill` | Writes the file to `<output>` with each form field `<name>` holding `<value>`: `pmd fill form.pmd filled.pmd email=ada@example.org day-1=yes`. `<name>=` empties a field. |
@@ -57,6 +57,8 @@ The repository of the same name, [`pmd-web`](https://github.com/portable-markdow
 ```
 cargo test
 ```
+
+One test is not run with the others, because it needs [veraPDF](https://verapdf.org): it checks that the PDF of each sample passes the checks for PDF/UA-1 that a program can make. Run it with `VERAPDF=/path/to/verapdf cargo test -p pmd-layout -- --ignored`.
 
 The layout of each sample is recorded in `crates/pmd-layout/tests/recorded`. After a deliberate change to the layout rules, record them again with `PMD_BLESS=1 cargo test -p pmd-layout recorded_layout`.
 
