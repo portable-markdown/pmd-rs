@@ -297,6 +297,10 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
         body("text\n\n```\n%PMD:end\n\\%PMD:end\n```"),
         "text\n\n```\n\\%PMD:end\n\\\\%PMD:end\n```"
     );
+    // A code span in a table cell holds a pipe.
+    let markdown = "| a |\n|---|\n| `b\\|c` |";
+    assert_eq!(body(markdown), markdown);
+    assert!(notes(markdown).is_empty());
 }
 
 #[test]
@@ -306,12 +310,14 @@ fn what_pmd_cannot_say_is_an_error_at_its_line() {
         nested.to_string(),
         "3: emphasis is nested in a way that asterisks cannot say"
     );
-    // A code span with a pipe in a table is the one thing that is changed.
-    let markdown = "| a |\n|---|\n| `b\\|c` |";
-    assert_eq!(body(markdown), "| a |\n|---|\n| b\\|c |");
+    // A code span with a backslash before a pipe in a table is the one
+    // thing that is changed: the cell would read the backslash as the
+    // pipe's own.
+    let markdown = "| a |\n|---|\n| `b\\\\|c` |";
+    assert_eq!(body(markdown), "| a |\n|---|\n| b\\\\\\|c |");
     assert_eq!(
         notes(markdown),
-        ["3: a code span with `|` in a table cell is written as text"]
+        ["3: a code span with `\\|` in a table cell is written as text"]
     );
 }
 

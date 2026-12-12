@@ -434,15 +434,13 @@ impl Dice {
     }
 }
 
-/// Whether the tree holds what the text of a body cannot say: a code span
-/// with a pipe in a table cell.
+/// Whether the tree holds what the text of a body cannot say: in a table
+/// cell, a code span with a backslash and then a pipe. The pipe is written
+/// with a backslash of its own, and the ones before it are read in pairs.
 fn beyond_words(blocks: &[Block]) -> bool {
     fn piped(inlines: &[Inline]) -> bool {
-        // A pipe after a backslash does not end the cell, and the code span
-        // then holds both.
-        let ends_cell = |text: &str| text.replace("\\\\", "").replace("\\|", "").contains('|');
         inlines.iter().any(|inline| match inline {
-            Inline::Code(text) => ends_cell(text),
+            Inline::Code(text) => text.replace("\\\\", "").contains("\\|"),
             Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
                 piped(content)
             }
@@ -518,9 +516,11 @@ fn what_the_text_cannot_say_is_refused_with_its_cause() {
             },
         }
     };
-    let error = body(&[table("a|b")]).unwrap_err();
+    // In a cell a pipe has a backslash before it, in a code span too, and
+    // the backslashes before that one are read in pairs.
+    assert_eq!(body(&[table("a|b")]).unwrap(), "| `a\\|b` |\n|---|");
+    assert_eq!(body(&[table("a\\\\|b")]).unwrap(), "| `a\\\\\\|b` |\n|---|");
+    let error = body(&[table("a\\|b")]).unwrap_err();
     assert_eq!(error.line, 7);
     assert!(error.reason.contains("code span"), "{}", error.reason);
-    // After a backslash the pipe does not end the cell, and the span holds both.
-    assert_eq!(body(&[table("a\\|b")]).unwrap(), "| `a\\|b` |\n|---|");
 }

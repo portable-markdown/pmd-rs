@@ -468,7 +468,8 @@ fn delimiter_row(t: &str) -> Option<Vec<Align>> {
 }
 
 fn cell(text: &str) -> Cell {
-    let content = parse_inlines(text);
+    let mut content = parse_inlines(text);
+    pipes_in_code(&mut content);
     let plain = match content.as_slice() {
         [] => true,
         [Inline::Text(read)] => read == text,
@@ -478,6 +479,22 @@ fn cell(text: &str) -> Cell {
         content,
         plain,
         join: None,
+    }
+}
+
+/// In a cell, `\|` is a pipe in a code span too. The row was split at the
+/// pipes with no backslash before them, so a code span has no other way to
+/// hold one.
+fn pipes_in_code(content: &mut [Inline]) {
+    for inline in content {
+        match inline {
+            Inline::Code(code) => *code = code.replace("\\|", "|"),
+            Inline::Emph(content)
+            | Inline::Strong(content)
+            | Inline::Link { content, .. }
+            | Inline::Directive { content, .. } => pipes_in_code(content),
+            _ => {}
+        }
     }
 }
 
@@ -750,6 +767,36 @@ mod tests {
         assert_eq!(texts, [Some("1"), None, None, Some("")]);
         assert_eq!(blocks[1], para("text"));
         assert_eq!(kinds("| just text"), [para("| just text")]);
+    }
+
+    #[test]
+    fn a_code_span_in_a_cell_holds_a_pipe() {
+        let cells = |src: &str| match kinds(src).remove(0) {
+            BlockKind::Table { rows, .. } => rows[0]
+                .cells
+                .iter()
+                .map(|cell| cell.content.clone())
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let code = |s: &str| Inline::Code(s.to_string());
+        assert_eq!(
+            cells("| a | b |\n|--|--|\n| `x \\| y` | *`\\|\\|`* \\| |"),
+            [
+                vec![code("x | y")],
+                vec![Inline::Emph(vec![code("||")]), t(" |")]
+            ]
+        );
+        // One backslash goes with each pipe, and the others stay.
+        assert_eq!(
+            cells("| a |\n|--|\n| `\\\\\\|` `\\n` |"),
+            [vec![code("\\\\|"), t(" "), code("\\n")]]
+        );
+        // Outside a table a backslash in a code span is part of the code.
+        assert_eq!(
+            kinds("`a\\|b`"),
+            [BlockKind::Paragraph(vec![code("a\\|b")])]
+        );
     }
 
     #[test]

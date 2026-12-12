@@ -558,12 +558,10 @@ impl Targets<'_, '_> {
                     attrs,
                     content: self.inlines(content, line, cell)?,
                 }),
-                // A pipe ends the cell, also in a code span, unless a
-                // backslash is before it, and the span would hold that too.
-                Inline::Code(text)
-                    if cell && text.replace("\\\\", "").replace("\\|", "").contains('|') =>
-                {
-                    let note = "a code span with `|` in a table cell is written as text";
+                // In a cell a pipe in a code span is written `\|`, so the
+                // span cannot hold a backslash and then a pipe.
+                Inline::Code(text) if cell && text.replace("\\\\", "").contains("\\|") => {
+                    let note = "a code span with `\\|` in a table cell is written as text";
                     self.note(line, note.to_string());
                     out.push(Inline::Text(text));
                 }

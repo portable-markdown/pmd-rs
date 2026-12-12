@@ -133,9 +133,10 @@ fn reason(block: &Block) -> String {
                 }
         })
     }
-    // A pipe after a backslash does not end the cell, and is read with it.
+    // In a cell, a pipe in a code span has a backslash of its own, and
+    // the backslashes before that one are read in pairs.
     let piped = |inline: &Inline| match inline {
-        Inline::Code(text) => text.replace("\\\\", "").replace("\\|", "").contains('|'),
+        Inline::Code(text) => text.replace("\\\\", "").contains("\\|"),
         _ => false,
     };
     let emphasis = |inline: &Inline| matches!(inline, Inline::Emph(_) | Inline::Strong(_));
@@ -150,7 +151,7 @@ fn reason(block: &Block) -> String {
         nest |= any(inlines, &nested);
     });
     if pipe {
-        "a code span in a table cell holds `|`, which ends the cell".to_string()
+        "a code span in a table cell holds `\\|`, which a cell reads as a pipe alone".to_string()
     } else if nest {
         "emphasis is nested in a way that asterisks cannot say".to_string()
     } else {
@@ -373,6 +374,7 @@ fn run(out: &mut String, inlines: &[Inline], place: Place) {
                 run(out, content, place);
                 out.push_str("**");
             }
+            Inline::Code(text) if place.cell => code(out, &text.replace('|', "\\|")),
             Inline::Code(text) => code(out, text),
             Inline::Link { target, content } => {
                 out.push('[');
