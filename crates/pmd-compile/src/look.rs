@@ -199,8 +199,11 @@ pub(crate) fn given(
         }
     }
     out.push_str(rest);
-    if out.lines().any(|line| line.starts_with("%PMD:")) {
-        return Err("a line of the style sheet starts with `%PMD:`".to_string());
-    }
-    Ok(out.trim_matches('\n').to_string())
+    // A line that starts as a section marker does is moved in by a space,
+    // which says nothing in a style sheet.
+    let lines = out.trim_matches('\n').split('\n').map(|line| {
+        let space = if line.starts_with("%PMD:") { " " } else { "" };
+        format!("{space}{line}")
+    });
+    Ok(lines.collect::<Vec<_>>().join("\n"))
 }

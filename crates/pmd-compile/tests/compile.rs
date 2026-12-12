@@ -9,6 +9,9 @@ fn load(origin: Origin, path: &str) -> Result<Vec<u8>, String> {
     let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/fonts");
     match (origin, path) {
         (Origin::Markdown, "chart.svg" | "img/my chart.svg") => Ok(CHART.as_bytes().to_vec()),
+        (Origin::Markdown, "marker.svg") => Ok(CHART
+            .replace("</svg>", "<!--\n%PMD:end\n-->\n</svg>")
+            .into_bytes()),
         (Origin::Markdown, "dot.png") => Ok(b"\x89PNG\r\n\x1a\n".to_vec()),
         (Origin::Markdown, "notes.txt") => Ok(b"notes".to_vec()),
         (Origin::Style, path) => {
@@ -336,6 +339,19 @@ fn what_pmd_cannot_say_is_an_error_at_its_line() {
         notes(markdown),
         ["3: a code span with `\\|` in a table cell is written as text"]
     );
+}
+
+#[test]
+fn a_line_that_starts_as_a_marker_does_is_kept_out_of_the_text() {
+    // An image that is text is embedded as bytes.
+    let file = compiled("![x](marker.svg)").text;
+    assert!(file.contains("%PMD:asset marker image/svg+xml base64\n"));
+    assert_eq!(pages(&file), 1);
+    // A style sheet has the line moved in.
+    let style = "body { font-family: \"Body\"; }\n@font-face { font-family: \"Body\"; src: url(serif-regular.ttf); font-weight: 400; font-style: normal; }\n/*\n%PMD:end\n*/";
+    let file = compiled_with("Text.", Some(style)).unwrap().text;
+    assert!(section(&file, "style").ends_with("/*\n %PMD:end\n*/"));
+    assert_eq!(pages(&file), 1);
 }
 
 #[test]

@@ -139,12 +139,15 @@ impl Assets {
             .filter(|media_type| media_type.starts_with(family))
             .ok_or_else(|| format!("`{path}` is not {wanted}"))?;
         let data = if media_type == "image/svg+xml" {
-            let text = String::from_utf8(bytes).map_err(|_| format!("`{path}` is not UTF-8"))?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| format!("`{path}` is not UTF-8"))?;
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            // A line that starts as a section marker does cannot stand in
+            // the file as text.
             if text.lines().any(|line| line.starts_with("%PMD:")) {
-                return Err(format!("a line of `{path}` starts with `%PMD:`"));
+                Err(bytes)
+            } else {
+                Ok(text.trim_end_matches('\n').to_string())
             }
-            Ok(text.trim_end_matches('\n').to_string())
         } else {
             Err(bytes)
         };
