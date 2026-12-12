@@ -330,6 +330,10 @@ fn what_pmd_cannot_say_is_an_error_at_its_line() {
         nested.to_string(),
         "3: emphasis is nested in a way that asterisks cannot say"
     );
+    let deep = format!("text\n\n{}a", "> ".repeat(33));
+    let deep = compiled_with(&deep, None).unwrap_err();
+    assert_eq!(deep.line, Some(3));
+    assert!(deep.text.ends_with("[too-deep]"), "{deep}");
     // A code span with a backslash before a pipe in a table is the one
     // thing that is changed: the cell would read the backslash as the
     // pipe's own.

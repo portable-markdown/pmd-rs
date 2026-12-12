@@ -28,8 +28,8 @@ pub fn body(blocks: &[Block]) -> Result<String, Unwritable> {
     for (index, block) in blocks.iter().enumerate() {
         let one = std::slice::from_ref(block);
         let text = blocks_of(one, false).join("\n");
-        if !reads_as(&text, one) {
-            return Err(refused(block, reason(block)));
+        if let Err(invalid) = reading(&text, one) {
+            return Err(refused(block, reason(block, invalid)));
         }
         // Two lists of one kind with a blank line between them are one list.
         if let Some(before) = texts.last()
@@ -52,8 +52,19 @@ pub fn body(blocks: &[Block]) -> Result<String, Unwritable> {
 
 /// Whether `text`, as the body of a file, is read as `blocks`.
 fn reads_as(text: &str, blocks: &[Block]) -> bool {
+    reading(text, blocks).is_ok()
+}
+
+/// Reads `text` as the body of a file. It fails if that gives other blocks
+/// than `blocks`, and with what the parser says if the text is not valid.
+fn reading(text: &str, blocks: &[Block]) -> Result<(), Option<pmd_parser::Error>> {
     let file = format!("%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n{text}\n%PMD:end\n");
-    pmd_parser::parse(&file).is_ok_and(|read| bare(&read.body) == bare(blocks))
+    let read = pmd_parser::parse(&file).map_err(Some)?;
+    if bare(&read.body) == bare(blocks) {
+        Ok(())
+    } else {
+        Err(None)
+    }
 }
 
 /// The blocks without what the text does not say: the line of each block,
@@ -99,8 +110,9 @@ pub fn bare(blocks: &[Block]) -> Vec<Block> {
     blocks.iter().map(block).collect()
 }
 
-/// Why a block was not read back, for the causes that are known.
-fn reason(block: &Block) -> String {
+/// Why a block was not read back: one of the causes that are known, or
+/// what the parser said of its text.
+fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
     /// Calls `found` with each run of inlines of the blocks, and with
     /// whether the run is in a table cell.
     fn runs(blocks: &[Block], found: &mut dyn FnMut(&[Inline], bool)) {
@@ -154,6 +166,11 @@ fn reason(block: &Block) -> String {
         "a code span in a table cell holds `\\|`, which a cell reads as a pipe alone".to_string()
     } else if nest {
         "emphasis is nested in a way that asterisks cannot say".to_string()
+    } else if let Some(invalid) = invalid {
+        format!(
+            "its text would not be valid PMD: {} [{}]",
+            invalid.message, invalid.code
+        )
     } else {
         "the block holds something that PMD 0.1 has no way to write".to_string()
     }

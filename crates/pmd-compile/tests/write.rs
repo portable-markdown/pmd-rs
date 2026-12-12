@@ -549,4 +549,12 @@ fn what_the_text_cannot_say_is_refused_with_its_cause() {
     let error = body(&[table("a\\|b")]).unwrap_err();
     assert_eq!(error.line, 7);
     assert!(error.reason.contains("code span"), "{}", error.reason);
+
+    // What the parser says of the text is the cause, where no other is known.
+    let mut deep = paragraph(vec![text("a")]);
+    for _ in 0..33 {
+        deep = block(BlockKind::Quote(vec![deep]));
+    }
+    let error = body(&[deep]).unwrap_err();
+    assert!(error.reason.ends_with("[too-deep]"), "{}", error.reason);
 }
