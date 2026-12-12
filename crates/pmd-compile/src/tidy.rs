@@ -7,6 +7,8 @@
 
 use pmd_parser::{Block, BlockKind, Cell, Inline, TableRow};
 
+use crate::write;
+
 /// The greatest number that starts an item of an ordered list.
 const LAST_NUMBER: u64 = 999_999_999;
 
@@ -15,6 +17,9 @@ const LAST_NUMBER: u64 = 999_999_999;
 /// - **Emphasis:** emphasis inside emphasis of its own kind is that
 ///   emphasis, two stretches of one kind that touch are one stretch, and a
 ///   space or a line break at either end of a stretch is outside it.
+///   Where asterisks cannot say that one kind is inside the other, each
+///   stretch is written on its own: emphasis that holds `**a**b**c**`
+///   is `a` in both kinds, `b` in emphasis and `c` in both.
 /// - **Lines:** no space stands at the start or the end of a line, and a
 ///   heading or a cell is on one line: a line break in it is a space.
 /// - **Code:** a code span is on one line, and two that touch are one.
@@ -124,6 +129,134 @@ fn line_of(content: Vec<Inline>) -> Vec<Inline> {
 }
 
 fn inlines(content: Vec<Inline>, one_line: bool) -> Vec<Inline> {
+    let settled = settled(content, one_line);
+    if !nested(&settled) || written(&settled) {
+        return settled;
+    }
+    // Only the stretches that are not read back on their own, if that is
+    // enough, and all of them if it is not.
+    let mut some = Vec::new();
+    for inline in &settled {
+        let one = std::slice::from_ref(inline);
+        if nested(one) && !written(one) {
+            apart(one.to_vec())
+                .into_iter()
+                .for_each(|inline| join(&mut some, inline));
+        } else {
+            join(&mut some, inline.clone());
+        }
+    }
+    if written(&some) {
+        return some;
+    }
+    let all = apart(settled.clone());
+    if written(&all) { all } else { settled }
+}
+
+/// Adds an inline, as [`push`] does but for emphasis: two stretches that
+/// touch stay two.
+fn join(out: &mut Vec<Inline>, inline: Inline) {
+    match (out.last_mut(), inline) {
+        (Some(Inline::Text(held)), Inline::Text(text)) => held.push_str(&text),
+        (_, inline) => out.push(inline),
+    }
+}
+
+/// Whether the inlines hold emphasis inside emphasis.
+fn nested(content: &[Inline]) -> bool {
+    fn any(content: &[Inline], within: bool) -> bool {
+        content.iter().any(|inline| match inline {
+            Inline::Emph(content) | Inline::Strong(content) => within || any(content, true),
+            Inline::Link { content, .. } | Inline::Directive { content, .. } => {
+                any(content, within)
+            }
+            _ => false,
+        })
+    }
+    any(content, false)
+}
+
+/// Whether a paragraph of the inlines is read back as it is written.
+fn written(content: &[Inline]) -> bool {
+    let paragraph = Block {
+        line: 0,
+        kind: BlockKind::Paragraph(content.to_vec()),
+    };
+    write::body(&[paragraph]).is_ok()
+}
+
+/// The inlines with no emphasis inside emphasis: what was inside both kinds
+/// is strong text in emphasis of its own, next to what was inside one.
+fn apart(content: Vec<Inline>) -> Vec<Inline> {
+    /// Adds what `content` holds to the stretches, each with the emphasis
+    /// it is in.
+    fn stretches(content: Vec<Inline>, within: Within, out: &mut Vec<(Within, Vec<Inline>)>) {
+        for inline in content {
+            let (inline, within) = match inline {
+                Inline::Emph(content) => {
+                    let within = Within {
+                        emph: true,
+                        ..within
+                    };
+                    stretches(content, within, out);
+                    continue;
+                }
+                Inline::Strong(content) => {
+                    let within = Within {
+                        strong: true,
+                        ..within
+                    };
+                    stretches(content, within, out);
+                    continue;
+                }
+                Inline::Link { target, content } => {
+                    let content = apart(content);
+                    (Inline::Link { target, content }, within)
+                }
+                Inline::Directive {
+                    name,
+                    attrs,
+                    content,
+                } => {
+                    let content = apart(content);
+                    let directive = Inline::Directive {
+                        name,
+                        attrs,
+                        content,
+                    };
+                    (directive, within)
+                }
+                // A line break is in no emphasis.
+                Inline::SoftBreak | Inline::HardBreak => (inline, Within::default()),
+                other => (other, within),
+            };
+            match out.last_mut() {
+                Some((held, stretch)) if *held == within => push(stretch, inline),
+                _ => out.push((within, vec![inline])),
+            }
+        }
+    }
+    let mut found = Vec::new();
+    stretches(content, Within::default(), &mut found);
+    let mut out: Vec<Inline> = Vec::new();
+    for (within, stretch) in found {
+        let mut wrapped = Vec::new();
+        match (within.emph, within.strong) {
+            (false, false) => wrapped = stretch,
+            (true, false) => wrap(&mut wrapped, stretch, Inline::Emph),
+            (false, true) => wrap(&mut wrapped, stretch, Inline::Strong),
+            (true, true) => wrap(&mut wrapped, stretch, |content| {
+                Inline::Emph(vec![Inline::Strong(content)])
+            }),
+        }
+        wrapped
+            .into_iter()
+            .for_each(|inline| join(&mut out, inline));
+    }
+    out
+}
+
+fn settled(content: Vec<Inline>, one_line: bool) -> Vec<Inline> {
     let mut settled = settle(content, one_line, Within::default());
     trim_starts(&mut settled, &mut true);
     trim_ends(&mut settled, &mut true);
@@ -139,7 +272,7 @@ fn inlines(content: Vec<Inline>, one_line: bool) -> Vec<Inline> {
 }
 
 /// The kinds of emphasis that the inlines being settled are inside.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Within {
     emph: bool,
     strong: bool,

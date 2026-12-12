@@ -250,6 +250,30 @@ fn tidying_makes_a_tree_that_can_be_written() {
             "*a bc*",
         ),
         (vec![strong(vec![emph(vec![text("a")])])], "***a***"),
+        // Strong text that touches both ends of emphasis is beside it.
+        (
+            vec![emph(vec![
+                strong(vec![text("a")]),
+                text("b "),
+                strong(vec![text("c")]),
+                text("d"),
+                strong(vec![text("e")]),
+            ])],
+            "***a****b* ***c****d****e***",
+        ),
+        // Only where it has to be.
+        (
+            vec![
+                emph(vec![text("a"), strong(vec![text("b")])]),
+                text(" "),
+                emph(vec![
+                    strong(vec![text("c")]),
+                    text("d"),
+                    strong(vec![text("e")]),
+                ]),
+            ],
+            "*a**b*** ***c****d****e***",
+        ),
         // Two code spans that touch are one.
         (
             vec![Inline::Code("a".to_string()), Inline::Code("b".to_string())],
@@ -342,11 +366,8 @@ impl Dice {
         attrs
     }
 
-    /// Inlines, nested at most `depth` deep. `within` says that they are
-    /// inside emphasis: there, more emphasis has a space on both sides,
-    /// because asterisks that touch a word on both sides pair in ways that
-    /// not every nesting survives.
-    fn inlines(&mut self, depth: usize, within: bool) -> Vec<Inline> {
+    /// Inlines, nested at most `depth` deep.
+    fn inlines(&mut self, depth: usize) -> Vec<Inline> {
         let mut out = Vec::new();
         for _ in 0..self.roll(5) {
             let kinds = if depth == 0 { 4 } else { 11 };
@@ -356,22 +377,15 @@ impl Dice {
                 3 => Inline::SoftBreak,
                 4 => Inline::HardBreak,
                 5..=8 => {
-                    let content = self.inlines(depth - 1, true);
-                    let emphasis = match self.roll(2) {
+                    let content = self.inlines(depth - 1);
+                    match self.roll(2) {
                         0 => Inline::Emph(content),
                         _ => Inline::Strong(content),
-                    };
-                    if within {
-                        out.push(Inline::Text("a ".to_string()));
-                        out.push(emphasis);
-                        out.push(Inline::Text(" b".to_string()));
-                        continue;
                     }
-                    emphasis
                 }
                 9 => Inline::Link {
                     target: format!("https://x.test/{}", self.text()),
-                    content: self.inlines(depth - 1, within),
+                    content: self.inlines(depth - 1),
                 },
                 _ => Inline::Image {
                     target: "asset:logo".to_string(),
@@ -391,11 +405,11 @@ impl Dice {
     fn block(&mut self, depth: usize) -> Block {
         let kinds = if depth == 0 { 5 } else { 9 };
         let kind = match self.roll(kinds) {
-            0 | 1 => BlockKind::Paragraph(self.inlines(3, false)),
+            0 | 1 => BlockKind::Paragraph(self.inlines(3)),
             2 => BlockKind::Heading {
                 level: 1 + self.roll(6) as u8,
                 attrs: self.attrs(),
-                content: self.inlines(2, false),
+                content: self.inlines(2),
             },
             3 => BlockKind::Code {
                 info: self.pick(&["", "rust", "a b"]).to_string(),
@@ -411,7 +425,7 @@ impl Dice {
                     attrs: Attrs::default(),
                     cells: (0..columns)
                         .map(|_| Cell {
-                            content: dice.inlines(2, false),
+                            content: dice.inlines(2),
                             plain: false,
                             join: None,
                         })
@@ -476,12 +490,18 @@ fn any_tidy_tree_is_written_as_it_is_read() {
             assert!(body(&blocks).is_err(), "round {round}");
             continue;
         }
-        let text =
-            body(&blocks).unwrap_or_else(|e| panic!("round {round}: {}\n{blocks:#?}", e.reason));
-        assert_eq!(read(&text), bare(&blocks), "round {round}:\n{text}");
-        written += 1;
+        match body(&blocks) {
+            Ok(text) => {
+                assert_eq!(read(&text), bare(&blocks), "round {round}:\n{text}");
+                written += 1;
+            }
+            // Three stretches of different emphasis that touch: the runs
+            // of asterisks between them pair by the rule of three.
+            Err(refused) if refused.reason.starts_with("emphasis is nested") => {}
+            Err(refused) => panic!("round {round}: {}\n{blocks:#?}", refused.reason),
+        }
     }
-    assert!(written > 2500, "{written}");
+    assert!(written > 3500, "{written}");
 }
 
 #[test]

@@ -301,6 +301,11 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
     let markdown = "| a |\n|---|\n| `b\\|c` |";
     assert_eq!(body(markdown), markdown);
     assert!(notes(markdown).is_empty());
+    // Strong text that touches both ends of emphasis is beside it.
+    assert_eq!(
+        body("_**a**b**c**_ and *a **b** c*"),
+        "***a****b****c*** and *a **b** c*"
+    );
     // A brace in a quoted value does not start the block of a heading.
     assert_eq!(
         body("## Sets {#sets k=\"a {b} c\"}\n\n## GET /users/{id} {.get}"),
@@ -315,7 +320,9 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
 
 #[test]
 fn what_pmd_cannot_say_is_an_error_at_its_line() {
-    let nested = compiled_with("text\n\n_**a**b**c**_", None).unwrap_err();
+    // Emphasis, emphasis in strong text and strong text that touch: the
+    // asterisks between them pair by the rule of three.
+    let nested = compiled_with("text\n\n*a*__*b*__**c**", None).unwrap_err();
     assert_eq!(
         nested.to_string(),
         "3: emphasis is nested in a way that asterisks cannot say"
