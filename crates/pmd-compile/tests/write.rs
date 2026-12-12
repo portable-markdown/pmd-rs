@@ -330,7 +330,7 @@ impl Dice {
             attrs.classes.push("wide".to_string());
         }
         if self.roll(4) == 0 {
-            let value = self.text().replace(['\n', '{'], "");
+            let value = self.text().replace('\n', "");
             attrs.pairs.push(("key".to_string(), value));
         }
         attrs

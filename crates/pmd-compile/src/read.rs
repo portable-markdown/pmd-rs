@@ -378,30 +378,33 @@ fn trailing_attrs(content: &mut [Inline], source: &str) -> Attrs {
     let Some(Inline::Text(text)) = content.last_mut() else {
         return none;
     };
-    let Some(open) = text.rfind('{').filter(|_| text.ends_with('}')) else {
+    if !text.ends_with('}') {
         return none;
+    }
+    // The block starts at the first brace from which the parser reads one.
+    let read = |block: &str| {
+        let written = source.lines().any(|line| {
+            let before = line.trim_end().strip_suffix(block);
+            before.is_some_and(|before| before.ends_with(' '))
+        });
+        let file = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n# - {block}\n%PMD:end\n");
+        let heading = pmd_parser::parse(&file).ok()?.body.into_iter().next()?;
+        match heading.kind {
+            BlockKind::Heading { attrs, content, .. } => {
+                let whole = content == [Inline::Text("-".to_string())];
+                (written && whole && attrs != none).then_some(attrs)
+            }
+            _ => None,
+        }
     };
-    let block = &text[open..];
-    let written = source.lines().any(|line| {
-        let before = line.trim_end().strip_suffix(block);
-        before.is_some_and(|before| before.ends_with(' '))
-    });
-    let file = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n# - {block}\n%PMD:end\n");
-    let read =
-        pmd_parser::parse(&file)
-            .ok()
-            .and_then(|doc| match doc.body.into_iter().next()?.kind {
-                BlockKind::Heading { attrs, content, .. } => {
-                    (content == [Inline::Text("-".to_string())]).then_some(attrs)
-                }
-                _ => None,
-            });
-    match read {
-        Some(attrs) if written && attrs != none => {
+    let mut braces = text.match_indices('{').map(|(at, _)| at);
+    let found = braces.find_map(|open| Some((open, read(&text[open..])?)));
+    match found {
+        Some((open, attrs)) => {
             text.truncate(open);
             attrs
         }
-        _ => none,
+        None => none,
     }
 }
 

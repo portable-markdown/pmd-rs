@@ -111,12 +111,18 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
 /// Splits `Title {#id}` into its text and attributes. Text without a valid
 /// trailing attribute block is returned whole.
 pub(crate) fn split_trailing_attrs(s: &str) -> (&str, Attrs) {
-    if s.ends_with('}')
-        && let Some(open) = s.rfind('{')
-        && (open == 0 || s.as_bytes()[open - 1] == b' ')
-        && let Some(attrs) = parse_attrs(&s[open..])
-    {
-        return (s[..open].trim_end(), attrs);
+    if !s.ends_with('}') {
+        return (s, Attrs::default());
+    }
+    // The first brace from which the rest of the line is one block. A try
+    // that fails stops at the first thing that is not attribute syntax.
+    let bytes = s.as_bytes();
+    for open in (0..bytes.len()).filter(|&i| bytes[i] == b'{') {
+        if (open == 0 || bytes[open - 1] == b' ')
+            && let Some(attrs) = parse_attrs(&s[open..])
+        {
+            return (s[..open].trim_end(), attrs);
+        }
     }
     (s, Attrs::default())
 }
@@ -187,5 +193,37 @@ mod tests {
             split_trailing_attrs("Sets like {a, b}").0,
             "Sets like {a, b}"
         );
+    }
+
+    #[test]
+    fn a_heading_block_starts_at_the_first_brace_that_reads_to_the_end() {
+        let split = |s| {
+            let (text, attrs) = split_trailing_attrs(s);
+            (text, attrs.id, attrs.pairs)
+        };
+        let pair = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        // A brace in a quoted value does not start the block.
+        assert_eq!(
+            split(r#"Sets {#s k="a {b} c"}"#),
+            ("Sets", Some("s".to_string()), pair("k", "a {b} c"))
+        );
+        assert_eq!(split(r#"T {k="{.x}"}"#), ("T", None, pair("k", "{.x}")));
+        // Braces before the block are text.
+        assert_eq!(
+            split("GET /users/{id} {#get}"),
+            ("GET /users/{id}", Some("get".to_string()), vec![])
+        );
+        assert_eq!(split("{.a} {#b}"), ("{.a}", Some("b".to_string()), vec![]));
+        // With no space before it, a brace starts nothing.
+        assert_eq!(split("a{#b}").0, "a{#b}");
+        assert_eq!(split(r#"T {k="a"} x{.b}"#).0, r#"T {k="a"} x{.b}"#);
+    }
+
+    #[test]
+    fn many_braces_that_start_no_block_do_not_slow_a_heading_down() {
+        let line = format!("{}}}", r#"{k=" {k=\" "#.repeat(40_000));
+        assert_eq!(split_trailing_attrs(&line).0, line);
+        let line = format!("{}{{}}x}}", "{.a} {k=v ".repeat(40_000));
+        assert_eq!(split_trailing_attrs(&line).0, line);
     }
 }

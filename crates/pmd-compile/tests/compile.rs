@@ -301,6 +301,11 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
     let markdown = "| a |\n|---|\n| `b\\|c` |";
     assert_eq!(body(markdown), markdown);
     assert!(notes(markdown).is_empty());
+    // A brace in a quoted value does not start the block of a heading.
+    assert_eq!(
+        body("## Sets {#sets k=\"a {b} c\"}\n\n## GET /users/{id} {.get}"),
+        "## Sets {#sets k=\"a {b} c\"}\n\n## GET /users/\\{id} {.get}"
+    );
 }
 
 #[test]
