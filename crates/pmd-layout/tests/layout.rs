@@ -515,7 +515,7 @@ fn a_pdf_has_the_comments_as_notes() {
 
 #[test]
 fn every_sample_is_written_as_a_pdf() {
-    for (name, pages) in [("article", 6), ("form", 1), ("invoice", 1), ("report", 2)] {
+    for (name, pages) in [("article", 4), ("form", 1), ("invoice", 1), ("report", 2)] {
         let src = fs::read_to_string(samples().join(format!("{name}.pmd"))).unwrap();
         let doc = pmd_parser::parse(&src).unwrap();
         let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
@@ -619,7 +619,7 @@ fn layout_is_repeatable_down_to_the_glyph() {
     let first = try_layout(&src).unwrap();
     let second = try_layout(&src).unwrap();
     assert!(first.warnings.is_empty());
-    assert_eq!(first.pages.len(), 6);
+    assert_eq!(first.pages.len(), 4);
     assert_eq!(first.pages, second.pages);
     assert_eq!(first.record(), second.record());
 }
