@@ -1085,6 +1085,14 @@ const NOTE_COLOR: &str = "/C [1 0.914 0.541]";
 fn note_entries(number: usize, comment: &Comment<'_>) -> String {
     let mut text = String::new();
     block_text(comment.content, &mut text);
+    // A comment with no text marks its passage and no more. Its note then
+    // says the passage, or who marked it, so that it says something to a
+    // reader who cannot see the mark.
+    if text.trim().is_empty() {
+        let marked = [comment.quote, comment.by].into_iter().flatten();
+        let said = marked.map(str::trim).find(|said| !said.is_empty());
+        text = said.unwrap_or("Comment").to_string();
+    }
     let mut entries = format!(" /NM (comment-{number}) /Contents {}", text_string(&text));
     if let Some(by) = comment.by {
         let _ = write!(entries, " /T {}", text_string(by));
