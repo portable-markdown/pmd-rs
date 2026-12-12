@@ -10,5 +10,6 @@ name = "pmd"
 path = "src/main.rs"
 
 [dependencies]
+pmd-compile = { path = "../pmd-compile" }
 pmd-layout = { path = "../pmd-layout" }
 pmd-parser = { path = "../pmd-parser" }

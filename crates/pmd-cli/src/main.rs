@@ -1,7 +1,11 @@
+use std::path::Path;
 use std::process::ExitCode;
 use std::{env, fs};
 
+use pmd_compile::{Origin, Sources};
+
 const USAGE: &str = "usage: pmd <command> <file> [<output>] [<name>=<value>...]
+       pmd compile <markdown> <output> [<style>]
 
 commands:
   check   report whether the file is valid PMD. If it has a layout section,
@@ -15,6 +19,9 @@ commands:
           holding what the formula gives
   fill    write the file to <output> with each form field <name> holding
           <value>. `<name>=` empties a field
+  compile write the Markdown file as the PMD file <output>, with its images
+          embedded. <style> is a style sheet to use in place of the built-in
+          one, and the fonts it names with `url(<path>)` are embedded
 
 pdf and svg paint from the layout section if the file has one. recalc and
 fill record the layout again if the file has a layout section.";
@@ -26,6 +33,11 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         ExitCode::from(2)
     };
+    if let ["compile", markdown, output, style @ ..] = args.as_slice()
+        && style.len() <= 1
+    {
+        return compile(markdown, output, style.first().copied());
+    }
     let (command, path, output, values) = match args.as_slice() {
         [command @ ("check" | "json" | "layout"), path] => (*command, *path, "", &[][..]),
         [
@@ -201,5 +213,80 @@ fn main() -> ExitCode {
             println!("{path}: {pages} pages written to {output}{source}");
         }
     }
+    ExitCode::SUCCESS
+}
+
+/// Compiles the Markdown file to the PMD file `output`. Nothing is written
+/// if the file would not be valid, or could not be laid out.
+fn compile(markdown: &str, output: &str, style: Option<&str>) -> ExitCode {
+    let read = |path: &str| {
+        fs::read_to_string(path).map_err(|e| {
+            eprintln!("{path}: {e}");
+            ExitCode::from(2)
+        })
+    };
+    let source = match read(markdown) {
+        Ok(source) => source,
+        Err(code) => return code,
+    };
+    let sheet = match style.map(read).transpose() {
+        Ok(sheet) => sheet,
+        Err(code) => return code,
+    };
+    // A path is relative to the file that names it.
+    let beside =
+        |file: &str, path: &str| Path::new(file).parent().unwrap_or(Path::new("")).join(path);
+    let load = |origin: Origin, path: &str| {
+        let file = match origin {
+            Origin::Markdown => beside(markdown, path),
+            Origin::Style => beside(style.unwrap_or(""), path),
+        };
+        fs::read(file).map_err(|e| e.to_string())
+    };
+    let sources = Sources {
+        style: sheet.as_deref(),
+        load: &load,
+    };
+    let compiled = match pmd_compile::compile(&source, &sources) {
+        Ok(compiled) => compiled,
+        Err(e) => {
+            eprintln!("{markdown}:{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for note in &compiled.notes {
+        eprintln!("{markdown}:{}: {} (note)", note.line, note.text);
+    }
+    // The file is valid. Whether its fonts have every character of its text
+    // is for the layout to say.
+    let laid_out = pmd_parser::parse(&compiled.text).and_then(|doc| pmd_layout::layout(&doc));
+    let layout = match laid_out {
+        Ok(layout) => layout,
+        Err(e) => {
+            // The built-in fonts are cut down to Latin text.
+            let hint = match (e.code, style) {
+                ("missing-glyph", None) => {
+                    ". The built-in fonts hold Latin text: give a style sheet with a font that has it"
+                }
+                _ => "",
+            };
+            match compiled.markdown_line(e.line) {
+                Some(line) => eprintln!("{markdown}:{line}: {} [{}]{hint}", e.message, e.code),
+                None => {
+                    eprintln!("{markdown}: the PMD file cannot be laid out: at its line {e}{hint}")
+                }
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    for warning in &layout.warnings {
+        eprintln!("{output}:{warning} (warning)");
+    }
+    if let Err(e) = fs::write(output, &compiled.text) {
+        eprintln!("{output}: {e}");
+        return ExitCode::from(2);
+    }
+    let (pages, bytes) = (layout.pages.len(), compiled.text.len());
+    println!("{output}: {pages} pages, {bytes} bytes");
     ExitCode::SUCCESS
 }

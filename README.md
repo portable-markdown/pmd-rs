@@ -1,6 +1,6 @@
 # pmd-rs
 
-The reference implementation of [Portable Markdown](https://github.com/portable-markdown/spec) (PMD) in Rust: a parser and checker, the layout rules, and export to PDF and SVG.
+The reference implementation of [Portable Markdown](https://github.com/portable-markdown/spec) (PMD) in Rust: a parser and checker, the layout rules, export to PDF and SVG, and a compiler from Markdown.
 
 ## Crates
 
@@ -9,6 +9,7 @@ The reference implementation of [Portable Markdown](https://github.com/portable-
 | `pmd-parser` | Reads a PMD file, checks that it is valid, and reads and writes the layout section. It has no dependencies. |
 | `pmd-style` | Reads the style section and works out the style of each element. |
 | `pmd-layout` | Lays a document out on pages, records and confirms the layout section, and writes the pages as PDF or SVG. |
+| `pmd-compile` | Compiles a Markdown file to a PMD file. |
 | `pmd-cli` | The `pmd` command. |
 | `pmd-web` | The same code as a WebAssembly module, for viewers on the web. |
 
@@ -39,7 +40,21 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 | `recalc` | Writes the file to `<output>` with every cell that a formula is about holding what the formula gives. |
 | `fill` | Writes the file to `<output>` with each form field `<name>` holding `<value>`: `pmd fill form.pmd filled.pmd email=ada@example.org day-1=yes`. `<name>=` empties a field. |
 
+| `compile` | Writes a Markdown file as the PMD file `<output>`: `pmd compile notes.md notes.pmd`. A third argument is a style sheet to use in place of the built-in one. |
+
 `pdf` and `svg` paint from the layout section if the file has one. `recalc` and `fill` record the layout again if the file has a layout section, and write nothing if the file they would write is not valid.
+
+## From Markdown
+
+`pmd compile notes.md notes.pmd` reads CommonMark with pipe tables and footnotes, and writes the same document in the stricter syntax of PMD: `#` headings, `*` emphasis, `-` bullets, links with their targets in place, exact indentation.
+
+- **Meta:** the front matter, between two `---` lines at the top, gives the meta entries. With no `title` there, the first heading of level 1 is the title.
+- **Images:** an image named by a path is embedded. An image at a URL is left as a link.
+- **Links:** a link to a heading by the name GitHub gives it, such as `#getting-started`, gives that heading its id. A link to another file is left as its text.
+- **Fonts:** the built-in style embeds the faces the text needs of Noto Serif and Noto Sans Mono, cut down to Latin text. A style sheet given as the third argument takes its place, and the font files it names with `url(<path>)` are embedded.
+- **What PMD has no syntax for:** HTML is kept as the text it is, apart from comments and `<br>`. So are strikethrough, task lists and math.
+
+What the compiler leaves out or changes is printed as a note with its line. A file that would not be valid PMD, or whose fonts lack a character of its text, is not written, and the error names the line of the Markdown.
 
 ## On the web
 
