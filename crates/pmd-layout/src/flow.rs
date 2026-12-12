@@ -25,7 +25,10 @@ use crate::{Item, Part};
 pub(crate) enum Cut {
     Allowed,
     Forbidden,
-    Forced,
+    /// The row starts a column: section 8.5.
+    Column,
+    /// The row starts a page.
+    Page,
 }
 
 /// A strip of the column that is never split: a line of text, a table row or
@@ -46,8 +49,28 @@ pub(crate) struct Row {
     pub baseline: Option<Units>,
     /// A header row of a table, which is painted again wherever the table continues.
     pub header: bool,
-    /// For a table's other rows, the header rows to repeat above a row that starts a page.
+    /// For a table's other rows, the header rows to repeat above a row that
+    /// starts a page or a column.
     pub repeat: Option<Range<usize>>,
+    /// The block whose columns the row is in, by its place in [`Flow::columns`].
+    pub columns: Option<usize>,
+}
+
+/// The columns of a block: section 8.5.
+pub(crate) struct Columns {
+    pub count: usize,
+    /// From the start of one column to the start of the next.
+    pub step: Units,
+    /// Whether the columns are made equal where the block ends.
+    pub balance: bool,
+    /// The rows of the block, with those of the blocks that take all its columns.
+    pub rows: Range<usize>,
+    /// What of the first row's lead is above the columns: the top borders and
+    /// padding of the block, and of the boxes around it that start with it.
+    pub lead: Units,
+    /// What of the last row's trail is in the last column: the bottom padding
+    /// and borders of the boxes inside the block that end with it.
+    pub trail: Units,
 }
 
 /// The borders of a box, by the side of the page they are on.
@@ -91,6 +114,8 @@ pub(crate) struct Deco {
     pub background: Option<Rgb>,
     pub borders: Borders,
     pub padding_bottom: Units,
+    /// The block whose columns the box is in.
+    pub columns: Option<usize>,
 }
 
 /// Paints a box that spans `top..bottom`: its background inside its borders,
@@ -192,6 +217,13 @@ pub(crate) struct Flow<'a> {
     pub images: Images,
     pub rows: Vec<Row>,
     pub decos: Vec<Deco>,
+    /// The blocks that have columns, in the order they start in.
+    pub columns: Vec<Columns>,
+    /// The block whose columns the next row is in.
+    set: Option<usize>,
+    /// For the children of a block with columns, about to be laid out: the
+    /// area of a child that takes all the columns.
+    span: Option<Area>,
     pub warnings: Vec<Error>,
     /// Collapsed margin waiting for the next row.
     margin: Units,
@@ -354,6 +386,9 @@ impl<'a> Flow<'a> {
             images: Images::default(),
             rows: Vec::new(),
             decos: Vec::new(),
+            columns: Vec::new(),
+            set: None,
+            span: None,
             warnings: Vec::new(),
             margin: 0,
             lead: 0,
@@ -396,7 +431,8 @@ impl<'a> Flow<'a> {
             Some(allowed) if allowed && !inside_avoid => Cut::Allowed,
             Some(_) => Cut::Forbidden,
             None => match self.before.max(self.after) {
-                Break::Page => Cut::Forced,
+                Break::Page => Cut::Page,
+                Break::Column => Cut::Column,
                 Break::Avoid => Cut::Forbidden,
                 Break::Auto if inside_avoid => Cut::Forbidden,
                 Break::Auto => Cut::Allowed,
@@ -413,10 +449,20 @@ impl<'a> Flow<'a> {
             baseline: None,
             header: false,
             repeat: None,
+            columns: self.set,
         });
         self.before = Break::Auto;
         self.after = Break::Auto;
         self.rows.len() - 1
+    }
+
+    /// Section 8.5: a block that is in no column asks for nothing with
+    /// `column`. Called while `self.set` is what the block itself is in.
+    fn asked(&self, value: Break) -> Break {
+        match value {
+            Break::Column if self.set.is_none() => Break::Auto,
+            value => value,
+        }
     }
 
     /// Lays out one box: resolves its width, runs `content` inside it and
@@ -434,7 +480,7 @@ impl<'a> Flow<'a> {
         let id = self.id.take();
         let heading = self.heading.take();
         let pinned = take(&mut self.pinned);
-        self.before = self.before.max(style.break_before);
+        self.before = self.before.max(self.asked(style.break_before));
         if let Some(label) = style.page_label {
             self.labels.push((self.rows.len(), label));
         }
@@ -454,14 +500,48 @@ impl<'a> Flow<'a> {
             x: box_x + start_edge,
             width,
         };
+        // The block whose columns this box is in, before it starts its own.
+        let within = self.set;
+        // Section 8.5: the content of a block with columns is as wide as one column.
+        let (inner, own) = if style.column_count > 1 {
+            if within.is_some() {
+                let message = "a block with columns may not be in the columns of another";
+                return Err(Error::new(line, "nested-columns", message));
+            }
+            let count = Units::from(style.column_count);
+            let gap = style.column_gap();
+            let column = (width - (count - 1) * gap).div_euclid(count).max(0);
+            self.columns.push(Columns {
+                count: style.column_count as usize,
+                step: column + gap,
+                balance: style.column_balance,
+                rows: 0..0,
+                lead: 0,
+                trail: 0,
+            });
+            self.span = Some(inner);
+            let first = Area {
+                x: inner.x,
+                width: column,
+            };
+            (first, Some(self.columns.len() - 1))
+        } else {
+            (inner, None)
+        };
 
         if style.break_inside_avoid {
             self.avoid.push(false);
         }
         let lead_before = self.lead;
         self.lead += width_of(style.border.top) + style.padding.top;
+        let lead = self.lead;
         let first = self.rows.len();
+        self.set = own.or(within);
         content(self, inner)?;
+        if own.is_some() {
+            self.set = within;
+            self.span = None;
+        }
         if self.rows.len() == first {
             // An empty box still takes its place in the column.
             self.emit(0, Vec::new(), None);
@@ -497,6 +577,17 @@ impl<'a> Flow<'a> {
         let last = self.rows.len() - 1;
         let trail_before = self.rows[last].trail;
         self.rows[last].trail += style.padding.bottom + width_of(style.border.bottom);
+        if let Some(own) = own {
+            // What is above the first column and what is in the last one.
+            let columns = &mut self.columns[own];
+            columns.rows = first..last + 1;
+            if self.rows[first].columns == Some(own) {
+                columns.lead = lead;
+            }
+            if self.rows[last].columns == Some(own) {
+                columns.trail = trail_before;
+            }
+        }
 
         let borders = Borders::of(style);
         if style.background.is_some() || borders.any() {
@@ -509,12 +600,13 @@ impl<'a> Flow<'a> {
                 background: style.background,
                 borders,
                 padding_bottom: style.padding.bottom,
+                columns: within,
             });
         }
         if style.break_inside_avoid {
             self.avoid.pop();
         }
-        self.after = self.after.max(style.break_after);
+        self.after = self.after.max(self.asked(style.break_after));
         Ok(())
     }
 
@@ -526,8 +618,19 @@ impl<'a> Flow<'a> {
         }
     }
 
+    /// Section 8.5: a child of a block with columns that takes all of them is
+    /// laid out in `span`, the block's whole width, and its rows are in no
+    /// column. Gives the child's area, and what to set `self.set` to after it.
+    fn spanning(&mut self, style: &Style, area: Area, span: Option<Area>) -> (Area, Option<usize>) {
+        match span {
+            Some(whole) if style.column_span_all => (whole, self.set.take()),
+            _ => (area, self.set),
+        }
+    }
+
     fn blocks(&mut self, blocks: &[Block], area: Area) -> Result<(), Error> {
         let mut previous_bottom: Option<Units> = None;
+        let span = self.span.take();
         for block in blocks {
             let line = block.line;
             let heading;
@@ -575,6 +678,7 @@ impl<'a> Flow<'a> {
                 } if name == "table" => Some(Table::read(line, attrs, children)?),
                 _ => Table::bare(block),
             };
+            let (area, set) = self.spanning(&style, area, span);
             match &block.kind {
                 _ if table.is_some() => {
                     let table = table.expect("the block is a table");
@@ -592,6 +696,7 @@ impl<'a> Flow<'a> {
                     BlockKind::Rule | BlockKind::Table { .. } => Ok(()),
                 })?,
             }
+            self.set = set;
             self.cascade.leave();
             self.quotes_found()?;
             previous_bottom = Some(style.margin.bottom.unwrap_or(0));
@@ -971,16 +1076,19 @@ impl<'a> Flow<'a> {
         area: Area,
     ) -> Result<(), Error> {
         let mut previous_bottom = None;
+        let span = self.span.take();
         for (index, children) in items.iter().enumerate() {
             let line = children.first().map_or(line, |block| block.line);
             let style = self.cascade.enter(plain("li"));
             self.separate(previous_bottom, &style);
             let first = self.rows.len();
+            let (area, set) = self.spanning(&style, area, span);
             let mut content_x = area.x;
             self.boxed(line, &style, area, |flow, inner| {
                 content_x = inner.x;
                 flow.blocks(children, inner)
             })?;
+            self.set = set;
             let number = start.unwrap_or(1).saturating_add(index as u64);
             self.marker(line, &style, number, first, content_x)?;
             self.cascade.leave();
@@ -1215,6 +1323,9 @@ impl<'a> Flow<'a> {
         sized.break_after = Break::Auto;
         sized.break_inside_avoid = false;
         sized.page_label = None;
+        // Section 8.5: a table has no columns of this kind.
+        around.column_count = 1;
+        sized.column_count = 1;
         let above = table.caption.filter(|caption| caption.above);
         let below = table.caption.filter(|caption| !caption.above);
         self.boxed(line, &around, area, |flow, area| {
@@ -1461,46 +1572,350 @@ pub(crate) fn repeated_height(rows: &[Row], index: usize) -> Units {
     rows[header].iter().map(|row| row.height).sum()
 }
 
-/// Cuts the column into pages, section 8.2. Returns each page's rows and
-/// whether its content is taller than the page.
-pub(crate) fn paginate(rows: &[Row], height: Units) -> Vec<(Range<usize>, bool)> {
-    let mut pages = Vec::new();
+/// Where a row is on its page, down from the top of the page's content area.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Spot {
+    /// Where the row starts, under the margin above it. For the first row of
+    /// a block with columns, that is above what the block has over its columns.
+    pub top: Units,
+    /// Where the row's own height starts.
+    pub content: Units,
+    pub bottom: Units,
+}
+
+/// Rows of a page that follow each other downward: rows as wide as the page
+/// allows, or one column of a block with columns.
+pub(crate) struct Strip {
+    pub rows: Range<usize>,
+    /// How far right of where they were laid out the rows are.
+    pub x: Units,
+    /// The block whose column this is.
+    pub columns: Option<usize>,
+    /// For a column: where the tallest of the columns beside it ends.
+    pub floor: Units,
+    /// For a column: where the columns end, with what the block has under them.
+    pub bottom: Units,
+}
+
+/// The rows of one page.
+pub(crate) struct Sheet {
+    pub rows: Range<usize>,
+    /// Whether something on the page is taller than the page allows.
+    pub overfull: bool,
+    /// In reading order.
+    pub strips: Vec<Strip>,
+}
+
+/// A row's lead and trail, less what a block with columns has above and
+/// under its columns.
+fn inside(rows: &[Row], sets: &[Columns], index: usize) -> (Units, Units) {
+    let row = &rows[index];
+    match row.columns.map(|id| &sets[id]) {
+        Some(set) => (
+            row.lead - if set.rows.start == index { set.lead } else { 0 },
+            if set.rows.end - 1 == index {
+                set.trail
+            } else {
+                row.trail
+            },
+        ),
+        None => (row.lead, row.trail),
+    }
+}
+
+/// One column, filled.
+struct Column {
+    rows: Range<usize>,
+    /// How tall its rows are together.
+    extent: Units,
+    /// Whether that is taller than the column may be.
+    over: bool,
+    /// Whether a forced cut of the page ends it.
+    page: bool,
+    /// The least height above the one it was filled for at which it would
+    /// take more rows.
+    more: Option<Units>,
+}
+
+/// Section 8.5: fills a column of height `room` with rows from `start`, of
+/// those before `limit`, as section 8.2 fills a page.
+fn fill(rows: &[Row], sets: &[Columns], start: usize, limit: usize, room: Units) -> Column {
+    let need = |index: usize, used: Units| {
+        let row = &rows[index];
+        let (lead, trail) = inside(rows, sets, index);
+        // The margin above a column's first row is dropped, and a table that
+        // continues in the column starts with its header rows again.
+        let above = if index == start {
+            repeated_height(rows, index)
+        } else {
+            top_margin(row, used)
+        };
+        above + lead + row.height + trail
+    };
+    let column = |end: usize, extent: Units| Column {
+        rows: start..end,
+        extent,
+        over: false,
+        page: false,
+        more: None,
+    };
+    let mut used = 0;
+    // The last permitted cut so far, and how tall the rows before it are.
+    let mut best = None;
+    let mut next = start;
+    loop {
+        let with = used + need(next, used);
+        if with > room {
+            break;
+        }
+        used = with;
+        next += 1;
+        if next == limit {
+            return column(next, used);
+        }
+        match rows[next].cut {
+            Cut::Page => {
+                return Column {
+                    page: true,
+                    ..column(next, used)
+                };
+            }
+            Cut::Column => return column(next, used),
+            Cut::Allowed => best = Some((next, used)),
+            Cut::Forbidden => {}
+        }
+    }
+    // The rows up to the next cut that is not forbidden: what a taller
+    // column would take, and what this one takes if nothing fits it.
+    let (mut reach, mut to) = (used, next);
+    loop {
+        reach += need(to, reach);
+        to += 1;
+        if to == limit || rows[to].cut != Cut::Forbidden {
+            break;
+        }
+    }
+    match best {
+        Some((end, extent)) => Column {
+            more: Some(reach),
+            ..column(end, extent)
+        },
+        None => Column {
+            over: true,
+            page: to < limit && rows[to].cut == Cut::Page,
+            more: Some(reach),
+            ..column(to, reach)
+        },
+    }
+}
+
+/// Fills up to `count` columns of height `room`, one after the other, with
+/// the rows of `range`.
+fn fill_columns(
+    rows: &[Row],
+    sets: &[Columns],
+    range: Range<usize>,
+    count: usize,
+    room: Units,
+) -> Vec<Column> {
+    let mut filled: Vec<Column> = Vec::new();
+    let mut at = range.start;
+    while at < range.end && filled.len() < count {
+        let column = fill(rows, sets, at, range.end, room);
+        at = column.rows.end;
+        let page = column.page;
+        filled.push(column);
+        if page {
+            break;
+        }
+    }
+    filled
+}
+
+/// Section 8.5: the columns of the least height, of at most `room`, that
+/// take all the rows of `range` with none of them taller than that height.
+fn balanced(
+    rows: &[Row],
+    sets: &[Columns],
+    range: Range<usize>,
+    count: usize,
+    room: Units,
+) -> Option<Vec<Column>> {
+    // The tallest column is at least as tall as the rows are on average.
+    let total: Units = rows[range.clone()].iter().map(|row| row.height).sum();
+    let mut height = total.div_euclid(count as Units);
+    while height <= room {
+        let filled = fill_columns(rows, sets, range.clone(), count, height);
+        let all = filled.last().is_some_and(|last| last.rows.end == range.end);
+        if all && filled.iter().all(|column| !column.over) {
+            return Some(filled);
+        }
+        // Up to the least height at which a column takes more, nothing changes.
+        height = filled.iter().filter_map(|column| column.more).min()?;
+    }
+    None
+}
+
+/// Cuts the rows into pages, sections 8.2 and 8.5. Returns the rows of each
+/// page, and where each row is on its page.
+pub(crate) fn paginate(rows: &[Row], sets: &[Columns], height: Units) -> (Vec<Sheet>, Vec<Spot>) {
+    let mut spots = vec![Spot::default(); rows.len()];
+    // For each row, where the rows that follow each other in the same
+    // columns, or in none, end.
+    let mut run_end = vec![rows.len(); rows.len()];
+    for index in (0..rows.len().saturating_sub(1)).rev() {
+        run_end[index] = if rows[index + 1].columns == rows[index].columns {
+            run_end[index + 1]
+        } else {
+            index + 1
+        };
+    }
+
+    let mut sheets = Vec::new();
     let mut start = 0;
     while start < rows.len() {
-        // A table that continues here starts with its header rows again.
-        let mut used = repeated_height(rows, start);
+        let mut strips: Vec<Strip> = Vec::new();
+        let mut used = 0;
+        let mut overfull = false;
         // The last permitted cut so far at which the content fits.
         let mut best = None;
-        let mut end = None;
         let mut next = start;
-        loop {
+        let end = loop {
+            if next == rows.len() {
+                break next;
+            }
+            if next > start {
+                match rows[next].cut {
+                    Cut::Page => break next,
+                    Cut::Forbidden => {}
+                    // What overflows the page ends at the first permitted cut.
+                    Cut::Allowed | Cut::Column if overfull => break next,
+                    Cut::Allowed | Cut::Column => best = Some(next),
+                }
+            }
             let row = &rows[next];
-            let needed = top_margin(row, used) + row.lead + row.height + row.trail;
-            if used + needed > height {
-                break;
+            let top = used + top_margin(row, used);
+            let Some(id) = row.columns else {
+                // A table that continues on this page starts with its header rows again.
+                let repeated = if next == start {
+                    repeated_height(rows, next)
+                } else {
+                    0
+                };
+                let content = top + repeated + row.lead;
+                let bottom = content + row.height + row.trail;
+                if bottom > height && !overfull {
+                    if let Some(best) = best {
+                        break best;
+                    }
+                    overfull = true;
+                }
+                spots[next] = Spot {
+                    top,
+                    content,
+                    bottom,
+                };
+                match strips.last_mut() {
+                    Some(strip) if strip.columns.is_none() && strip.rows.end == next => {
+                        strip.rows.end = next + 1
+                    }
+                    _ => strips.push(Strip {
+                        rows: next..next + 1,
+                        x: 0,
+                        columns: None,
+                        floor: 0,
+                        bottom: 0,
+                    }),
+                }
+                used = bottom;
+                next += 1;
+                continue;
+            };
+
+            // Section 8.5: the columns of a block, from here to the end of
+            // the page, or to where the rows that are in them end.
+            let set = &sets[id];
+            let limit = run_end[next];
+            let last = set.rows.end - 1;
+            let above = if set.rows.start == next { set.lead } else { 0 };
+            let below = if rows[last].columns == Some(id) {
+                rows[last].trail - set.trail
+            } else {
+                0
+            };
+            let room = height - top - above - below;
+            let mut filled = fill_columns(rows, sets, next..limit, set.count, room);
+            let reached = filled.last().map_or(next, |column| column.rows.end);
+            let over = filled.iter().any(|column| column.over);
+            if over && !overfull {
+                if let Some(best) = best {
+                    break best;
+                }
+                overfull = true;
             }
-            used += needed;
-            next += 1;
-            if next == rows.len() || rows[next].cut == Cut::Forced {
-                end = Some(next);
-                break;
+            // The columns before a block that takes all of them are made
+            // equal. So are the block's last ones and those that a forced
+            // cut of the page ends, if the block asks for that.
+            let cut = filled.last().is_some_and(|column| column.page);
+            let spanned = reached == limit && limit < set.rows.end;
+            if (reached == limit || cut)
+                && !over
+                && (spanned || set.balance)
+                && let Some(equal) = balanced(rows, sets, next..reached, set.count, room)
+            {
+                filled = equal;
             }
-            if rows[next].cut == Cut::Allowed {
-                best = Some(next);
+            let tallest = filled.iter().map(|column| column.extent).max().unwrap_or(0);
+            let floor = top + above + tallest;
+            let bottom = floor + if reached == set.rows.end { below } else { 0 };
+            for (number, column) in filled.iter().enumerate() {
+                let column_top = top + above;
+                let mut y = column_top;
+                for index in column.rows.clone() {
+                    let row = &rows[index];
+                    let (lead, trail) = inside(rows, sets, index);
+                    let first = index == column.rows.start;
+                    let (row_top, repeated) = if first {
+                        (y, repeated_height(rows, index))
+                    } else {
+                        (y + top_margin(row, y - column_top), 0)
+                    };
+                    let content = row_top + repeated + lead;
+                    spots[index] = Spot {
+                        top: if index == next { top } else { row_top },
+                        content,
+                        bottom: content + row.height + trail,
+                    };
+                    y = content + row.height + trail;
+                }
+                strips.push(Strip {
+                    rows: column.rows.clone(),
+                    x: number as Units * set.step,
+                    columns: Some(id),
+                    floor,
+                    bottom,
+                });
             }
-        }
-        let (end, overfull) = match end.or(best) {
-            Some(end) => (end, false),
-            None => {
-                let first_permitted =
-                    (start + 1..rows.len()).find(|&i| rows[i].cut != Cut::Forbidden);
-                (first_permitted.unwrap_or(rows.len()), true)
+            used = bottom;
+            next = reached;
+            if reached < limit {
+                // The page ends in the block's columns.
+                break reached;
             }
         };
-        pages.push((start..end, overfull));
+        // What was placed after the cut is of the next page.
+        strips.retain_mut(|strip| {
+            strip.rows.end = strip.rows.end.min(end);
+            strip.rows.start < strip.rows.end
+        });
+        sheets.push(Sheet {
+            rows: start..end,
+            overfull,
+            strips,
+        });
         start = end;
     }
-    pages
+    (sheets, spots)
 }
 
 #[cfg(test)]
@@ -1518,13 +1933,15 @@ mod tests {
             baseline: None,
             header: false,
             repeat: None,
+            columns: None,
         }
     }
 
     fn pages(rows: &[Row], height: Units) -> Vec<(usize, usize, bool)> {
-        paginate(rows, height)
+        paginate(rows, &[], height)
+            .0
             .into_iter()
-            .map(|(range, overfull)| (range.start, range.end, overfull))
+            .map(|sheet| (sheet.rows.start, sheet.rows.end, sheet.overfull))
             .collect()
     }
 
@@ -1543,7 +1960,7 @@ mod tests {
     fn a_forced_cut_ends_the_page_early() {
         let rows = [
             row(100, Cut::Allowed),
-            row(100, Cut::Forced),
+            row(100, Cut::Page),
             row(100, Cut::Allowed),
         ];
         assert_eq!(pages(&rows, 1000), [(0, 1, false), (1, 3, false)]);
@@ -1588,6 +2005,173 @@ mod tests {
             pages(&rows, 300),
             [(0, 3, false), (3, 5, false), (5, 6, false)]
         );
+    }
+
+    /// Rows in the two columns of one block, which starts with the first of
+    /// them and ends with the last.
+    fn in_columns(
+        mut rows: Vec<Row>,
+        range: Range<usize>,
+        balance: bool,
+    ) -> (Vec<Row>, [Columns; 1]) {
+        rows[range.clone()]
+            .iter_mut()
+            .for_each(|row| row.columns = Some(0));
+        let set = Columns {
+            count: 2,
+            step: 1000,
+            balance,
+            rows: range,
+            lead: 0,
+            trail: 0,
+        };
+        (rows, [set])
+    }
+
+    /// The columns and the other strips of each page: their rows and how far
+    /// right they are.
+    fn strips(rows: &[Row], sets: &[Columns], height: Units) -> Vec<Vec<(usize, usize, Units)>> {
+        paginate(rows, sets, height)
+            .0
+            .iter()
+            .map(|sheet| {
+                let strips = sheet.strips.iter();
+                strips.map(|s| (s.rows.start, s.rows.end, s.x)).collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn columns_fill_the_page_and_are_made_equal_where_their_rows_end() {
+        // Three rows fit a column of 350: 100, and 110 for each one after it.
+        let (rows, sets) = in_columns(
+            (0..10).map(|_| row(100, Cut::Allowed)).collect(),
+            0..10,
+            true,
+        );
+        assert_eq!(
+            strips(&rows, &sets, 350),
+            [
+                vec![(0, 3, 0), (3, 6, 1000)],
+                // Four rows are left: two and two, not three and one.
+                vec![(6, 8, 0), (8, 10, 1000)],
+            ]
+        );
+        let (_, spots) = paginate(&rows, &sets, 350);
+        assert_eq!((spots[3].top, spots[5].bottom), (0, 320));
+        assert_eq!(
+            (spots[7].bottom, spots[8].top, spots[9].bottom),
+            (210, 0, 210)
+        );
+
+        // A block that does not ask for equal columns fills them in order.
+        let plain =
+            |count: usize| -> Vec<Row> { (0..count).map(|_| row(100, Cut::Allowed)).collect() };
+        let (rows, sets) = in_columns(plain(4), 0..4, false);
+        assert_eq!(strips(&rows, &sets, 350), [vec![(0, 3, 0), (3, 4, 1000)]]);
+
+        // A forced cut of the page ends the columns as the end of the block does.
+        let (mut rows, sets) = in_columns(plain(5), 0..5, true);
+        rows[4].cut = Cut::Page;
+        assert_eq!(
+            strips(&rows, &sets, 350),
+            [vec![(0, 2, 0), (2, 4, 1000)], vec![(4, 5, 0)]]
+        );
+        let (mut rows, sets) = in_columns(plain(5), 0..5, false);
+        rows[4].cut = Cut::Page;
+        assert_eq!(
+            strips(&rows, &sets, 350),
+            [vec![(0, 3, 0), (3, 4, 1000)], vec![(4, 5, 0)]]
+        );
+    }
+
+    #[test]
+    fn columns_are_cut_only_where_a_cut_is_permitted() {
+        let mut plain: Vec<Row> = (0..3).map(|_| row(100, Cut::Allowed)).collect();
+        plain[2].cut = Cut::Forbidden;
+        let (rows, sets) = in_columns(plain, 0..3, true);
+        // The last two rows stay together, so the least height is theirs.
+        assert_eq!(strips(&rows, &sets, 350), [vec![(0, 1, 0), (1, 3, 1000)]]);
+
+        // A forced cut between columns, and one of the page.
+        let mut plain: Vec<Row> = (0..4).map(|_| row(100, Cut::Allowed)).collect();
+        plain[1].cut = Cut::Column;
+        plain[3].cut = Cut::Page;
+        let (rows, sets) = in_columns(plain, 0..4, true);
+        assert_eq!(
+            strips(&rows, &sets, 350),
+            [vec![(0, 1, 0), (1, 3, 1000)], vec![(3, 4, 0)]]
+        );
+    }
+
+    #[test]
+    fn columns_start_under_what_is_above_them_and_end_above_what_follows() {
+        let (rows, sets) = in_columns((0..6).map(|_| row(100, Cut::Allowed)).collect(), 1..5, true);
+        let (sheets, spots) = paginate(&rows, &sets, 1000);
+        assert_eq!(sheets.len(), 1);
+        // The margin above the first row of the columns is above all of them.
+        assert_eq!((spots[1].top, spots[2].bottom), (110, 320));
+        assert_eq!((spots[3].top, spots[4].bottom), (110, 320));
+        assert_eq!((spots[5].top, spots[5].bottom), (330, 430));
+
+        // With 320 used, what is left of the page holds no row of 100: the
+        // columns start the next page.
+        let (rows, sets) = in_columns((0..6).map(|_| row(100, Cut::Allowed)).collect(), 3..6, true);
+        assert_eq!(
+            strips(&rows, &sets, 350),
+            [vec![(0, 3, 0)], vec![(3, 5, 0), (5, 6, 1000)]]
+        );
+        // If no cut is permitted above them, they stay and overflow: each
+        // column takes its rows up to the first permitted cut.
+        let (mut rows, sets) =
+            in_columns((0..6).map(|_| row(100, Cut::Allowed)).collect(), 3..6, true);
+        rows[1..4]
+            .iter_mut()
+            .for_each(|row| row.cut = Cut::Forbidden);
+        let (sheets, _) = paginate(&rows, &sets, 350);
+        assert_eq!((sheets[0].rows.clone(), sheets[0].overfull), (0..5, true));
+    }
+
+    #[test]
+    fn a_row_taller_than_its_column_overflows_and_says_so() {
+        let (rows, sets) = in_columns(
+            vec![
+                row(100, Cut::Allowed),
+                row(500, Cut::Allowed),
+                row(100, Cut::Allowed),
+            ],
+            0..3,
+            true,
+        );
+        let (sheets, spots) = paginate(&rows, &sets, 350);
+        assert_eq!(strips(&rows, &sets, 350)[0], [(0, 1, 0), (1, 2, 1000)]);
+        assert!(sheets[0].overfull);
+        assert_eq!((spots[1].top, spots[1].bottom), (0, 500));
+        assert_eq!(strips(&rows, &sets, 350)[1], [(2, 3, 0)]);
+    }
+
+    #[test]
+    fn what_a_block_has_above_and_under_its_columns_is_outside_them() {
+        let (mut rows, mut sets) =
+            in_columns((0..4).map(|_| row(100, Cut::Allowed)).collect(), 0..4, true);
+        // 30 of border and padding above the block's first row, 7 of which is
+        // of a box inside the columns. 20 under its last row, 5 of it inside.
+        rows[0].lead = 30;
+        sets[0].lead = 23;
+        rows[3].trail = 20;
+        sets[0].trail = 5;
+        let (sheets, spots) = paginate(&rows, &sets, 1000);
+        // The first column: 7 + 100, then 10 + 100. The second: 100, then 10 + 100 + 5.
+        assert_eq!(
+            (spots[0].top, spots[0].content, spots[1].bottom),
+            (0, 30, 240)
+        );
+        assert_eq!(
+            (spots[2].top, spots[2].content, spots[3].bottom),
+            (23, 23, 238)
+        );
+        let column = &sheets[0].strips[1];
+        assert_eq!((column.floor, column.bottom), (240, 255));
     }
 
     #[test]

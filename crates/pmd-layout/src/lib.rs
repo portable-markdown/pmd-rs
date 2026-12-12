@@ -356,6 +356,7 @@ fn lay_out_once(
     let flow::Flow {
         mut rows,
         mut decos,
+        columns,
         mut warnings,
         images,
         shaper: used,
@@ -369,99 +370,137 @@ fn lay_out_once(
     decos.sort_by_key(|deco| (deco.rows.start, std::cmp::Reverse(deco.rows.end)));
 
     let mut pages = Vec::new();
-    let cuts = flow::paginate(&rows, content_height);
-    let ranges: Vec<_> = cuts.iter().map(|(range, _)| range.clone()).collect();
+    let (sheets, spots) = flow::paginate(&rows, &columns, content_height);
+    let ranges: Vec<_> = sheets.iter().map(|sheet| sheet.rows.clone()).collect();
     let numbers = number_pages(&ranges, &labels);
-    for (number, (range, overfull)) in cuts.into_iter().enumerate() {
-        if overfull {
+    for (number, sheet) in sheets.into_iter().enumerate() {
+        let range = sheet.rows;
+        if sheet.overfull {
             warnings.push(Error::new(
                 0,
                 "overfull-page",
                 format!("page {} is taller than the page's content area", number + 1),
             ));
         }
-        // A table that continues on this page starts with its header rows again.
-        let header = rows[range.start].repeat.clone().unwrap_or(0..0);
         // Where each row of this page starts, where its content starts, and where it ends.
-        let mut tops = Vec::with_capacity(range.len());
-        let mut y = page.margin_top;
-        for index in range.clone() {
-            let row = &rows[index];
-            y += flow::top_margin(row, y - page.margin_top);
-            let top = y;
-            if index == range.start {
-                y += flow::repeated_height(&rows, index);
-            }
-            let content = y + row.lead;
-            let bottom = content + row.height + row.trail;
-            tops.push((top, content, bottom));
-            y = bottom;
-        }
-        let at = |index: usize| tops[index - range.start];
+        let at = |index: usize| {
+            let spot = spots[index];
+            let down = page.margin_top;
+            (down + spot.top, down + spot.content, down + spot.bottom)
+        };
+        // The column that a row of this page is in, if it is in one.
+        let column_of = |index: usize| {
+            let holds = |strip: &&flow::Strip| strip.rows.contains(&index);
+            sheet
+                .strips
+                .iter()
+                .find(holds)
+                .filter(|strip| strip.columns.is_some())
+        };
 
         let mut items = Vec::new();
         for deco in decos
             .iter()
             .filter(|deco| deco.rows.start < range.end && deco.rows.end > range.start)
         {
-            // Section 8.3: a box cut by a page has its top and bottom borders
-            // and padding only at its real start and end.
-            let starts_here = deco.rows.start >= range.start;
-            let ends_here = deco.rows.end <= range.end;
-            let first = deco.rows.start.max(range.start);
-            let last = deco.rows.end.min(range.end) - 1;
-            let top = if starts_here {
-                at(first).0 + deco.lead_before
-            } else {
-                at(first).0
+            // A box in the columns of a block is painted in each column that
+            // has rows of it. Any other box is painted once on the page.
+            let whole = flow::Strip {
+                rows: range.clone(),
+                x: 0,
+                columns: None,
+                floor: 0,
+                bottom: 0,
             };
-            let bottom = if ends_here {
-                let (_, content, _) = at(last);
+            let parts: Vec<&flow::Strip> = match deco.columns {
+                Some(_) => sheet
+                    .strips
+                    .iter()
+                    .filter(|strip| strip.columns == deco.columns)
+                    .filter(|strip| {
+                        deco.rows.start < strip.rows.end && deco.rows.end > strip.rows.start
+                    })
+                    .collect(),
+                None => vec![&whole],
+            };
+            for part in parts {
+                // Section 8.3: a box that is cut has its top and bottom
+                // borders and padding only at its real start and end.
+                let starts_here = deco.rows.start >= part.rows.start;
+                let ends_here = deco.rows.end <= part.rows.end;
+                let first = deco.rows.start.max(part.rows.start);
+                let last = deco.rows.end.min(part.rows.end) - 1;
+                let top = if starts_here {
+                    at(first).0 + deco.lead_before
+                } else {
+                    at(first).0
+                };
                 let border = deco.borders.bottom.map_or(0, |b| b.width);
-                content + rows[last].height + deco.trail_before + deco.padding_bottom + border
-            } else {
-                at(last).2
-            };
-            let borders = flow::Borders {
-                top: deco.borders.top.filter(|_| starts_here),
-                bottom: deco.borders.bottom.filter(|_| ends_here),
-                ..deco.borders
-            };
-            flow::paint_box(
-                &mut items,
-                (deco.x, deco.width),
-                (top, bottom),
-                deco.background,
-                borders,
-            );
-        }
-        let mut repeated_top = page.margin_top;
-        for row in &rows[header] {
-            // The header's ids stay where the header first is, and its cells
-            // are cells of the table there only.
-            let painted = |item: &&Item| {
-                !matches!(
-                    item,
-                    Item::Anchor { .. } | Item::Comment { .. } | Item::Part(_)
-                )
-            };
-            for mut item in row.items.iter().filter(painted).cloned() {
-                item.shift_down(repeated_top);
-                items.push(item);
+                // Section 8.5: a box around columns ends under the tallest of them.
+                let around = column_of(last).filter(|_| deco.columns.is_none());
+                let bottom = match (ends_here, around) {
+                    (true, None) => {
+                        let (_, content, _) = at(last);
+                        content
+                            + rows[last].height
+                            + deco.trail_before
+                            + deco.padding_bottom
+                            + border
+                    }
+                    (true, Some(column)) => {
+                        let inside = column.columns.map_or(0, |id| columns[id].trail);
+                        let under = deco.trail_before - inside + deco.padding_bottom + border;
+                        page.margin_top + column.floor + under
+                    }
+                    (false, None) => at(last).2,
+                    (false, Some(column)) => page.margin_top + column.bottom,
+                };
+                let borders = flow::Borders {
+                    top: deco.borders.top.filter(|_| starts_here),
+                    bottom: deco.borders.bottom.filter(|_| ends_here),
+                    ..deco.borders
+                };
+                flow::paint_box(
+                    &mut items,
+                    (deco.x + part.x, deco.width),
+                    (top, bottom),
+                    deco.background,
+                    borders,
+                );
             }
-            repeated_top += row.height;
         }
-        for index in range.clone() {
-            let content = at(index).1;
-            // A header row keeps its items, to be painted again.
-            let row_items = if rows[index].header {
-                rows[index].items.clone()
-            } else {
-                std::mem::take(&mut rows[index].items)
-            };
-            for mut item in row_items {
-                item.shift_down(content);
-                items.push(item);
+        for strip in &sheet.strips {
+            // A table that continues on this page or in this column starts
+            // with its header rows again.
+            let header = rows[strip.rows.start].repeat.clone().unwrap_or(0..0);
+            let mut repeated_top = at(strip.rows.start).0;
+            for row in &rows[header] {
+                // The header's ids stay where the header first is, and its cells
+                // are cells of the table there only.
+                let painted = |item: &&Item| {
+                    !matches!(
+                        item,
+                        Item::Anchor { .. } | Item::Comment { .. } | Item::Part(_)
+                    )
+                };
+                for mut item in row.items.iter().filter(painted).cloned() {
+                    item.offset(strip.x, repeated_top);
+                    items.push(item);
+                }
+                repeated_top += row.height;
+            }
+            for index in strip.rows.clone() {
+                let content = at(index).1;
+                // A header row keeps its items, to be painted again.
+                let row_items = if rows[index].header {
+                    rows[index].items.clone()
+                } else {
+                    std::mem::take(&mut rows[index].items)
+                };
+                for mut item in row_items {
+                    item.offset(strip.x, content);
+                    items.push(item);
+                }
             }
         }
         // The margin boxes come after the body, and are no part of it.

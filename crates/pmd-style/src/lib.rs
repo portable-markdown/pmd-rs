@@ -285,6 +285,64 @@ mod tests {
     }
 
     #[test]
+    fn a_block_can_ask_for_columns_and_a_child_for_all_of_them() {
+        let sheet = sheet(
+            ".two { column-count: 2; }\n\
+             .three { column-count: 3; column-gap: 2em; column-fill: auto; }\n\
+             h2 { font-size: 20pt; column-span: all; break-before: column; }",
+        );
+        let mut cascade = Cascade::new(&sheet);
+        let body = cascade.enter(el("body"));
+        assert_eq!(
+            (body.column_count, body.column_balance, body.column_span_all),
+            (1, true, false)
+        );
+        let classes = ["two".to_string()];
+        let two = cascade.enter(Element {
+            name: "div",
+            id: None,
+            classes: &classes,
+        });
+        // `normal` is one em of the block.
+        assert_eq!((two.column_count, two.column_gap()), (2, 11_000));
+        let p = cascade.enter(el("p"));
+        assert_eq!(p.column_count, 1, "columns are not inherited");
+        cascade.leave();
+        let h2 = cascade.enter(el("h2"));
+        assert!(h2.column_span_all);
+        assert_eq!(h2.break_before, Break::Column);
+        cascade.leave();
+        cascade.leave();
+        let classes = ["three".to_string()];
+        let three = cascade.enter(Element {
+            name: "div",
+            id: None,
+            classes: &classes,
+        });
+        assert_eq!(
+            (three.column_count, three.column_gap(), three.column_balance),
+            (3, 22_000, false)
+        );
+
+        for style in [
+            "p { column-count: 0; }",
+            "p { column-count: auto; }",
+            "p { column-count: 1.5; }",
+            "p { column-count: -2; }",
+            "p { column-gap: -1pt; }",
+            "p { column-gap: 10%; }",
+            "p { column-fill: balance-all; }",
+            "p { column-span: 2; }",
+            "p { column-width: 60mm; }",
+            "p { columns: 2; }",
+            "p { column-rule: 1pt solid #000; }",
+            "p { break-inside: avoid-column; }",
+        ] {
+            assert_eq!(error(style).0, "bad-style", "{style}");
+        }
+    }
+
+    #[test]
     fn a_page_label_has_a_style_and_a_first_number() {
         let sheet = sheet(".front { page-label: lower-roman; }\n.main { page-label: decimal 7; }");
         let mut cascade = Cascade::new(&sheet);

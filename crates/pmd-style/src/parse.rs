@@ -43,6 +43,11 @@ pub(crate) enum Decl {
     BreakAfter(Break),
     BreakInsideAvoid(bool),
     PageLabel(PageLabel),
+    ColumnCount(u32),
+    /// `None` is `normal`.
+    ColumnGap(Option<Length>),
+    ColumnBalance(bool),
+    ColumnSpanAll(bool),
 }
 
 /// One simple selector: `h1`, `.cover`, `#top` or a combination such as `h1.cover`.
@@ -503,6 +508,7 @@ fn declaration(property: &str, value: &str) -> Result<Vec<Decl>, String> {
     let breaks = [
         ("auto", Break::Auto),
         ("page", Break::Page),
+        ("column", Break::Column),
         ("avoid", Break::Avoid),
     ];
     match property {
@@ -590,6 +596,22 @@ fn declaration(property: &str, value: &str) -> Result<Vec<Decl>, String> {
             Some(positive(value, false)?)
         })),
         "page-label" => one(Decl::PageLabel(page_label(value)?)),
+        "column-count" => one(Decl::ColumnCount(count(value)?)),
+        "column-gap" => one(Decl::ColumnGap(if value == "normal" {
+            None
+        } else {
+            Some(positive(value, false)?)
+        })),
+        "column-fill" => one(Decl::ColumnBalance(keyword(
+            value,
+            property,
+            &[("balance", true), ("auto", false)],
+        )?)),
+        "column-span" => one(Decl::ColumnSpanAll(keyword(
+            value,
+            property,
+            &[("none", false), ("all", true)],
+        )?)),
         "break-before" => one(Decl::BreakBefore(keyword(value, property, &breaks)?)),
         "break-after" => one(Decl::BreakAfter(keyword(value, property, &breaks)?)),
         "break-inside" => one(Decl::BreakInsideAvoid(keyword(

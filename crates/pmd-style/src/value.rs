@@ -81,6 +81,8 @@ pub enum ListStyle {
 pub enum Break {
     Auto,
     Avoid,
+    /// A cut between two columns. It asks for nothing outside a block with columns.
+    Column,
     Page,
 }
 
@@ -219,6 +221,14 @@ pub struct Style {
     pub break_after: Break,
     pub break_inside_avoid: bool,
     pub page_label: Option<PageLabel>,
+    /// How many columns the block's content is in. One is no columns.
+    pub column_count: u32,
+    /// The room between two columns. `None` is `normal`.
+    pub column_gap: Option<Units>,
+    /// Whether the columns are made equal where the block ends.
+    pub column_balance: bool,
+    /// Whether the block takes all the columns of the block it is in.
+    pub column_span_all: bool,
 }
 
 impl Style {
@@ -259,6 +269,10 @@ impl Style {
             break_after: Break::Auto,
             break_inside_avoid: false,
             page_label: None,
+            column_count: 1,
+            column_gap: None,
+            column_balance: true,
+            column_span_all: false,
         }
     }
 
@@ -282,6 +296,11 @@ impl Style {
             number_marks: self.number_marks.clone(),
             ..Style::initial()
         }
+    }
+
+    /// The room between two of the block's columns: `normal` is one em.
+    pub fn column_gap(&self) -> Units {
+        self.column_gap.unwrap_or(self.font_size)
     }
 
     /// The height of each line of this element's text.

@@ -183,6 +183,10 @@ fn apply(style: &mut Style, decl: &Decl) {
         Decl::BreakAfter(value) => style.break_after = *value,
         Decl::BreakInsideAvoid(avoid) => style.break_inside_avoid = *avoid,
         Decl::PageLabel(label) => style.page_label = Some(*label),
+        Decl::ColumnCount(count) => style.column_count = *count,
+        Decl::ColumnGap(length) => style.column_gap = length.map(|l| l.resolve(em, 0)),
+        Decl::ColumnBalance(balance) => style.column_balance = *balance,
+        Decl::ColumnSpanAll(all) => style.column_span_all = *all,
     }
 }
 

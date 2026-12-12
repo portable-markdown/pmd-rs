@@ -2404,3 +2404,255 @@ fn a_comment_whose_passage_is_missing_is_an_error() {
         "bad-comment"
     );
 }
+
+/// Paragraphs of one line each, `from..=to`, named `<prefix><n>`.
+fn numbered(prefix: &str, from: usize, to: usize) -> String {
+    let names: Vec<String> = (from..=to).map(|n| format!("{prefix}{n}")).collect();
+    names.join("\n\n")
+}
+
+/// The style of the tests of columns: lines of 15225 units, of which 45 fit
+/// the page, and two columns of 221772 units with 10000 between them.
+const COLUMNS: &str = "p, h2 { margin: 0; line-height: 15.225pt; }\n\
+    cols { column-count: 2; column-gap: 10pt; }";
+const STEP: i64 = 231_772;
+
+#[test]
+fn the_content_of_a_block_fills_its_columns_one_after_the_other() {
+    let body = format!("::: cols\n{}\n:::", numbered("p", 1, 100));
+    let layout = lay(&body, COLUMNS);
+    let left = layout.page.margin_left;
+    // 45 lines fill the first column and 45 the second, which starts as high.
+    let (first, last, next) = (run(&layout, "p1"), run(&layout, "p45"), run(&layout, "p46"));
+    assert_eq!((first.x, last.x, next.x), (left, left, left + STEP));
+    assert_eq!(next.baseline, first.baseline);
+    assert_eq!(last.baseline, first.baseline + 44 * 15_225);
+    // The other ten are on the second page, five in each column.
+    assert_eq!(layout.pages.len(), 2);
+    let on_second = |text: &str| layout.pages[1].contains(&Item::Text(run(&layout, text).clone()));
+    assert!(on_second("p91") && on_second("p100") && !on_second("p90"));
+    let (one, five, six) = (
+        run(&layout, "p91"),
+        run(&layout, "p95"),
+        run(&layout, "p96"),
+    );
+    assert_eq!((one.x, six.x), (left, left + STEP));
+    assert_eq!(
+        (one.baseline, six.baseline),
+        (first.baseline, first.baseline)
+    );
+    assert_eq!(five.baseline, first.baseline + 4 * 15_225);
+    // A line is as wide as its column and no wider.
+    let wide = format!("::: cols\n{}\n:::", "word ".repeat(200));
+    let layout = lay(&wide, COLUMNS);
+    let end = |run: &TextRun| run.x + run.glyphs.last().map_or(0, |glyph| glyph.x);
+    let in_first = runs(&layout).into_iter().filter(|run| run.x < left + STEP);
+    assert!(in_first.map(end).max().unwrap() < left + STEP - 10_000);
+    assert!(runs(&layout).iter().any(|run| run.x >= left + STEP));
+}
+
+#[test]
+fn columns_are_made_equal_above_a_block_that_takes_all_of_them() {
+    let body = format!(
+        "before\n\n::: cols\n{}\n\n## Across {{.wide}}\n\n{}\n:::\n\nafter",
+        numbered("p", 1, 6),
+        numbered("q", 1, 5)
+    );
+    let style = format!("{COLUMNS}\nh2.wide {{ column-span: all; text-align: center; }}");
+    let layout = lay(&body, &style);
+    assert_eq!(layout.pages.len(), 1);
+    let left = layout.page.margin_left;
+    let at = |text: &str| {
+        let run = run(&layout, text);
+        (run.x - left, run.baseline)
+    };
+    let top = at("before").1 + 15_225;
+    // Three and three above the heading.
+    assert_eq!((at("p1"), at("p3")), ((0, top), (0, top + 2 * 15_225)));
+    assert_eq!(
+        (at("p4"), at("p6")),
+        ((STEP, top), (STEP, top + 2 * 15_225))
+    );
+    // The heading is under them, in the middle of the whole width.
+    let heading = at("Across");
+    assert!(heading.1 > at("p6").1 && heading.0 > STEP / 2 && heading.0 < STEP);
+    // Three and two under it: the first columns are the fuller ones.
+    assert_eq!(at("q1").0, 0);
+    assert_eq!((at("q3").0, at("q4")), (0, (STEP, at("q1").1)));
+    assert!(at("q1").1 > heading.1);
+    // What follows the block is under its tallest column.
+    assert_eq!(at("after"), (0, at("q3").1 + 15_225));
+    // A block that is not a child of the block with columns stays in its column.
+    let nested = "::: cols\np1\n\n::: note\n## Across {.wide}\n:::\n\np2\n:::";
+    let layout = lay(nested, &style);
+    // It is in the second column, which starts as high as the first.
+    assert!(run(&layout, "Across").x > left + STEP);
+    assert!(run(&layout, "Across").baseline < run(&layout, "p2").baseline);
+    assert_eq!(run(&layout, "p2").x, left + STEP);
+}
+
+#[test]
+fn the_last_columns_are_made_equal_only_if_the_block_asks_for_it() {
+    let body = format!("::: cols\n{}\n:::\n\nafter", numbered("p", 1, 10));
+    let layout = lay(&body, COLUMNS);
+    let left = layout.page.margin_left;
+    assert_eq!(run(&layout, "p6").x, left + STEP);
+    assert_eq!(run(&layout, "p6").baseline, run(&layout, "p1").baseline);
+    assert_eq!(
+        run(&layout, "after").baseline,
+        run(&layout, "p5").baseline + 15_225
+    );
+    let layout = lay(&body, &format!("{COLUMNS}\ncols {{ column-fill: auto; }}"));
+    assert_eq!(run(&layout, "p10").x, left);
+    assert_eq!(
+        run(&layout, "after").baseline,
+        run(&layout, "p10").baseline + 15_225
+    );
+}
+
+#[test]
+fn a_cut_between_columns_can_be_asked_for() {
+    let body = "::: cols\np1\n\np2\n\n## Next {.next}\n\np3\n:::\n\n## Later {.next}";
+    let style = format!("{COLUMNS}\nh2.next {{ break-before: column; }}");
+    let layout = lay(body, &style);
+    let left = layout.page.margin_left;
+    let (first, next) = (run(&layout, "p1"), run(&layout, "Next"));
+    assert_eq!(next.x, left + STEP);
+    assert!(next.baseline < run(&layout, "p2").baseline);
+    assert!(first.baseline < run(&layout, "p2").baseline);
+    // Where there are no columns, it asks for nothing.
+    assert_eq!(layout.pages.len(), 1);
+    assert!(run(&layout, "Later").baseline > run(&layout, "p3").baseline);
+    // A cut of the page ends the columns of the page.
+    let style = format!("{COLUMNS}\nh2.next {{ break-before: page; }}");
+    let layout = lay(body, &style);
+    assert_eq!(layout.pages.len(), 3);
+    assert_eq!(run(&layout, "Next").x, left);
+}
+
+#[test]
+fn a_cut_between_columns_asked_for_outside_columns_leaves_other_wishes_alone() {
+    let first_of = |layout: &Layout, page: usize| {
+        let text = |item: &Item| match item {
+            Item::Text(run) => Some(run.text.clone()),
+            _ => None,
+        };
+        layout.pages[page].iter().find_map(text)
+    };
+    // 44 lines, then a heading on the page's last line: it stays with the
+    // paragraph after it, which goes to the next page.
+    let body = format!("{}\n\n## Keep\n\nafter", numbered("p", 1, 44));
+    let style = format!("{COLUMNS}\nh2 {{ break-after: avoid; }}");
+    let plain = lay(&body, &style);
+    assert_eq!(first_of(&plain, 1).as_deref(), Some("Keep"));
+    let asked = lay(&body, &format!("{style}\np {{ break-before: column; }}"));
+    assert_eq!(asked.pages, plain.pages);
+
+    // Nor does it undo what the first block inside asks for.
+    let body = format!("{}\n\n::: note\n## Inner\n:::", numbered("p", 1, 45));
+    let style = format!(
+        "{COLUMNS}\nh2 {{ break-before: avoid; }}\n\
+         note {{ margin: 0; padding: 0; border: none; break-before: column; }}"
+    );
+    assert_eq!(first_of(&lay(&body, &style), 1).as_deref(), Some("p45"));
+}
+
+#[test]
+fn a_box_around_columns_is_painted_once_and_a_box_in_them_in_each_column() {
+    let rects = |layout: &Layout, color: [u8; 3]| -> Vec<(i64, i64, i64, i64)> {
+        let of = |item: &Item| match item {
+            Item::Rect {
+                x,
+                y,
+                width,
+                height,
+                color: its,
+            } if *its == color => Some((*x, *y, *width, *height)),
+            _ => None,
+        };
+        layout.pages[0].iter().filter_map(of).collect()
+    };
+    let style = format!(
+        "{COLUMNS}\ncols {{ background-color: #112233; padding: 5pt; }}\n\
+         note {{ background-color: #445566; padding: 0; margin: 0; border: none; }}"
+    );
+    let body = format!("::: cols\n{}\n:::", numbered("p", 1, 8));
+    let layout = lay(&body, &style);
+    let page = layout.page;
+    let width = page.width - page.margin_left - page.margin_right;
+    // Four lines in each column, and the padding above and under them.
+    assert_eq!(
+        rects(&layout, [0x11, 0x22, 0x33]),
+        [(
+            page.margin_left,
+            page.margin_top,
+            width,
+            4 * 15_225 + 10_000
+        )]
+    );
+    assert_eq!(
+        run(&layout, "p5").x,
+        page.margin_left + 5_000 + STEP - 5_000
+    );
+
+    // A note of eight lines, cut by the end of the first column.
+    let body = format!("::: cols\n::: note\n{}\n:::\n:::", numbered("p", 1, 8));
+    let layout = lay(&body, &style);
+    let parts = rects(&layout, [0x44, 0x55, 0x66]);
+    let column = STEP - 10_000 - 5_000;
+    let inner = page.margin_left + 5_000;
+    let top = page.margin_top + 5_000;
+    assert_eq!(
+        parts,
+        [
+            (inner, top, column, 4 * 15_225),
+            (inner + STEP - 5_000, top, column, 4 * 15_225)
+        ]
+    );
+}
+
+#[test]
+fn a_table_that_goes_on_in_the_next_column_starts_with_its_header_again() {
+    let rows: Vec<String> = (1..=60).map(|n| format!("| r{n} | {n} |")).collect();
+    let body = format!(
+        "::: cols\n| Name | Value |\n|:--|--:|\n{}\n:::",
+        rows.join("\n")
+    );
+    let layout = lay(&body, COLUMNS);
+    assert_eq!(layout.pages.len(), 1);
+    let headers: Vec<&TextRun> = runs(&layout)
+        .into_iter()
+        .filter(|run| run.text == "Name")
+        .collect();
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers[1].x, headers[0].x + STEP);
+    assert_eq!(headers[1].baseline, headers[0].baseline);
+    // The rows are shared between the columns, and read down the first one first.
+    let texts: Vec<&str> = runs(&layout)
+        .into_iter()
+        .map(|run| run.text.as_str())
+        .collect();
+    let place = |text: &str| texts.iter().position(|have| *have == text).unwrap();
+    assert!(place("r30") < place("r31"));
+    assert_eq!(run(&layout, "r31").x, run(&layout, "r1").x + STEP);
+    assert_eq!(run(&layout, "r31").baseline, run(&layout, "r1").baseline);
+}
+
+#[test]
+fn columns_are_refused_where_they_cannot_be() {
+    let style = format!("{COLUMNS}\ncols p {{ column-count: 2; }}");
+    assert_eq!(code_of("::: cols\ntext\n:::", &style), "nested-columns");
+    // A block that takes all the columns is not in them, and may have its own.
+    let style = format!("{COLUMNS}\ncols p {{ column-count: 2; column-span: all; }}");
+    assert_eq!(lay("::: cols\ntext\n:::", &style).pages.len(), 1);
+    assert_eq!(code_of("text", "p { column-count: 0; }"), "bad-style");
+    assert_eq!(code_of("text", "p { column-gap: -1pt; }"), "bad-style");
+    assert_eq!(code_of("text", "p { column-span: 2; }"), "bad-style");
+    // A table has no columns of this kind.
+    let layout = lay(
+        "| a | b |\n|:--|:--|\n| c | d |",
+        "table { column-count: 2; }",
+    );
+    assert_eq!(run(&layout, "c").baseline, run(&layout, "d").baseline);
+    assert!(run(&layout, "a").baseline < run(&layout, "c").baseline);
+}
