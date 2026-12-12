@@ -7,3 +7,7 @@ license.workspace = true
 
 [dependencies]
 pmd-parser = { path = "../pmd-parser" }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[dev-dependencies]
+pmd-layout = { path = "../pmd-layout" }

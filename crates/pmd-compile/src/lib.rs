@@ -1,7 +1,17 @@
 //! Compiler from Markdown to the Portable Markdown (PMD).
+//!
+//! [`compile`] reads a Markdown file and gives a PMD file that says the
+//! same: the body in the stricter syntax of PMD, the front matter as meta
+//! entries, the images embedded, and a style section with its fonts.
 #![forbid(unsafe_code)]
 
+mod compile;
+mod front;
+mod look;
+mod read;
 mod tidy;
 pub mod write;
 
+pub use compile::{Compiled, Error, Load, Origin, Sources, compile};
+pub use read::Note;
 pub use tidy::tidy;
