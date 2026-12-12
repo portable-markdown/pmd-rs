@@ -45,12 +45,7 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
             }
             BlockKind::Code { info, text } => {
                 let info = info.replace(['`', '\n', '\r'], " ").trim().to_string();
-                // A line of nothing but spaces is read as an empty line
-                // where the block is indented, in a list item.
                 let text = text.replace('\r', "");
-                let lines = text.split('\n');
-                let kept = lines.map(|line| if line.trim().is_empty() { "" } else { line });
-                let text = kept.collect::<Vec<_>>().join("\n");
                 BlockKind::Code { info, text }
             }
             BlockKind::Quote(children) => BlockKind::Quote(tidy(children)),

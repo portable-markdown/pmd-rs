@@ -375,7 +375,16 @@ fn parse_list(lines: &[Line<'_>], start: usize, depth: usize) -> Result<(BlockKi
                 // Blank lines belong to the item only if indented content follows them.
                 match next_content(j) {
                     Some(k) if indented(lines[k].text, width) => {
-                        item.extend(lines[j..k].iter().map(|l| Line { no: l.no, text: "" }));
+                        // A code block of the item keeps the spaces of such a
+                        // line that are beyond the item's indentation.
+                        item.extend(lines[j..k].iter().map(|l| Line {
+                            no: l.no,
+                            text: if indented(l.text, width) {
+                                &l.text[width..]
+                            } else {
+                                ""
+                            },
+                        }));
                         j = k;
                     }
                     _ => break,
@@ -715,6 +724,25 @@ mod tests {
                 )]]
             }]
         );
+    }
+
+    #[test]
+    fn a_blank_code_line_in_a_list_item_keeps_its_spaces() {
+        let item = |src: &str| match kinds(src).remove(0) {
+            BlockKind::List { mut items, .. } => items.remove(0).remove(0).kind,
+            other => panic!("{other:?}"),
+        };
+        let code = |text: &str| BlockKind::Code {
+            info: String::new(),
+            text: text.to_string(),
+        };
+        assert_eq!(item("- ```\n  a\n     \n  b\n  ```"), code("a\n   \nb"));
+        assert_eq!(
+            item("1. ```\n   a\n    \n\n \n   b\n   ```"),
+            code("a\n \n\n\nb")
+        );
+        // Between blocks the spaces say nothing.
+        assert_eq!(kinds("- a\n    \n  b"), kinds("- a\n\n  b"));
     }
 
     #[test]

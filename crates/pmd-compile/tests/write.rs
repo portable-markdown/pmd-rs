@@ -126,6 +126,12 @@ fn a_code_block_shows_a_section_marker_after_a_backslash() {
     // In a quote too, where the line would not start with the marker.
     let quoted = block(BlockKind::Quote(vec![code("%PMD:end")]));
     assert_eq!(body(&[quoted]).unwrap(), "> ```\n> \\%PMD:end\n> ```");
+    // A line of spaces keeps them, in a list item as anywhere else.
+    let item = block(BlockKind::List {
+        start: None,
+        items: vec![vec![code("a\n  \nb")]],
+    });
+    assert_eq!(body(&[item]).unwrap(), "- ```\n  a\n    \n  b\n  ```");
 }
 
 #[test]
