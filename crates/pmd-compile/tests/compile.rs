@@ -291,10 +291,16 @@ fn a_style_sheet_is_used_with_the_fonts_it_names() {
 }
 
 #[test]
+fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
+    // A code block shows a section marker after a backslash.
+    assert_eq!(
+        body("text\n\n```\n%PMD:end\n\\%PMD:end\n```"),
+        "text\n\n```\n\\%PMD:end\n\\\\%PMD:end\n```"
+    );
+}
+
+#[test]
 fn what_pmd_cannot_say_is_an_error_at_its_line() {
-    let marker = compiled_with("text\n\n```\n%PMD:end\n```", None).unwrap_err();
-    assert_eq!(marker.line, Some(3));
-    assert!(marker.text.contains("%PMD:"), "{marker}");
     let nested = compiled_with("text\n\n_**a**b**c**_", None).unwrap_err();
     assert_eq!(
         nested.to_string(),
@@ -337,13 +343,11 @@ fn line_ends_of_any_kind_are_read() {
 
 #[test]
 fn the_specification_is_compiled_to_pages() {
-    // Its code blocks show section markers, which a body cannot hold at the
-    // start of a line. With those moved, it is a document like any other.
+    // Its code blocks show section markers.
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/SPEC.md");
     let markdown = std::fs::read_to_string(path).unwrap();
-    assert_eq!(compiled_with(&markdown, None).unwrap_err().line, Some(17));
-    let moved = markdown.replace("\n%PMD", "\n %PMD");
-    let compiled = compiled(&moved);
+    let compiled = compiled(&markdown);
+    assert!(compiled.text.contains("\n```\n%PMD-0.1\n\\%PMD:meta\n"));
     assert!(pages(&compiled.text) > 5);
     assert_eq!(
         section(&compiled.text, "meta"),
@@ -449,7 +453,7 @@ fn any_markdown_is_compiled_or_refused_for_a_reason() {
                 compiled += 1;
             }
             Err(error) => {
-                let known = ["`%PMD:`", "emphasis is nested", "[duplicate-id]", "image `"];
+                let known = ["emphasis is nested", "[duplicate-id]", "image `"];
                 let reason = known.iter().any(|known| error.text.contains(known));
                 assert!(
                     reason && error.line.is_some(),

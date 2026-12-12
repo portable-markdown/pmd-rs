@@ -89,7 +89,7 @@ fn parse_blocks(lines: &[Line<'_>], depth: usize) -> Result<Vec<Block>, Error> {
                     })?;
                 let code = lines[i + 1..close]
                     .iter()
-                    .map(|l| l.text)
+                    .map(|l| code_line(l.text))
                     .collect::<Vec<_>>()
                     .join("\n");
                 i = close + 1;
@@ -262,6 +262,18 @@ fn run(t: &str, ch: u8) -> usize {
 }
 
 /// An opening code fence: three or more backticks, then an info string.
+/// A line of a code block as the block holds it. A line that begins with
+/// backslashes and then `%PMD:` holds one backslash fewer, which is how a
+/// code block shows a section marker.
+fn code_line(t: &str) -> &str {
+    let slashes = run(t, b'\\');
+    if slashes > 0 && t[slashes..].starts_with("%PMD:") {
+        &t[1..]
+    } else {
+        t
+    }
+}
+
 fn fence_open(t: &str) -> Option<(usize, &str)> {
     let n = run(t, b'`');
     let info = t[n..].trim();
@@ -656,6 +668,35 @@ mod tests {
                 },
                 BlockKind::Rule
             ]
+        );
+    }
+
+    #[test]
+    fn a_code_block_shows_a_section_marker() {
+        let code = |src: &str| match kinds(src).remove(0) {
+            BlockKind::Code { text, .. } => text,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(code("```\n\\%PMD:end\n```"), "%PMD:end");
+        assert_eq!(code("```\n\\\\%PMD:end\n```"), "\\%PMD:end");
+        // Only at the start of a line, and only before a marker.
+        assert_eq!(
+            code("```\n \\%PMD:end\n\\%PM\n\\x\n```"),
+            " \\%PMD:end\n\\%PM\n\\x"
+        );
+        // In a list item too, where the line could stand as it is.
+        assert_eq!(
+            kinds("- ```\n  \\%PMD:body\n  %PMD:end\n  ```"),
+            [BlockKind::List {
+                start: None,
+                items: vec![vec![block(
+                    1,
+                    BlockKind::Code {
+                        info: String::new(),
+                        text: "%PMD:body\n%PMD:end".to_string()
+                    }
+                )]]
+            }]
         );
     }
 

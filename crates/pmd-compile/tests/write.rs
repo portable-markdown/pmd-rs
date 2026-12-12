@@ -109,11 +109,23 @@ fn a_code_block_is_fenced_by_more_backticks_than_a_line_of_it() {
     );
     assert_eq!(body(&[block(code("a\n\n"))]).unwrap(), "```md\na\n\n\n```");
     assert_eq!(body(&[block(code(""))]).unwrap(), "```md\n```");
-    // In a quote the line does not start with the marker. At the top it would.
-    let quoted = block(BlockKind::Quote(vec![block(code("%PMD:end"))]));
-    assert_eq!(body(&[quoted]).unwrap(), "> ```md\n> %PMD:end\n> ```");
-    let error = body(&[block(code("%PMD:end"))]).unwrap_err();
-    assert!(error.reason.contains("%PMD:"), "{}", error.reason);
+}
+
+#[test]
+fn a_code_block_shows_a_section_marker_after_a_backslash() {
+    let code = |text: &str| {
+        block(BlockKind::Code {
+            info: String::new(),
+            text: text.to_string(),
+        })
+    };
+    assert_eq!(
+        body(&[code("%PMD:end\n\\%PMD:end\n \\%PMD:end\n\\%PMD")]).unwrap(),
+        "```\n\\%PMD:end\n\\\\%PMD:end\n \\%PMD:end\n\\%PMD\n```"
+    );
+    // In a quote too, where the line would not start with the marker.
+    let quoted = block(BlockKind::Quote(vec![code("%PMD:end")]));
+    assert_eq!(body(&[quoted]).unwrap(), "> ```\n> \\%PMD:end\n> ```");
 }
 
 #[test]
@@ -422,10 +434,9 @@ impl Dice {
     }
 }
 
-/// Whether the tree holds one of the two things that the text of a body
-/// cannot say: a code span with a pipe in a table cell, and a line of a
-/// code block that starts with the marker of a section.
-fn beyond_words(blocks: &[Block], top: bool) -> bool {
+/// Whether the tree holds what the text of a body cannot say: a code span
+/// with a pipe in a table cell.
+fn beyond_words(blocks: &[Block]) -> bool {
     fn piped(inlines: &[Inline]) -> bool {
         // A pipe after a backslash does not end the cell, and the code span
         // then holds both.
@@ -439,14 +450,14 @@ fn beyond_words(blocks: &[Block], top: bool) -> bool {
         })
     }
     blocks.iter().any(|block| match &block.kind {
-        BlockKind::Code { text, .. } => top && text.lines().any(|line| line.starts_with("%PMD:")),
         BlockKind::Table { head, rows, .. } => {
             let mut cells = head.iter().chain(rows).flat_map(|row| &row.cells);
             cells.any(|cell| piped(&cell.content))
         }
-        BlockKind::Quote(children) => beyond_words(children, false),
-        BlockKind::List { items, .. } => items.iter().any(|item| beyond_words(item, false)),
-        BlockKind::Directive { children, .. } => beyond_words(children, top),
+        BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+            beyond_words(children)
+        }
+        BlockKind::List { items, .. } => items.iter().any(|item| beyond_words(item)),
         _ => false,
     })
 }
@@ -457,7 +468,7 @@ fn any_tidy_tree_is_written_as_it_is_read() {
     let mut written = 0;
     for round in 0..4000 {
         let blocks = tidy(dice.blocks(2));
-        if beyond_words(&blocks, true) {
+        if beyond_words(&blocks) {
             assert!(body(&blocks).is_err(), "round {round}");
             continue;
         }

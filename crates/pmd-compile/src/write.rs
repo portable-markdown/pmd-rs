@@ -121,15 +121,6 @@ fn reason(block: &Block) -> String {
             }
         }
     }
-    /// Whether a line of a code block starts as a section marker does. In a
-    /// quote or a list item it does not start the line of the file.
-    fn marker(blocks: &[Block]) -> bool {
-        blocks.iter().any(|block| match &block.kind {
-            BlockKind::Code { text, .. } => text.split('\n').any(|line| line.starts_with("%PMD:")),
-            BlockKind::Directive { children, .. } => marker(children),
-            _ => false,
-        })
-    }
     fn any(inlines: &[Inline], is: &dyn Fn(&Inline) -> bool) -> bool {
         inlines.iter().any(|inline| {
             is(inline)
@@ -158,16 +149,13 @@ fn reason(block: &Block) -> String {
         pipe |= cell && any(inlines, &piped);
         nest |= any(inlines, &nested);
     });
-    let reason = if marker(one) {
-        "a line of a code block starts with `%PMD:`, which only a section marker does"
-    } else if pipe {
-        "a code span in a table cell holds `|`, which ends the cell"
+    if pipe {
+        "a code span in a table cell holds `|`, which ends the cell".to_string()
     } else if nest {
-        "emphasis is nested in a way that asterisks cannot say"
+        "emphasis is nested in a way that asterisks cannot say".to_string()
     } else {
-        "the block holds something that PMD 0.1 has no way to write"
-    };
-    reason.to_string()
+        "the block holds something that PMD 0.1 has no way to write".to_string()
+    }
 }
 
 /// Where a run of inlines is written.
@@ -231,8 +219,14 @@ fn block_lines(block: &Block, joins: bool, lines: &mut Vec<String>) {
             let longest = text.split('\n').map(ticks).max().unwrap_or(0);
             let fence = "`".repeat(3.max(longest + 1));
             lines.push(format!("{fence}{info}"));
+            // The reader takes one backslash away from a line that starts
+            // with backslashes and then as a section marker does.
+            let shown = |line: &str| match line.trim_start_matches('\\') {
+                marker if marker.starts_with("%PMD:") => format!("\\{line}"),
+                _ => line.to_string(),
+            };
             if !text.is_empty() {
-                lines.extend(text.split('\n').map(str::to_string));
+                lines.extend(text.split('\n').map(shown));
             }
             lines.push(fence);
         }
