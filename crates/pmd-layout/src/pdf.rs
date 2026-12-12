@@ -23,6 +23,10 @@
 //! of these it is part of, or that it is decoration. See `tags.rs`.
 //! A passage in another language than the text around it says so, and the
 //! note of a comment is in the tree where the comment starts.
+//! The file holds what the meta section says of the document as XMP as
+//! well, which is where a program of today looks for it. There it says
+//! that it is PDF/UA-1 (ISO 14289-1), if the document gives what that
+//! standard asks of it: see `ua.rs`.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -1085,6 +1089,14 @@ const NOTE_COLOR: &str = "/C [1 0.914 0.541]";
 fn note_entries(number: usize, comment: &Comment<'_>) -> String {
     let mut text = String::new();
     block_text(comment.content, &mut text);
+    // A comment with no text marks its passage and no more. Its note then
+    // says the passage, or who marked it, so that it says something to a
+    // reader who cannot see the mark.
+    if text.trim().is_empty() {
+        let marked = [comment.quote, comment.by].into_iter().flatten();
+        let said = marked.map(str::trim).find(|said| !said.is_empty());
+        text = said.unwrap_or("Comment").to_string();
+    }
     let mut entries = format!(" /NM (comment-{number}) /Contents {}", text_string(&text));
     if let Some(by) = comment.by {
         let _ = write!(entries, " /T {}", text_string(by));
@@ -1727,6 +1739,96 @@ fn pdf_date(date: &str) -> String {
     out
 }
 
+/// Text as the content of an XML element: with the three characters that
+/// are markup there written as entities, and without the control
+/// characters that XML cannot hold.
+fn xml_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            ch if ch.is_control() || matches!(ch, '\u{FFFE}' | '\u{FFFF}') => {}
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+/// What the meta section says of the document, as an XMP packet: ISO
+/// 16684-1. The keys are those that the information dictionary of the file
+/// has too. With `ua`, the packet says that the file is PDF/UA-1.
+fn xmp(doc: &Document<'_>, ua: bool) -> String {
+    let all = |key: &'static str| doc.meta.iter().filter(move |(k, _)| *k == key);
+    let list = |kind: &str, values: Vec<String>| {
+        let items: String = values
+            .iter()
+            .map(|value| format!("<rdf:li>{value}</rdf:li>"))
+            .collect();
+        format!("<rdf:{kind}>{items}</rdf:{kind}>")
+    };
+    // A text for people, in the one language that the file gives it in.
+    let text = |value: &str| {
+        format!(
+            "<rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt>",
+            xml_text(value)
+        )
+    };
+    let mut says = String::new();
+    if let Some(title) = doc.meta_value("title") {
+        let _ = writeln!(says, "   <dc:title>{}</dc:title>", text(title));
+    }
+    let authors: Vec<String> = all("author").map(|(_, value)| xml_text(value)).collect();
+    if !authors.is_empty() {
+        let _ = writeln!(says, "   <dc:creator>{}</dc:creator>", list("Seq", authors));
+    }
+    if let Some(subject) = doc.meta_value("subject") {
+        let _ = writeln!(
+            says,
+            "   <dc:description>{}</dc:description>",
+            text(subject)
+        );
+    }
+    if let Some(lang) = doc.meta_value("lang") {
+        let langs = list("Bag", vec![xml_text(lang)]);
+        let _ = writeln!(says, "   <dc:language>{langs}</dc:language>");
+    }
+    let keywords: Vec<&str> = all("keyword").map(|(_, value)| *value).collect();
+    if !keywords.is_empty() {
+        let keywords = xml_text(&keywords.join(", "));
+        let _ = writeln!(says, "   <pdf:Keywords>{keywords}</pdf:Keywords>");
+    }
+    says.push_str("   <pdf:Producer>pmd</pdf:Producer>\n");
+    // A date of the meta section is a date of XMP as it is written.
+    if let Some(date) = doc.meta_value("date") {
+        let _ = writeln!(
+            says,
+            "   <xmp:CreateDate>{}</xmp:CreateDate>",
+            xml_text(date)
+        );
+    }
+    if ua {
+        says.push_str("   <pdfuaid:part>1</pdfuaid:part>\n");
+    }
+    format!(
+        "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+         <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n \
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
+         <rdf:Description rdf:about=\"\"\n    \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n    \
+         xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\"\n    \
+         xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n    \
+         xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\n\
+         {says}  \
+         </rdf:Description>\n \
+         </rdf:RDF>\n\
+         </x:xmpmeta>\n\
+         <?xpacket end=\"r\"?>"
+    )
+}
+
 impl Layout {
     /// Writes the pages as a PDF file. `doc` is the document that was laid
     /// out: its meta section gives the PDF its title, authors and language,
@@ -2156,6 +2258,9 @@ impl Layout {
         });
         // A reader shows the title of a document that has one, not the
         // name of its file.
+        // The file says that it is PDF/UA if it has the tree and the
+        // document lacks nothing that the standard asks of it.
+        let ua = tree.is_some() && self.pdf_ua(doc).is_empty();
         let mut tree = tree.map_or(String::new(), |root| {
             format!(" /MarkInfo << /Marked true >> /StructTreeRoot {root} 0 R")
         });
@@ -2183,11 +2288,15 @@ impl Layout {
                 )
             }
         };
+        // The packet is not compressed, so that a program which does not
+        // read PDF can find it in the file.
+        let metadata = objects.stream("/Type /Metadata /Subtype /XML", xmp(doc, ua).as_bytes());
         objects.set(
             catalog,
             format!(
                 "<< /Type /Catalog /Pages {pages} 0 R /PageLabels << /Nums [{labels}] >> \
-                 /Names << /Dests << /Names [{names}] >> >>{outline}{form}{tree}{lang} >>"
+                 /Names << /Dests << /Names [{names}] >> >>{outline}{form}{tree}{lang} \
+                 /Metadata {metadata} 0 R >>"
             ),
         );
 
@@ -2256,8 +2365,11 @@ mod tests {
         let pdf = crate::layout(&doc).unwrap().pdf(&doc).unwrap();
         let streams = streams(&pdf);
         // What the page paints, then a font file and a map to text for each
-        // of three fonts.
-        assert_eq!(streams.len(), 1 + 3 * 2);
+        // of three fonts, and what the meta section says.
+        assert_eq!(streams.len(), 1 + 3 * 2 + 1);
+        let packet = streams.last().unwrap();
+        assert!(packet.starts_with("<?xpacket begin=\"\u{FEFF}\" id=".as_bytes()));
+        assert!(packet.ends_with(b"<?xpacket end=\"r\"?>"));
         let text = |stream: &Vec<u8>| String::from_utf8(stream.clone()).ok();
         let content = text(&streams[0]).unwrap();
         assert!(

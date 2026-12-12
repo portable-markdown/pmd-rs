@@ -9,7 +9,8 @@ commands:
   json    print the document's structure as JSON
   layout  print the layout section that the document's layout gives
   record  write the file to <output> with its layout in the layout section
-  pdf     write the pages as the PDF file <output>
+  pdf     write the pages as the PDF file <output>. It is PDF/UA-1 if the
+          document has a title, a language and headings in order
   svg     write each page as an SVG file into the directory <output>
   recalc  write the file to <output> with every cell that a formula is about
           holding what the formula gives
@@ -179,7 +180,17 @@ fn main() -> ExitCode {
                 return code;
             }
             let pages = layout.pages.len();
-            println!("{output}: {pages} pages, {bytes} bytes");
+            // The PDF says that it is PDF/UA if the document gives what
+            // that asks of it. If not, the PDF is written all the same.
+            let lacks = layout.pdf_ua(&doc);
+            let ua = if lacks.is_empty() { ", PDF/UA-1" } else { "" };
+            println!("{output}: {pages} pages, {bytes} bytes{ua}");
+            if !lacks.is_empty() {
+                eprintln!("{output}: not PDF/UA-1, for want of:");
+                for lack in &lacks {
+                    eprintln!("{path}:{lack}");
+                }
+            }
         }
         _ => {
             if let Err(e) = fs::create_dir_all(output) {
