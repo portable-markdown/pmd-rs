@@ -379,6 +379,12 @@ fn the_built_in_style_has_the_faces_that_the_text_needs() {
 }
 
 #[test]
+fn the_built_in_fonts_cover_french_letters_and_punctuation() {
+    let file = compiled("# Œuvre et Cœur\n\nUne œuvre\u{202f}; *Cœur*, ***Ÿ***, `œ`.").text;
+    assert_eq!(pages(&file), 1);
+}
+
+#[test]
 fn a_style_sheet_is_used_with_the_fonts_it_names() {
     let style = "/* url(not-this.ttf) */\n@font-face { font-family: \"Body\"; src: url(serif-regular.ttf); font-weight: 400; font-style: normal; }\n@font-face { font-family: \"Body\"; src: url(\"serif-bold.ttf\"); font-weight: 700; font-style: normal; }\nbody { font-family: \"Body\"; }\n";
     let file = compiled_with("# Title\n\nText.", Some(style)).unwrap().text;
