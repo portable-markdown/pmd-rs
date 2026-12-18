@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (with the spec submodule -- many tests read fixtures from it)
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      # --release, not debug: several of pmd-parser's own tests assert a
+      # wall-clock time budget to catch an O(n^2)-style regression (e.g.
+      # many_names_are_looked_up_once, many_definitions_are_read_once).
+      # Verified directly before writing this: in debug mode those budgets
+      # are flaky under any real build-machine load (confirmed locally,
+      # several runs, different tests tripping each time); in --release
+      # they pass consistently and over 10x faster. Release is also the
+      # more honest way to measure an algorithmic-complexity budget in the
+      # first place.
+      - name: Test (release)
+        run: cargo test --workspace --release
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Format
+        run: cargo fmt --all -- --check
