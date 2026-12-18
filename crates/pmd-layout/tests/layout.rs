@@ -480,8 +480,9 @@ fn a_pdf_has_the_comments_as_notes() {
         // A reply goes with the note it answers.
         "/Subtype /Text /Rect [119.046 719.833 170.768 734.815] /IRT ",
         "/NM (comment-1) /Contents (After returns, as the appendix says.) /T (Jane Doe)",
-        // A comment may say nothing.
-        "/NM (comment-2) /Contents () /T (Sam Lee)",
+        // A comment may say nothing. Its note then says the passage that
+        // it marks, for a reader who cannot see the mark.
+        "/NM (comment-2) /Contents (+9%) /T (Sam Lee)",
         // A comment on a block, and one on the whole document.
         "/Name /Comment /C [1 0.914 0.541] /NM (comment-3) \
          /Contents (To be replaced by the audited figures in November.)",
