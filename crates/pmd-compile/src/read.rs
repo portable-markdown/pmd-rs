@@ -36,34 +36,73 @@ pub(crate) struct Markdown {
 /// strikethrough, task lists and math. So is raw HTML, apart from a
 /// comment, which is left out, and `<br>`, which is a hard break.
 pub(crate) fn read(source: &str) -> Markdown {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_GFM;
+    let (front, lines_before, body) = split_front(source);
+    let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_GFM;
     let mut starts = vec![0];
-    starts.extend(source.match_indices('\n').map(|(at, _)| at + 1));
-    let mut parser = Parser::new_ext(source, options).into_offset_iter();
+    starts.extend(body.match_indices('\n').map(|(at, _)| at + 1));
+    let mut parser = Parser::new_ext(body, options).into_offset_iter();
     let events: Vec<_> = parser.by_ref().collect();
-    let left_out = left_out(source, options, &events, parser.reference_definitions());
+    let left_out = left_out(body, options, &events, parser.reference_definitions());
     let mut reader = Reader {
-        source,
+        source: body,
         events,
         at: 0,
         starts,
-        front: None,
+        line_offset: lines_before,
         notes: Vec::new(),
     };
     let blocks = reader.blocks();
     for (at, text) in left_out {
-        let line = reader.starts.partition_point(|&start| start <= at);
+        let line = reader.starts.partition_point(|&start| start <= at) + reader.line_offset;
         reader.note(line, text);
     }
     reader.notes.sort_by_key(|note| note.line);
     Markdown {
-        front: reader.front,
+        front,
         blocks,
         notes: reader.notes,
     }
+}
+
+/// Splits off the front matter: the block between the two `---` lines at
+/// the very top of the file. Done here, as plain text, before CommonMark
+/// parsing ever sees the file - not with pulldown-cmark's own metadata-block
+/// extension, whose scan for a `---` block does not know about fenced code
+/// blocks, and can take a `---` meant to be inside, or around, a fence as
+/// the block's own open or close, corrupting every fence after it.
+///
+/// Returns the front matter with its line (always 1) if the file opens
+/// with a line that is only `---`, is followed by a non-blank line, and
+/// has a closing `---`; otherwise the leading `---` is a thematic break,
+/// not front matter, and the whole source is returned unchanged. Also
+/// returns the number of lines the front matter and its closing `---`
+/// took, and the rest of the file.
+fn split_front(source: &str) -> (Option<(usize, String)>, usize, &str) {
+    let mut lines = source.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return (None, 0, source);
+    };
+    if first.trim_end_matches(['\r', '\n']) != "---" {
+        return (None, 0, source);
+    }
+    let front_start = first.len();
+    let mut offset = front_start;
+    let mut count = 1;
+    for line in lines {
+        count += 1;
+        let bare = line.trim_end_matches(['\r', '\n']);
+        // A `---` followed by a blank line is a thematic break, not front matter.
+        if count == 2 && bare.trim().is_empty() {
+            return (None, 0, source);
+        }
+        if bare == "---" {
+            let front = source[front_start..offset].to_string();
+            return (Some((1, front)), count, &source[offset + line.len()..]);
+        }
+        offset += line.len();
+    }
+    // With no closing `---`, there is no front matter: the `---` is a thematic break.
+    (None, 0, source)
 }
 
 /// How many definitions of one name are looked for after its first.
@@ -166,7 +205,8 @@ struct Reader<'a> {
     at: usize,
     /// Where each line of the source starts.
     starts: Vec<usize>,
-    front: Option<(usize, String)>,
+    /// Lines of the file before the source, for a line past the front matter.
+    line_offset: usize,
     notes: Vec<Note>,
 }
 
@@ -178,7 +218,7 @@ impl<'a> Reader<'a> {
     /// The line of the next event.
     fn line(&self) -> usize {
         let offset = self.events.get(self.at).map_or(0, |(_, range)| range.start);
-        self.starts.partition_point(|&start| start <= offset)
+        self.starts.partition_point(|&start| start <= offset) + self.line_offset
     }
 
     fn note(&mut self, line: usize, text: impl Into<String>) {
@@ -447,11 +487,6 @@ impl<'a> Reader<'a> {
                     },
                     children,
                 }
-            }
-            Tag::MetadataBlock(_) => {
-                let text = self.raw();
-                self.front.get_or_insert((line, text));
-                return None;
             }
             // Not asked for, so not given. If it is, its content is kept.
             _ => {
