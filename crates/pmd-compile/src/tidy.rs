@@ -76,18 +76,34 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                 BlockKind::Paragraph(content)
             }
             BlockKind::Quote(children) => BlockKind::Quote(tidy(children)),
-            BlockKind::List { start, items } => {
+            BlockKind::List {
+                start,
+                items,
+                mut ticked,
+            } => {
                 let items: Vec<Vec<Block>> = items.into_iter().map(tidy).collect();
                 if items.is_empty() {
                     continue;
+                }
+                // As the parser gives them: an entry for each item of a
+                // list that has a box, and none for a list with no box.
+                match ticked.iter().any(Option::is_some) {
+                    true => ticked.resize(items.len(), None),
+                    false => ticked.clear(),
                 }
                 let room = LAST_NUMBER.saturating_sub(items.len() as u64 - 1);
                 BlockKind::List {
                     start: start.map(|first| first.min(room)),
                     items,
+                    ticked,
                 }
             }
-            BlockKind::Table { align, head, rows } => {
+            BlockKind::Table {
+                align,
+                head,
+                rows,
+                bare,
+            } => {
                 if head.is_empty() {
                     continue;
                 }
@@ -107,6 +123,7 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                     head: head.into_iter().map(row).collect(),
                     rows: rows.into_iter().map(row).collect(),
                     align,
+                    bare,
                 }
             }
             BlockKind::Rule => BlockKind::Rule,
@@ -176,9 +193,9 @@ fn nested(content: &[Inline]) -> bool {
     fn any(content: &[Inline], within: bool) -> bool {
         content.iter().any(|inline| match inline {
             Inline::Emph(content) | Inline::Strong(content) => within || any(content, true),
-            Inline::Link { content, .. } | Inline::Directive { content, .. } => {
-                any(content, within)
-            }
+            Inline::Strike(content)
+            | Inline::Link { content, .. }
+            | Inline::Directive { content, .. } => any(content, within),
             _ => false,
         })
     }
@@ -218,6 +235,7 @@ fn apart(content: Vec<Inline>) -> Vec<Inline> {
                     stretches(content, within, out);
                     continue;
                 }
+                Inline::Strike(content) => (Inline::Strike(apart(content)), within),
                 Inline::Link {
                     target,
                     title,
@@ -296,6 +314,7 @@ fn settled(content: Vec<Inline>, one_line: bool) -> Vec<Inline> {
 struct Within {
     emph: bool,
     strong: bool,
+    strike: bool,
     link: bool,
 }
 
@@ -339,6 +358,20 @@ fn settle(content: Vec<Inline>, one_line: bool, within: Within) -> Vec<Inline> {
                         .for_each(|inline| push(&mut out, inline));
                 } else {
                     wrap(&mut out, content, Inline::Strong);
+                }
+            }
+            Inline::Strike(content) => {
+                let inside = Within {
+                    strike: true,
+                    ..within
+                };
+                let content = settle(content, one_line, inside);
+                if within.strike {
+                    content
+                        .into_iter()
+                        .for_each(|inline| push(&mut out, inline));
+                } else {
+                    wrap(&mut out, content, Inline::Strike);
                 }
             }
             Inline::Link {
@@ -483,7 +516,8 @@ fn push(out: &mut Vec<Inline>, inline: Inline) {
         (Some(Inline::Text(held)), Inline::Text(text)) => held.push_str(&text),
         (Some(Inline::Code(held)), Inline::Code(text)) => held.push_str(&text),
         (Some(Inline::Emph(held)), Inline::Emph(content))
-        | (Some(Inline::Strong(held)), Inline::Strong(content)) => {
+        | (Some(Inline::Strong(held)), Inline::Strong(content))
+        | (Some(Inline::Strike(held)), Inline::Strike(content)) => {
             content.into_iter().for_each(|inline| push(held, inline));
         }
         // Of two line breaks, the hard one is kept.
@@ -506,7 +540,9 @@ fn trim_starts(content: &mut [Inline], start: &mut bool) {
                 *start &= text.is_empty();
             }
             Inline::SoftBreak | Inline::HardBreak => *start = true,
-            Inline::Emph(content) | Inline::Strong(content) => trim_starts(content, start),
+            Inline::Emph(content) | Inline::Strong(content) | Inline::Strike(content) => {
+                trim_starts(content, start)
+            }
             // The line starts with its bracket.
             Inline::Link { content, .. } | Inline::Directive { content, .. } => {
                 *start = false;
@@ -529,7 +565,9 @@ fn trim_ends(content: &mut [Inline], end: &mut bool) {
                 *end &= text.is_empty();
             }
             Inline::SoftBreak | Inline::HardBreak => *end = true,
-            Inline::Emph(content) | Inline::Strong(content) => trim_ends(content, end),
+            Inline::Emph(content) | Inline::Strong(content) | Inline::Strike(content) => {
+                trim_ends(content, end)
+            }
             Inline::Link { content, .. } | Inline::Directive { content, .. } => {
                 *end = false;
                 trim_ends(content, end);

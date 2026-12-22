@@ -161,7 +161,10 @@ fn not_a_number(text: &str, decimals: u32) -> String {
 impl<'d> Table<'d> {
     /// The table that `block` is, with no directive around it.
     pub fn bare(block: &'d Block) -> Option<Self> {
-        let BlockKind::Table { align, head, rows } = &block.kind else {
+        let BlockKind::Table {
+            align, head, rows, ..
+        } = &block.kind
+        else {
             return None;
         };
         Some(Table {
@@ -610,11 +613,15 @@ impl Table<'_> {
                             show(held)
                         );
                         errors.push(Error::new(row.line, "wrong-value", message));
-                        fixes.push(Fix {
-                            line: row.line,
-                            column,
-                            value: given,
-                        });
+                        // A row with no pipe at its start or at its end
+                        // has its cells where no tool looks for them.
+                        if !row.bare {
+                            fixes.push(Fix {
+                                line: row.line,
+                                column,
+                                value: given,
+                            });
+                        }
                     }
                     Err(Stop::TooLarge) => {
                         let message =

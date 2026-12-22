@@ -17,6 +17,8 @@ pub(crate) struct Face {
     pub descent: i64,
     /// Top of the underline above the baseline (usually negative), and its thickness.
     pub underline: (i64, i64),
+    /// Top of the line through text above the baseline, and its thickness.
+    pub strike: (i64, i64),
 }
 
 /// The faces a document embeds, in the order its style declares them.
@@ -57,6 +59,7 @@ fn face(doc: &Document<'_>, id: &str, line: usize) -> Result<Face, Error> {
         .hhea_line
         .ok_or_else(|| bad(format!("asset `{}` has no `hhea` table", asset.id)))?;
     let underline = font.style_metrics().underline.unwrap_or_default();
+    let strike = font.style_metrics().strike_through.unwrap_or_default();
     Ok(Face {
         asset: id.to_string(),
         family: String::new(),
@@ -66,6 +69,7 @@ fn face(doc: &Document<'_>, id: &str, line: usize) -> Result<Face, Error> {
         ascent: hhea.ascender.to_i64(),
         descent: -hhea.descender.to_i64(),
         underline: (underline.position.to_i64(), underline.thickness.to_i64()),
+        strike: (strike.position.to_i64(), strike.thickness.to_i64()),
         font,
     })
 }

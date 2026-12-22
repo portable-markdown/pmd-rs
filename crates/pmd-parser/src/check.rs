@@ -79,9 +79,10 @@ fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut
                     add(&attrs.id, line, ids, errors);
                     inline_ids(content, line, ids, errors);
                 }
-                Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
-                    inline_ids(content, line, ids, errors)
-                }
+                Inline::Emph(content)
+                | Inline::Strong(content)
+                | Inline::Strike(content)
+                | Inline::Link { content, .. } => inline_ids(content, line, ids, errors),
                 _ => {}
             }
         }
@@ -238,8 +239,27 @@ impl<'d> Checker<'d, '_> {
                     self.blocks(children)
                 }
                 BlockKind::List { items, .. } => items.iter().for_each(|item| self.blocks(item)),
-                BlockKind::Table { align, head, rows } => {
+                BlockKind::Table {
+                    align,
+                    head,
+                    rows,
+                    bare,
+                } => {
+                    // Section 4: a row starts and ends with a pipe, and so
+                    // does the delimiter row, which is the line after the
+                    // last header row.
+                    if *bare && let Some(last) = head.last() {
+                        let message =
+                            "the delimiter row of a table starts with `|` and ends with `|`";
+                        self.errors
+                            .push(Error::new(last.line + 1, "bad-table", message));
+                    }
                     for row in head.iter().chain(rows) {
+                        if row.bare {
+                            let message = "a table row starts with `|`, and ends with `|` or with \
+                                           an attribute block after it: a blank line ends a table";
+                            self.errors.push(Error::new(row.line, "bad-table", message));
+                        }
                         // Section 4: a row has a cell for each column.
                         if let Some(written) = row.written {
                             let columns = align.len();
@@ -275,7 +295,9 @@ impl<'d> Checker<'d, '_> {
     fn inlines(&mut self, inlines: &'d [Inline], line: usize) {
         for inline in inlines {
             match inline {
-                Inline::Emph(content) | Inline::Strong(content) => self.inlines(content, line),
+                Inline::Emph(content) | Inline::Strong(content) | Inline::Strike(content) => {
+                    self.inlines(content, line)
+                }
                 Inline::Directive {
                     name,
                     attrs,
@@ -861,6 +883,41 @@ mod tests {
         // A delimiter row under a row with other cells makes no table, and
         // the lines are text: nothing is reported.
         assert_eq!(codes("| a | b |\n|---|\n| 1 |", ""), []);
+    }
+
+    #[test]
+    fn a_table_row_starts_and_ends_with_a_pipe() {
+        // The header row, the delimiter row, and a row without the first
+        // pipe, the last, or both: each is reported on its line.
+        let body = "a | b\n--- | ---\n| c | d\ne | f |\n| g | h |\ni | j";
+        let lines = [4, 5, 6, 7, 9].map(|line| ("bad-table", line));
+        assert_eq!(codes(body, ""), lines);
+        // A line of text straight after a table is a row of it, with one
+        // cell: it is reported for its pipes and for its cells.
+        let body = "| a | b |\n|---|---|\n| 1 | 2 |\nTable 1: the numbers.";
+        assert_eq!(codes(body, ""), [("bad-table", 7), ("bad-table", 7)]);
+        // In a quote, in the comments and in a `table` directive too.
+        assert_eq!(codes("> | a |\n> -|\n> | 1 |", ""), [("bad-table", 5)]);
+        let comments = "%PMD:comments\n::: comment {by=A}\n| a |\n|---|\n| 1\n:::\n";
+        assert_eq!(codes("text", comments), [("bad-table", 9)]);
+        let table = "::: table\n| a |\n|---|\n1 |\n:::";
+        assert_eq!(codes(table, ""), [("bad-table", 7)]);
+        let messages = |body: &str| -> Vec<String> {
+            let src = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n{body}\n%PMD:end\n");
+            let errors = check(&parse(&src).unwrap());
+            errors.into_iter().map(|error| error.message).collect()
+        };
+        assert_eq!(
+            messages("| a |\n-|\n1"),
+            [
+                "the delimiter row of a table starts with `|` and ends with `|`",
+                "a table row starts with `|`, and ends with `|` or with an attribute block \
+                 after it: a blank line ends a table"
+            ]
+        );
+        // With a pipe at both ends, and an attribute block after the last,
+        // nothing is reported.
+        assert_eq!(codes("| a |\n|---|\n| 1 | {#one}\n\ntext", ""), []);
     }
 
     #[test]

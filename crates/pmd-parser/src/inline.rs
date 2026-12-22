@@ -15,7 +15,7 @@ const MAX_PARENS: usize = 8;
 enum Node<'a> {
     Inline(Inline, u8),
     Delim {
-        /// The mark: an asterisk or an underscore.
+        /// The mark: an asterisk, an underscore or a tilde.
         ch: u8,
         count: usize,
         orig: usize,
@@ -143,12 +143,14 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                     }
                 }
             }
-            ch @ (b'*' | b'_') => {
+            ch @ (b'*' | b'_' | b'~') => {
                 let n = run(b, pos, ch);
                 let before = src[..pos].chars().next_back();
                 let after = src[pos + n..].chars().next();
                 let (can_open, can_close) = flanking(char::from(ch), before, after);
-                if can_open || can_close {
+                // One tilde or two strike text, and a longer run is text.
+                let marks = ch != b'~' || n <= 2;
+                if marks && (can_open || can_close) {
                     flush(&mut nodes, &mut text);
                     nodes.push(Node::Delim {
                         ch,
@@ -340,6 +342,7 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                             | b'`'
                             | b'*'
                             | b'_'
+                            | b'~'
                             | b'['
                             | b']'
                             | b'!'
@@ -627,6 +630,8 @@ pub(crate) fn skip_blank(b: &[u8], at: usize) -> usize {
 /// whether it can close it: section 3.3 of `SPEC.md`. `mark` is `*` or `_`,
 /// `before` is the character before the run and `after` the one after it.
 /// The start and the end of the text are `None`, and count as whitespace.
+/// A run of tildes opens and closes struck text as a run of asterisks does
+/// emphasis.
 ///
 /// ```
 /// // Between a letter and punctuation, an asterisk opens nothing.
@@ -652,11 +657,17 @@ pub fn flanking(mark: char, before: Option<char>, after: Option<char>) -> (bool,
 
 /// Pairs up runs of `*` and of `_` into emphasis and strong emphasis,
 /// following CommonMark's delimiter algorithm, and turns whatever stays
-/// unpaired into text.
+/// unpaired into text. Runs of `~` pair up into struck text the same way,
+/// a run with the nearest run before it that has as many tildes.
 fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
     let mut out: Vec<Node<'_>> = Vec::with_capacity(nodes.len());
     // For each kind of closer, the height of `out` below which no opener matches it.
-    let mut floor = [[[0usize; 3]; 2]; 2];
+    let mut floor = [[[0usize; 3]; 2]; 3];
+    let mark_of = |ch: u8| match ch {
+        b'*' => 0,
+        b'_' => 1,
+        _ => 2,
+    };
     for node in nodes {
         let Node::Delim {
             ch,
@@ -670,7 +681,7 @@ fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
             continue;
         };
         while can_close && count > 0 {
-            let kind = &mut floor[usize::from(ch == b'_')][usize::from(can_open)][orig % 3];
+            let kind = &mut floor[mark_of(ch)][usize::from(can_open)][orig % 3];
             let opener = (*kind..out.len()).rev().find_map(|k| match out[k] {
                 Node::Delim {
                     ch: mark,
@@ -680,8 +691,10 @@ fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
                     can_close: both,
                 } if mark == ch => {
                     // CommonMark's "rule of three" for runs that can both open and close.
-                    let skip =
+                    let three =
                         (both || can_open) && (o + orig) % 3 == 0 && (o % 3 != 0 || orig % 3 != 0);
+                    // Tildes pair with as many tildes.
+                    let skip = if ch == b'~' { have != count } else { three };
                     (!skip).then_some((k, have))
                 }
                 _ => None,
@@ -704,17 +717,21 @@ fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
                 }
                 break;
             }
-            let used = if count >= 2 && have >= 2 { 2 } else { 1 };
+            let used = match ch {
+                b'~' => count,
+                _ if count >= 2 && have >= 2 => 2,
+                _ => 1,
+            };
             let inner = finish(out.drain(k + 1..).collect());
             if have == used {
                 out.pop();
             } else if let Node::Delim { count: left, .. } = &mut out[k] {
                 *left -= used;
             }
-            let wrapped = if used == 2 {
-                Inline::Strong(inner)
-            } else {
-                Inline::Emph(inner)
+            let wrapped = match (ch, used) {
+                (b'~', _) => Inline::Strike(inner),
+                (_, 2) => Inline::Strong(inner),
+                _ => Inline::Emph(inner),
             };
             out.push(Node::Inline(wrapped, level));
             count -= used;
@@ -768,6 +785,7 @@ fn plain_text(inlines: &[Inline]) -> String {
                 Inline::Text(t) | Inline::Code(t) | Inline::Html(t) => out.push_str(t),
                 Inline::Emph(c)
                 | Inline::Strong(c)
+                | Inline::Strike(c)
                 | Inline::Link { content: c, .. }
                 | Inline::Directive { content: c, .. } => collect(c, out),
                 Inline::Image { alt, .. } => out.push_str(alt),
@@ -909,6 +927,69 @@ mod tests {
             parse_inlines("*foo**bar**baz*"),
             [Emph(vec![t("foo"), Strong(vec![t("bar")]), t("baz")])]
         );
+    }
+
+    #[test]
+    fn tildes_strike_text() {
+        let struck = |s: &str| Strike(vec![t(s)]);
+        // One tilde on each side, or two.
+        assert_eq!(
+            parse_inlines("was ~~20~~, ~now~ 15"),
+            [t("was "), struck("20"), t(", "), struck("now"), t(" 15")]
+        );
+        // Inside a word too, as asterisks are.
+        assert_eq!(parse_inlines("H~2~O"), [t("H"), struck("2"), t("O")]);
+        assert_eq!(parse_inlines("a~~b~~c"), [t("a"), struck("b"), t("c")]);
+        // A run pairs with the nearest run before it of as many tildes.
+        assert_eq!(parse_inlines("~~a~"), [t("~~a~")]);
+        assert_eq!(parse_inlines("~a~~"), [t("~a~~")]);
+        assert_eq!(parse_inlines("~~a~ and ~a~~"), [struck("a~ and ~a")]);
+        assert_eq!(parse_inlines("~~a~b~~"), [struck("a~b")]);
+        assert_eq!(
+            parse_inlines("~~about ~5 items~~"),
+            [struck("about ~5 items")]
+        );
+        assert_eq!(parse_inlines("~a~~b~"), [struck("a~~b")]);
+        assert_eq!(parse_inlines("~~a~~b~~"), [struck("a"), t("b~~")]);
+        assert_eq!(
+            parse_inlines("~~a ~b~ c~~"),
+            [Strike(vec![t("a "), struck("b"), t(" c")])]
+        );
+        // Three tildes or more are text, and close nothing.
+        assert_eq!(parse_inlines("x ~~~a~~~"), [t("x ~~~a~~~")]);
+        assert_eq!(parse_inlines("~~a~~~"), [t("~~a~~~")]);
+        assert_eq!(parse_inlines("~~a~~~~b~~"), [struck("a~~~~b")]);
+        // A run opens and closes where a run of asterisks does.
+        assert_eq!(parse_inlines("~~ a~~ and ~~a ~~"), [t("~~ a~~ and ~~a ~~")]);
+        assert_eq!(parse_inlines("a~~\"b\"~~"), [t("a~~\"b\"~~")]);
+        assert_eq!(
+            parse_inlines("a ~ b ~ c and ~5 or ~6"),
+            [t("a ~ b ~ c and ~5 or ~6")]
+        );
+        // With emphasis, the one that closes first is the one that is read.
+        assert_eq!(
+            parse_inlines("*~~a~~* ~~*b*~~"),
+            [
+                Emph(vec![struck("a")]),
+                t(" "),
+                Strike(vec![Emph(vec![t("b")])])
+            ]
+        );
+        assert_eq!(parse_inlines("*~~a*~~"), [Emph(vec![t("~~a")]), t("~~")]);
+        assert_eq!(parse_inlines("~~*a~~*"), [struck("*a"), t("*")]);
+        // A link and a code span bind tighter, and a backslash makes a
+        // tilde text.
+        assert_eq!(
+            parse_inlines("~~[a](x:y)~~ [~~b](x:y)~~"),
+            [
+                Strike(vec![link("x:y", vec![t("a")])]),
+                t(" "),
+                link("x:y", vec![t("~~b")]),
+                t("~~")
+            ]
+        );
+        assert_eq!(parse_inlines("~~`a~~`"), [t("~~"), Code("a~~".into())]);
+        assert_eq!(parse_inlines("\\~~a~~ ~\\~a~"), [t("~~a~~ "), struck("~a")]);
     }
 
     #[test]
@@ -1349,6 +1430,15 @@ mod tests {
             "a_ ".repeat(n),
             "*_a ".repeat(n),
             "*a_ ".repeat(n),
+            "~a ".repeat(n),
+            "a~ ".repeat(n),
+            "~a ~~a ".repeat(n),
+            "a~ a~~ ".repeat(n),
+            "~~a a~ ".repeat(n),
+            "*~a ".repeat(n),
+            "~".repeat(n),
+            "~~".repeat(n),
+            "a~".repeat(n),
             "*_".repeat(n),
             "_".repeat(n),
             "a_".repeat(n),

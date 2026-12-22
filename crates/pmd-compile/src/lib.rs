@@ -5,6 +5,7 @@
 //! entries, the images embedded, and a style section with its fonts.
 #![forbid(unsafe_code)]
 
+mod address;
 mod compile;
 mod front;
 mod look;

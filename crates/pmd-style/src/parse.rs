@@ -23,7 +23,8 @@ pub(crate) enum Decl {
     Direction(Direction),
     TextAlign(TextAlign),
     TextIndent(Length),
-    Underline(bool),
+    /// The lines of `text-decoration`: under the text, and through it.
+    Decoration(bool, bool),
     Orphans(u32),
     Widows(u32),
     ListStyle(ListStyle),
@@ -552,11 +553,22 @@ fn declaration(property: &str, value: &str) -> Result<Vec<Decl>, String> {
             ],
         )?)),
         "text-indent" => one(Decl::TextIndent(length(value, false)?)),
-        "text-decoration" => one(Decl::Underline(keyword(
-            value,
-            property,
-            &[("none", false), ("underline", true)],
-        )?)),
+        "text-decoration" => {
+            // `none`, or one of the two lines, or both in either order.
+            let words: Vec<&str> = value.split_ascii_whitespace().collect();
+            let (under, through) = match words.as_slice() {
+                ["none"] => (false, false),
+                ["underline"] => (true, false),
+                ["line-through"] => (false, true),
+                ["underline", "line-through"] | ["line-through", "underline"] => (true, true),
+                _ => {
+                    let message = "`text-decoration` must be `none`, or `underline`, \
+                                   `line-through` or the two";
+                    return Err(message.to_string());
+                }
+            };
+            one(Decl::Decoration(under, through))
+        }
         "orphans" => one(Decl::Orphans(count(value)?)),
         "widows" => one(Decl::Widows(count(value)?)),
         "list-style-type" => one(Decl::ListStyle(keyword(

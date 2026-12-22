@@ -452,6 +452,39 @@ mod tests {
     }
 
     #[test]
+    fn a_line_runs_under_text_through_it_or_both() {
+        let sheet = sheet(
+            "h1 { text-decoration: line-through underline; } h1 em { text-decoration: none; }",
+        );
+        let lines = |style: &Style| (style.underline, style.line_through);
+        let mut cascade = Cascade::new(&sheet);
+        assert_eq!(lines(&cascade.enter(el("body"))), (false, false));
+        assert_eq!(lines(&cascade.enter(el("p"))), (false, false));
+        // Struck text has a line through it, and what is in it inherits it.
+        assert_eq!(lines(&cascade.enter(el("del"))), (false, true));
+        assert_eq!(lines(&cascade.enter(el("strong"))), (false, true));
+        cascade.leave();
+        // The value is set as a whole: a link in struck text has both lines
+        // because the default stylesheet says so, and so has struck text
+        // in a link.
+        assert_eq!(lines(&cascade.enter(el("a"))), (true, true));
+        cascade.leave();
+        cascade.leave();
+        assert_eq!(lines(&cascade.enter(el("a"))), (true, false));
+        assert_eq!(lines(&cascade.enter(el("del"))), (true, true));
+        cascade.leave();
+        cascade.leave();
+        cascade.leave();
+        // Both lines in one rule, in either order, and `none` for neither.
+        assert_eq!(lines(&cascade.enter(el("h1"))), (true, true));
+        assert_eq!(lines(&cascade.enter(el("em"))), (false, false));
+        for bad in ["overline", "underline underline", "none underline", ""] {
+            let css = format!("p {{ text-decoration: {bad}; }}");
+            assert_eq!(error(&css), ("bad-style", 10), "{bad}");
+        }
+    }
+
+    #[test]
     fn fonts_and_pages() {
         let sheet = sheet(
             "/* fonts */ @font-face { font-family: \"Plex\"; src: url(asset:plex-bold); font-weight: bold; }

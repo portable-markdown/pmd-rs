@@ -6,6 +6,14 @@ members = ["crates/pmd-parser", "crates/pmd-style", "crates/pmd-layout", "crates
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -2 }
+correctness = { level = "deny", priority = -1 }
 
 [profile.release]
 lto = true

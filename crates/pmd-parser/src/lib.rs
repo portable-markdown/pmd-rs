@@ -32,7 +32,7 @@ mod unicode;
 
 pub use ast::{
     Align, Asset, Attrs, Block, BlockKind, Cell, Comment, Comments, Definition, Document, Encoding,
-    Field, Form, Heading, Inline, Join, Raw, Signature, TableRow,
+    Field, Form, Heading, Inline, Join, Raw, Signature, TableRow, ticked,
 };
 pub use check::{check, is_language_tag};
 pub use container::{parse, with_field, with_layout};

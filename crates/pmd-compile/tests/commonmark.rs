@@ -102,7 +102,13 @@ fn reader(markdown: &str, options: Options) -> String {
                 | Event::SoftBreak
                 | Event::HardBreak
                 | Event::InlineHtml(_)
-                | Event::Start(Tag::Emphasis | Tag::Strong | Tag::Link { .. } | Tag::Image { .. })
+                | Event::Start(
+                    Tag::Emphasis
+                        | Tag::Strong
+                        | Tag::Strikethrough
+                        | Tag::Link { .. }
+                        | Tag::Image { .. }
+                )
         );
         let block = matches!(
             &event,
@@ -186,6 +192,7 @@ fn reader(markdown: &str, options: Options) -> String {
                     Tag::TableCell => out.push_str("cell[ "),
                     Tag::Emphasis => out.push_str("em[ "),
                     Tag::Strong => out.push_str("strong[ "),
+                    Tag::Strikethrough => out.push_str("del[ "),
                     // The reader gives an e-mail address as it is written, and
                     // CommonMark gives the link to it a target with `mailto:`.
                     Tag::Link {
@@ -227,6 +234,13 @@ fn reader(markdown: &str, options: Options) -> String {
                 open.pop();
                 out.push_str("] ");
             }
+            Event::TaskListMarker(ticked) => {
+                // The box of an item is said first in the item, wherever
+                // the reader has it: in the paragraph or the heading that
+                // the item starts with.
+                let at = out.rfind("item[ ").map_or(out.len(), |at| at + 6);
+                out.insert_str(at, if ticked { "ticked " } else { "box " });
+            }
             other => {
                 flush(&mut out, &mut text);
                 write!(out, "other({other:?}) ").unwrap();
@@ -255,17 +269,28 @@ fn outline(blocks: &[Block]) -> String {
                 out.push_str("] ");
             }
             BlockKind::Quote(children) => write!(out, "quote[ {}] ", outline(children)).unwrap(),
-            BlockKind::List { start, items } => {
+            BlockKind::List {
+                start,
+                items,
+                ticked,
+            } => {
                 match start {
                     Some(start) => write!(out, "ol{start}[ ").unwrap(),
                     None => out.push_str("ul[ "),
                 }
-                for item in items {
-                    write!(out, "item[ {}] ", outline(item)).unwrap();
+                for (index, item) in items.iter().enumerate() {
+                    let said = match pmd_parser::ticked(ticked, index) {
+                        None => "",
+                        Some(false) => "box ",
+                        Some(true) => "ticked ",
+                    };
+                    write!(out, "item[ {said}{}] ", outline(item)).unwrap();
                 }
                 out.push_str("] ");
             }
-            BlockKind::Table { align, head, rows } => {
+            BlockKind::Table {
+                align, head, rows, ..
+            } => {
                 let align: Vec<&str> = align
                     .iter()
                     .map(|align| match align {
@@ -314,6 +339,7 @@ fn inlines(content: &[Inline]) -> String {
                     Inline::Strong(content) => {
                         write!(out, "strong[ {}] ", inlines(content)).unwrap();
                     }
+                    Inline::Strike(content) => write!(out, "del[ {}] ", inlines(content)).unwrap(),
                     Inline::Link {
                         target,
                         title,
@@ -474,7 +500,7 @@ impl Dice {
 
 /// What a body is made up of: pieces that follow one another in any order,
 /// with a blank line between two of them or with none.
-const PIECES: [&str; 64] = [
+const PIECES: [&str; 70] = [
     "# A heading",
     "## Another {#place}",
     "A line of text.",
@@ -538,6 +564,12 @@ const PIECES: [&str; 64] = [
     "> [c]: to:c\n> text with [c]",
     "- [a]: to:other\n\n\n  text in the item",
     "\\[a]: text that is no definition",
+    "- [ ] an item with a box\n- [x] a ticked one\n  and more of it",
+    "1. [x] # no heading after a box\n2. no box",
+    "- [ ]\n  text under a box",
+    "- [x]",
+    "- [x] [a]: text and no definition",
+    "> - [ ] | a |\n>   |---|\n>   | 1 |",
     "",
 ];
 
@@ -558,8 +590,8 @@ fn of_pieces(dice: &mut Dice) -> String {
 const MARKS: &[&str] = &[
     "a", "b", "word", " ", " ", " ", "*", "**", "`", "```", "[", "]", "(", ")", "!", ":", "::",
     "note", "{", "}", "{#a}", "|", "\\", "#", "# ", "> ", "- ", "+ ", "1. ", "12.", "-", "---",
-    "<", "^", "_", "__", "~~", "é", "\u{a0}", "\t", "=", "\"", ".", "&", "&amp;", "&#32;", "&#9;",
-    "&nbsp;", "&#10;", "1;", ";", "  ", "x:y", "](x:y)",
+    "<", "^", "_", "__", "~~", "~", "é", "\u{a0}", "\t", "=", "\"", ".", "&", "&amp;", "&#32;",
+    "&#9;", "&nbsp;", "&#10;", "1;", ";", "  ", "x:y", "](x:y)",
 ];
 
 /// A body of a few lines, each made up of some of the marks.
@@ -730,13 +762,25 @@ fn a_code_block_with_no_closing_line_is_read_as_commonmark_reads_it() {
     );
 }
 
-/// What a line of a body with tables is: rows of one to four cells, one of
-/// them with no pipe at its end, rows that can be delimiter rows, and lines
-/// that end a table.
-const ROWS: [&str; 29] = [
+/// What a line of a body with tables is: rows of one to four cells, some
+/// with no pipe at their start, at their end or anywhere, rows that can be
+/// delimiter rows, and lines that end a table.
+const ROWS: [&str; 41] = [
     "| a |",
     "| b |",
     "| a",
+    "| a | b",
+    "a | b",
+    "c | d |",
+    "x | y | z",
+    "a \\| b | c",
+    "a|",
+    "text",
+    "===",
+    "-|-",
+    "--- | ---",
+    ":-|-:|",
+    "-|",
     "| a | b |",
     "| c | d |",
     "| 1 | 2 | 3 |",
@@ -766,7 +810,12 @@ const ROWS: [&str; 29] = [
 ];
 
 /// A header row and a delimiter row of as many cells, which start a table.
-const HEADS: [(&str, &str); 6] = [
+const HEADS: [(&str, &str); 11] = [
+    ("a | b", "-|-"),
+    ("a | b |", "|---|---"),
+    ("| a | b", "--- | ---|"),
+    ("a|", "-|"),
+    ("| a | b |", ":-|-:"),
     ("| a |", "|---|"),
     ("| a | b |", "|---|:-:|"),
     ("| a | b |", "| --- | --- |"),
@@ -810,35 +859,43 @@ fn of_rows(dice: &mut Dice) -> String {
     body
 }
 
-/// A table is read as GitHub Flavored Markdown reads it, where its rows
-/// start and end with a pipe: a row that is written with fewer cells than
-/// the table has columns has empty cells after them, one with more is
-/// without those that have no column, and a delimiter row under a row with
-/// another number of cells makes no table. Every made-up body of such rows
-/// is read as a reader of that Markdown reads it, and a body with a row of
-/// another number of cells is read and not valid. Two kinds of body are left
-/// out. One has two or more header rows, which that Markdown does not have
-/// and reads as a paragraph and one header row. The other has a row of a
-/// table with no pipe at its end, which is a row there and an error here.
+/// The lines, counted from one, of the header rows with no pipe at their
+/// start that are the first of their table.
+fn bare_heads(blocks: &[Block], lines: &mut Vec<usize>) {
+    for block in blocks {
+        match &block.kind {
+            BlockKind::Table { head, .. } if head[0].bare => lines.push(head[0].line),
+            BlockKind::Quote(children) => bare_heads(children, lines),
+            BlockKind::List { items, .. } => {
+                items.iter().for_each(|item| bare_heads(item, lines));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A table is read as GitHub Flavored Markdown reads it: a row that is
+/// written with fewer cells than the table has columns has empty cells
+/// after them, one with more is without those that have no column, a row
+/// needs no pipe at its start or at its end, a line of text straight after
+/// a table is a row of it, and a delimiter row under a row with another
+/// number of cells makes no table. Every made-up body of such rows is read
+/// as a reader of that Markdown reads it, and a body with a row of another
+/// number of cells or without one of the two pipes is read and not valid.
+/// One kind of body is left out: with two or more header rows, which that
+/// Markdown does not have and reads as a paragraph and one header row. And
+/// the reader of this test has a table whose header row starts with no pipe
+/// only at the start of a paragraph, where that Markdown has it under any
+/// line of one: it is given a blank line above such a header row.
 #[test]
 fn a_table_row_is_read_as_github_flavored_markdown_reads_it() {
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     let (mut read, mut tables, mut uneven, mut text) = (0, 0, 0, 0);
-    let (mut heads, mut ends) = (0, 0);
+    let (mut heads, mut bare, mut apart) = (0, 0, 0);
     for _ in 0..60_000 {
         let body = of_rows(&mut dice);
         let whole = file(&body);
-        let document = match parse(&whole) {
-            Ok(document) => document,
-            Err(error) => {
-                assert!(
-                    error.message.contains("ends with `|`"),
-                    "{error:?} {body:?}"
-                );
-                ends += 1;
-                continue;
-            }
-        };
+        let document = parse(&whole).unwrap_or_else(|error| panic!("{error:?} {body:?}"));
         let ours = outline(&document.body);
         if ours.matches("head[").count() != ours.matches("table(").count() {
             heads += 1;
@@ -853,16 +910,130 @@ fn a_table_row_is_read_as_github_flavored_markdown_reads_it() {
             problems.iter().all(|problem| problem.code == "bad-table"),
             "{problems:?} {body:?}"
         );
-        uneven += usize::from(!problems.is_empty());
-        assert_eq!(ours, with_tables(&body), "{body:?}");
+        let without = |problem: &&pmd_parser::Error| problem.message.contains("starts with `|`");
+        uneven += usize::from(problems.iter().any(|problem| !without(&problem)));
+        bare += usize::from(problems.iter().any(|problem| without(&problem)));
+        let mut lines = Vec::new();
+        bare_heads(&document.body, &mut lines);
+        let first = whole[..whole.find(&body).unwrap()].matches('\n').count() + 1;
+        let mut theirs: Vec<&str> = body.split('\n').collect();
+        // What a line is after what holds it.
+        let held = |line: &str| -> String {
+            let holds = ["> ", "- ", "1. ", "   ", "  "];
+            let hold = holds.iter().find_map(|hold| line.strip_prefix(hold));
+            hold.unwrap_or(line).to_string()
+        };
+        for line in lines.iter().rev().filter(|&&line| line > first) {
+            let above = theirs[line - first - 1];
+            if held(theirs[line - first]).starts_with('|') || held(above).is_empty() {
+                continue;
+            }
+            let blank = if above.starts_with('>') { ">" } else { "" };
+            theirs.insert(line - first, blank);
+            apart += 1;
+        }
+        assert_eq!(ours, with_tables(&theirs.join("\n")), "{body:?}");
     }
-    // Enough of the bodies have a table, a row of another number of cells
-    // and a delimiter row that makes no table, for this to say something.
+    // Enough of the bodies have a table, a row of another number of cells,
+    // a row without one of its two pipes and a delimiter row that makes no
+    // table, for this to say something.
     assert!(
-        read > 48_000 && tables > 36_000 && uneven > 25_000 && text > 15_000,
+        read > 50_000
+            && tables > 40_000
+            && uneven > 28_000
+            && bare > 30_000
+            && text > 10_000
+            && apart > 6_000,
         "{read} bodies read, {tables} with a table, {uneven} with a row of another number of \
-         cells, {text} with a delimiter row that is text, {heads} left out for their header \
-         rows and {ends} for a row with no pipe at its end"
+         cells, {bare} with a row without one of its two pipes, {text} with a delimiter row \
+         that is text, {heads} left out for their header rows, and {apart} header rows given \
+         a blank line above them"
+    );
+}
+
+/// What a line of a body with struck text is made of: runs of tildes, the
+/// marks of emphasis, of code and of links, words and punctuation.
+const TILDES: [&str; 30] = [
+    "a", "b", "word", "2", " ", " ", " ", "~", "~", "~", "~~", "~~", "~~~", "*", "**", "_", "`",
+    "\\", ".", "!", "(", ")", "[", "]", "](x:y)", "é", "\u{a0}", "&amp;", "<b>", "-",
+];
+
+/// A body of one line made up of some of those.
+fn of_tildes(dice: &mut Dice) -> String {
+    let mut body = String::new();
+    for _ in 0..2 + dice.roll(9) {
+        body.push_str(TILDES[dice.roll(TILDES.len())]);
+    }
+    body.push('\n');
+    body
+}
+
+/// Whether the reader that this compares with is known to read the tildes
+/// of a line in another way than GitHub Flavored Markdown does. One tilde
+/// between two characters of a word opens and closes nothing there, two
+/// tildes after a word open before punctuation, and a run that closes
+/// nothing hides the runs of the other length that are before it, so a
+/// line with runs of both lengths is left out. A run after a tilde that a
+/// backslash makes text closes there, as if the two were one run.
+fn read_apart(body: &str) -> bool {
+    let chars: Vec<char> = body.chars().collect();
+    let (mut ones, mut twos) = (false, false);
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at] != '~' {
+            // A tilde after a backslash is in no run, and that reader takes
+            // a run after it to go on from it.
+            if chars[at] == '\\' && chars.get(at + 1) == Some(&'~') {
+                if chars.get(at + 2) == Some(&'~') {
+                    return true;
+                }
+                at += 1;
+            }
+            at += 1;
+            continue;
+        }
+        let run = chars[at..].iter().take_while(|&&c| c == '~').count();
+        let before = at.checked_sub(1).map(|k| chars[k]);
+        let after = chars.get(at + run).copied();
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let mark = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+        match run {
+            1 if word(before) && word(after) => return true,
+            2 if word(before) && mark(after) => return true,
+            1 => ones = true,
+            2 => twos = true,
+            _ => {}
+        }
+        at += run;
+    }
+    ones && twos
+}
+
+#[test]
+fn struck_text_is_read_as_github_flavored_markdown_reads_it() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut same, mut struck, mut apart) = (0, 0, 0);
+    for _ in 0..60_000 {
+        let body = of_tildes(&mut dice);
+        if read_apart(&body) {
+            apart += 1;
+            continue;
+        }
+        let whole = file(&body);
+        let document = parse(&whole).unwrap();
+        let ours = outline(&document.body);
+        assert_eq!(
+            ours,
+            reader(&body, Options::ENABLE_STRIKETHROUGH),
+            "{body:?}"
+        );
+        same += 1;
+        struck += usize::from(ours.contains("del["));
+    }
+    // Enough of the lines hold struck text for this to say something.
+    assert!(
+        same > 50_000 && struck > 2_000,
+        "{same} lines read the same, {struck} with struck text, {apart} left out"
     );
 }
 
@@ -1058,9 +1229,113 @@ fn of_names(dice: &mut Dice) -> String {
     body
 }
 
+/// Whether a body has a line that is the markers of list items and a box
+/// and nothing else, with a blank line after it. The reader of this test
+/// ends the item there, as it ends an item that holds nothing, and what
+/// comes after the blank line is in the item for CommonMark, whose item
+/// holds the brackets.
+fn box_alone_over_a_blank_line(body: &str) -> bool {
+    let lines: Vec<&str> = body.split('\n').collect();
+    lines.windows(2).any(|pair| {
+        let mut line = pair[0].trim_matches([' ', '\t']);
+        let mut items = 0;
+        loop {
+            let after = line.trim_start_matches(['>', ' ']);
+            let digits = after.trim_start_matches(|ch: char| ch.is_ascii_digit());
+            let marked = match digits.len() < after.len() {
+                true => digits.strip_prefix(['.', ')']),
+                false => after.strip_prefix(['-', '*', '+']),
+            };
+            match marked.filter(|rest| rest.starts_with([' ', '\t'])) {
+                Some(rest) => (line, items) = (rest.trim_start_matches([' ', '\t']), items + 1),
+                None => break,
+            }
+        }
+        let boxed = matches!(line, "[ ]" | "[x]" | "[X]" | "[\t]");
+        items > 0 && boxed && pair[1].trim_matches([' ', '\t']).is_empty()
+    })
+}
+
+/// How a line of a body with boxes starts, and what follows.
+const BEFORE_BOX: [&str; 14] = [
+    "- ", "- ", "- ", "* ", "1. ", "2) ", "> ", "> - ", "- - ", "-   ", "  ", "    ", "", "-",
+];
+const BOXES: [&str; 24] = [
+    "[ ] a",
+    "[x] a",
+    "[X] a",
+    "[ ]",
+    "[x]",
+    "[ ] ",
+    "[x]\ta",
+    "[\t] a",
+    "[ ]a",
+    "[] a",
+    "[-] a",
+    "[  ] a",
+    "\\[ ] a",
+    "[ ] # a",
+    "[x] - a",
+    "[ ] > a",
+    "[ ] [x] a",
+    "[x](to:a) b",
+    "[ ] a  ",
+    "a",
+    "",
+    "---",
+    "===",
+    "    a",
+];
+
+/// A body of a few lines, each a start and what follows it.
+fn of_boxes(dice: &mut Dice) -> String {
+    let mut body = String::new();
+    for line in 0..1 + dice.roll(5) {
+        if line > 0 {
+            body.push('\n');
+        }
+        body.push_str(BEFORE_BOX[dice.roll(BEFORE_BOX.len())]);
+        body.push_str(BOXES[dice.roll(BOXES.len())]);
+    }
+    body
+}
+
+/// The box of a list item is read as a reader of GitHub Flavored Markdown
+/// reads it: where it is, whether it is ticked, and what the lines after
+/// it are. One shape is left out and counted, a box alone on its line over
+/// a blank line, where that reader ends the item.
+#[test]
+fn a_box_is_read_as_github_flavored_markdown_reads_it() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut same, mut boxed, mut apart) = (0, 0, 0);
+    let options = Options::ENABLE_TASKLISTS;
+    for _ in 0..60_000 {
+        let body = of_boxes(&mut dice);
+        if box_alone_over_a_blank_line(&body) {
+            apart += 1;
+            continue;
+        }
+        let whole = file(&body);
+        let document = parse(&whole).unwrap();
+        let ours = outline(&document.body);
+        // That reader finds no box in brackets that end the text, so the
+        // text it is given ends with a line end.
+        assert_eq!(ours, reader(&format!("{body}\n"), options), "{body:?}");
+        same += 1;
+        boxed += usize::from(ours.contains("item[ box ") || ours.contains("item[ ticked "));
+    }
+    // Enough of the bodies hold a box for this to say something.
+    assert!(
+        same > 50_000 && boxed > 20_000,
+        "{same} bodies read the same, {boxed} with a box, {apart} left out"
+    );
+}
+
 /// A link and an image by reference, and the definitions they name, are
 /// read as a CommonMark reader reads them: every made-up body with
-/// definitions and names that is read is read as that reader reads it.
+/// definitions and names that is read is read as that reader reads it. The
+/// reader reads the box of a list item too, since brackets start an item in
+/// some of the bodies.
 #[test]
 fn links_by_reference_are_read_as_commonmark_reads_them() {
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
@@ -1074,7 +1349,10 @@ fn links_by_reference_are_read_as_commonmark_reads_them() {
         read += 1;
         let ours = outline(&document.body);
         named += usize::from(ours.contains("(\"x:"));
-        assert_eq!(ours, commonmark(&body), "{body:?}");
+        if box_alone_over_a_blank_line(&body) {
+            continue;
+        }
+        assert_eq!(ours, reader(&body, Options::ENABLE_TASKLISTS), "{body:?}");
     }
     // Enough of the bodies are read, and hold a link or an image that names
     // a definition, for this to say something.
@@ -1180,7 +1458,7 @@ fn shape(blocks: &[Block]) -> String {
             BlockKind::Paragraph(_) => out.push_str("p "),
             BlockKind::Heading { level, attrs, .. } => write!(out, "h{level}{attrs:?} ").unwrap(),
             BlockKind::Quote(blocks) => write!(out, "quote[ {}] ", shape(blocks)).unwrap(),
-            BlockKind::List { start, items } => {
+            BlockKind::List { start, items, .. } => {
                 write!(out, "list{start:?}[ ").unwrap();
                 for item in items {
                     write!(out, "item[ {}] ", shape(item)).unwrap();
@@ -1190,7 +1468,9 @@ fn shape(blocks: &[Block]) -> String {
             BlockKind::Directive { children, .. } => {
                 write!(out, "directive[ {}] ", shape(children)).unwrap()
             }
-            BlockKind::Table { align, head, rows } => {
+            BlockKind::Table {
+                align, head, rows, ..
+            } => {
                 let cells = |rows: &[pmd_parser::TableRow]| {
                     let cells: Vec<usize> = rows.iter().map(|row| row.cells.len()).collect();
                     format!("{cells:?}")

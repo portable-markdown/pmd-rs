@@ -25,19 +25,32 @@ pub(crate) struct Markdown {
     pub notes: Vec<Note>,
 }
 
-/// Reads CommonMark with pipe tables, a metadata block and the quotes that
-/// GitHub shows as notes. An attribute block that ends a heading is read as
-/// PMD reads it.
+/// Reads CommonMark with pipe tables, text that is struck through, list
+/// items with a box, a metadata block and the quotes that GitHub shows as
+/// notes. An attribute block that ends a heading is read as PMD reads it.
 ///
 /// A footnote is a `footnote` directive where the Markdown has its text,
 /// and a link to it where the Markdown refers to it.
 ///
 /// What PMD has no syntax for is read as PMD reads it, as plain text:
-/// strikethrough, task lists and math. So is raw HTML, apart from a
-/// comment, which is left out, and `<br>`, which is a hard break.
+/// math. So is raw HTML, apart from a comment, which is left out, and
+/// `<br>`, which is a hard break.
 pub(crate) fn read(source: &str) -> Markdown {
+    // A box that ends the Markdown is a box only before the end of a line.
+    let ended;
+    let source = if source.ends_with('\n') {
+        source
+    } else {
+        ended = format!("{source}\n");
+        &ended
+    };
     let (front, lines_before, body) = split_front(source);
-    let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_GFM;
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM;
     let mut starts = vec![0];
     starts.extend(body.match_indices('\n').map(|(at, _)| at + 1));
     let mut parser = Parser::new_ext(body, options).into_offset_iter();
@@ -50,6 +63,7 @@ pub(crate) fn read(source: &str) -> Markdown {
         starts,
         line_offset: lines_before,
         notes: Vec::new(),
+        ticked: None,
     };
     let blocks = reader.blocks();
     for (at, text) in left_out {
@@ -208,6 +222,9 @@ struct Reader<'a> {
     /// Lines of the file before the source, for a line past the front matter.
     line_offset: usize,
     notes: Vec<Note>,
+    /// The box that the list item being read starts with, once it is met:
+    /// whether it is ticked.
+    ticked: Option<bool>,
 }
 
 impl<'a> Reader<'a> {
@@ -315,6 +332,12 @@ impl<'a> Reader<'a> {
                         None => continue,
                     }
                 }
+                // The box of an item that has nothing on the line of the box.
+                Event::TaskListMarker(ticked) => {
+                    self.at += 1;
+                    self.ticked = Some(ticked);
+                    continue;
+                }
                 // In a list with no blank lines, the text of an item is not
                 // in a paragraph.
                 _ => BlockKind::Paragraph(self.inlines()),
@@ -402,14 +425,26 @@ impl<'a> Reader<'a> {
                 BlockKind::Paragraph(content)
             }
             Tag::List(start) => {
-                let mut items = Vec::new();
+                let (mut items, mut ticked) = (Vec::new(), Vec::new());
                 while matches!(self.peek(), Some(Event::Start(Tag::Item))) {
                     self.at += 1;
+                    // The box of an item comes with the first of its text,
+                    // before any list that the item holds.
+                    let outer = self.ticked.take();
                     items.push(self.blocks());
+                    ticked.push(std::mem::replace(&mut self.ticked, outer));
                     self.end();
                 }
                 self.end();
-                BlockKind::List { start, items }
+                // As the parser gives them: no entries for a list with no box.
+                if ticked.iter().all(Option::is_none) {
+                    ticked.clear();
+                }
+                BlockKind::List {
+                    start,
+                    items,
+                    ticked,
+                }
             }
             Tag::Table(alignment) => {
                 let align = alignment.iter().map(|alignment| match alignment {
@@ -450,6 +485,7 @@ impl<'a> Reader<'a> {
                         attrs: Attrs::default(),
                         cells,
                         written: None,
+                        bare: false,
                     };
                     if header {
                         head.push(row);
@@ -462,6 +498,7 @@ impl<'a> Reader<'a> {
                     align: align.collect(),
                     head,
                     rows,
+                    bare: false,
                 }
             }
             Tag::FootnoteDefinition(label) => {
@@ -515,6 +552,7 @@ impl<'a> Reader<'a> {
                 Event::Code(text) => out.push(Inline::Code(text.to_string())),
                 Event::SoftBreak => out.push(Inline::SoftBreak),
                 Event::HardBreak => out.push(Inline::HardBreak),
+                Event::TaskListMarker(ticked) => self.ticked = Some(ticked),
                 Event::Html(html) | Event::InlineHtml(html) => {
                     let tag: String = html.chars().filter(|ch| !ch.is_whitespace()).collect();
                     let kept = without_comments(&html);
@@ -543,6 +581,11 @@ impl<'a> Reader<'a> {
                     let content = self.inlines();
                     self.end();
                     out.push(Inline::Strong(content));
+                }
+                Event::Start(Tag::Strikethrough) => {
+                    let content = self.inlines();
+                    self.end();
+                    out.push(Inline::Strike(content));
                 }
                 Event::Start(Tag::Link {
                     link_type,
@@ -682,6 +725,7 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
             Inline::Text(text) | Inline::Code(text) | Inline::Html(text) => out.push_str(text),
             Inline::Emph(content)
             | Inline::Strong(content)
+            | Inline::Strike(content)
             | Inline::Link { content, .. }
             | Inline::Directive { content, .. } => out.push_str(&plain(content)),
             Inline::Image { alt, .. } => out.push_str(alt),

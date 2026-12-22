@@ -1,0 +1,50 @@
+# cargo-deny's checks of the dependency graph, which `cargo deny check` reads.
+
+[graph]
+# The platforms the crates are built for: macOS on Apple silicon, Linux on
+# x86-64, and the web, where pmd-web runs as a WebAssembly module.
+targets = ["aarch64-apple-darwin", "wasm32-unknown-unknown", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+# A RustSec advisory, a vulnerability, an unmaintained crate or unsound code,
+# fails the check, as does a yanked version; an exception goes into `ignore`
+# with its reason.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Each licence some dependency needs, allowed on purpose. Every other crate
+# offers MIT, so a licence that only an alternative to MIT names (Apache-2.0
+# beside MIT, Unlicense) is not needed by itself. The licences of
+# dev-dependencies are not checked (cargo-deny's default). The fonts that
+# pmd-compile embeds are not crates: their licence, the SIL Open Font
+# License, is in crates/pmd-compile/fonts/OFL.txt.
+allow = [
+  "MIT",
+  # unicode-linebreak, through pmd-layout
+  "Apache-2.0",
+  # yoke and zerofrom, through harfrust and read-fonts, and the tables of
+  # unicode-ident, beside MIT OR Apache-2.0
+  "Unicode-3.0",
+  # foldhash, through read-fonts
+  "Zlib",
+]
+confidence-threshold = 0.8
+
+# The crates are not published, so their own licence is not checked.
+[licenses.private]
+ignore = true
+
+[bans]
+# Two versions of a crate that come through the dependencies' own
+# requirements (`cargo tree -d` lists them) are not refused.
+multiple-versions = "allow"
+# A dependency without a version is refused, except the crates' path
+# dependencies on each other.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# crates.io alone.
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -95,10 +95,7 @@ fn the_loose_forms_of_markdown_are_written_in_the_one_form_of_pmd() {
             "[a][r] [r] [b](<https://x.test/a b> 'title')\n\n[r]: https://x.test/r",
             "[a](https://x.test/r) [r](https://x.test/r) [b](https://x.test/a%20b \"title\")",
         ),
-        (
-            "<https://x.test> <a@x.test>",
-            "[https://x.test](https://x.test) [a@x.test](mailto:a@x.test)",
-        ),
+        ("<https://x.test> <a@x.test>", "<https://x.test> <a@x.test>"),
         (
             "a | b\n-|:-:\n1 | 2 | 3\n4",
             "| a | b |\n|---|:-:|\n| 1 | 2 |\n| 4 |  |",
@@ -141,12 +138,106 @@ fn text_that_pmd_would_read_as_markup_is_escaped() {
         ),
         ("a\\*b\\* \\[c\\](d) \\`e\\`", "a\\*b\\* [c\\](d) \\`e\\`"),
         // What PMD has no syntax for is the text it is.
-        ("~~a~~ $b$ H~2~O [^none]", "~~a~~ $b$ H~2~O [^none]"),
+        ("$b$ H^2^O [^none]", "$b$ H^2^O [^none]"),
         ("- [ ] a\n- [x] b", "- [ ] a\n- [x] b"),
     ];
     for (markdown, expected) in cases {
         assert_eq!(body(markdown), expected, "{markdown:?}");
     }
+}
+
+#[test]
+fn struck_text_is_written_between_two_tildes() {
+    let cases = [
+        ("Was ~~20~~ now ~15~.", "Was ~~20~~ now ~~15~~."),
+        ("~~*a* and `b`~~", "~~*a* and `b`~~"),
+        ("| a |\n|---|\n| ~~b~~ |", "| a |\n|---|\n| ~~b~~ |"),
+        // A tilde that strikes nothing is text, and is written as text.
+        ("a ~ b ~~~ c", r"a \~ b \~\~\~ c"),
+        (r"about \~5 and ~~~~", r"about \~5 and \~\~\~\~"),
+        // One tilde between two characters of a word strikes nothing for
+        // the reader of the Markdown.
+        ("H~2~O", r"H\~2\~O"),
+    ];
+    for (markdown, expected) in cases {
+        assert_eq!(body(markdown), expected, "{markdown:?}");
+        assert!(notes(markdown).is_empty(), "{markdown:?}");
+    }
+    // That reader lets two tildes open after a word and before punctuation,
+    // where they open nothing in PMD.
+    let stuck = compiled_with("a~~!b~~", None).unwrap_err();
+    assert_eq!(stuck.line, Some(1));
+    assert!(stuck.text.contains("struck text starts or ends"), "{stuck}");
+}
+
+#[test]
+fn a_task_list_is_written_with_its_boxes() {
+    let cases = [
+        ("- [ ] a\n- [x] b\n- c", "- [ ] a\n- [x] b\n- c"),
+        ("* [X] a", "- [x] a"),
+        ("1. [ ] a\n2. [x] b", "1. [ ] a\n2. [x] b"),
+        ("- [ ] a\n  - [x] b", "- [ ] a\n  - [x] b"),
+        ("- [ ] a\n\n  b", "- [ ] a\n\n  b"),
+        ("- [ ]", "- [ ]"),
+        ("- [x]\n- a", "- [x]\n- a"),
+        ("- [ ]\n  > a", "- [ ]\n  > a"),
+        ("- [x] # a", "- [x] \\# a"),
+        // A heading of the item, which the reader of the Markdown gives
+        // the box of, is under the box.
+        ("- [ ] a\n  ---", "- [ ]\n  ## a"),
+        // Brackets that are no box are text, and stay text.
+        ("- [-] a\n- [ ]b", "- [-] a\n- [ ]b"),
+        (r"- \[ ] a", r"- \[ ] a"),
+        ("-\n  [x] a", r"- \[x] a"),
+    ];
+    for (markdown, expected) in cases {
+        assert_eq!(body(markdown), expected, "{markdown:?}");
+        assert!(notes(markdown).is_empty(), "{markdown:?}");
+    }
+    // The brackets are the box, though a definition has their name, and
+    // the definition is then one that nothing names.
+    let named = "- [x] a\n\n[x]: https://a.example/";
+    assert_eq!(body(named), "- [x] a");
+    assert_eq!(notes(named).len(), 1, "{:?}", notes(named));
+}
+
+#[test]
+fn an_address_in_the_text_is_written_as_a_link_and_noted() {
+    // GitHub Flavored Markdown makes a link of an address that the text
+    // holds as it is, and CommonMark and PMD read it as text.
+    let markdown = "See https://a.example/b, www.a.example and me@a.example.\n\n| a |\n|---|\n| (http://a.example) |";
+    assert_eq!(
+        body(markdown),
+        "See <https://a.example/b>, [www.a.example](http://www.a.example) and <me@a.example>.\n\n| a |\n|---|\n| (<http://a.example>) |"
+    );
+    assert_eq!(
+        notes(markdown),
+        [
+            "1: the address `https://a.example/b` is written as a link",
+            "1: the address `www.a.example` is written as a link",
+            "1: the address `me@a.example` is written as a link",
+            "5: the address `http://a.example` is written as a link"
+        ]
+    );
+    // In emphasis and at the start of a line too. What is a link, code or
+    // an address between `<` and `>` already is left as it is.
+    let markdown = "*https://a.example* ~~me@a.example~~\nwww.a.example [https://b.example](https://c.example) `https://d.example` <https://e.example>";
+    assert_eq!(
+        body(markdown),
+        "*<https://a.example>* ~~<me@a.example>~~\n[www.a.example](http://www.a.example) [https://b.example](https://c.example) `https://d.example` <https://e.example>"
+    );
+    assert_eq!(notes(markdown).len(), 3);
+    // After a letter, a quote or a code span it is text, and so is one
+    // with no period in its host.
+    let markdown =
+        "xhttps://a.example \"https://a.example\" `a`https://a.example http://localhost:3000";
+    assert_eq!(body(markdown), markdown);
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+    // Where the link could not be written, the address stays the text it
+    // is: emphasis that touches a word cannot start with `<`.
+    let markdown = "a*https://a.example*b";
+    assert_eq!(body(markdown), markdown);
+    assert_eq!(notes(markdown), [] as [&str; 0]);
 }
 
 #[test]
@@ -241,6 +332,21 @@ fn a_table_row_that_is_filled_or_cut_is_noted() {
     );
     // A delimiter row under a row of other cells makes no table.
     assert_eq!(notes("| a | b |\n|---|\n| 1 |\n"), [] as [&str; 0]);
+}
+
+#[test]
+fn a_table_is_written_with_a_pipe_at_both_ends_of_every_row() {
+    // The Markdown needs neither, and a document needs both.
+    let markdown = "Item | Qty\n--- | --:\nPaper | 2\n| Ink | 1\nPens | 3 |\n";
+    assert_eq!(
+        body(markdown),
+        "| Item | Qty |\n|---|--:|\n| Paper | 2 |\n| Ink | 1 |\n| Pens | 3 |"
+    );
+    assert_eq!(notes(markdown), [] as [&str; 0]);
+    // The reader has such a table at the start of a paragraph only. Under
+    // other lines its rows are text, and are written to be read as text.
+    let markdown = "Sizes:\nItem | Qty\n--- | --:\n";
+    assert_eq!(body(markdown), "Sizes:\nItem | Qty\n\\--- | --:");
 }
 
 #[test]
@@ -409,7 +515,7 @@ fn an_image_in_a_file_is_embedded() {
     let markdown = "text\n\n![Remote](https://x.test/a.png) ![](https://x.test/b.png)";
     assert_eq!(
         body(markdown),
-        "text\n\n[Remote](https://x.test/a.png) [https://x.test/b.png](https://x.test/b.png)"
+        "text\n\n[Remote](https://x.test/a.png) <https://x.test/b.png>"
     );
     assert_eq!(notes(markdown).len(), 2);
     let missing = compiled_with("text\n\n![x](missing.png)", None).unwrap_err();

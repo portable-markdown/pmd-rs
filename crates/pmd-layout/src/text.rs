@@ -965,21 +965,27 @@ impl Prepared {
         let underline =
             |span: usize, face: usize, from: Units, to: Units, items: &mut Vec<Item>| {
                 let span_style = &para.spans[span].style;
-                if !span_style.underline || to <= from {
+                if to <= from {
                     return;
                 }
                 let face = &fonts.faces[face];
-                let top =
-                    baseline - scale(face.underline.0, span_style.font_size, face.units_per_em);
-                let height =
-                    scale(face.underline.1, span_style.font_size, face.units_per_em).max(1);
-                items.push(Item::Rect {
-                    x: from,
-                    y: top,
-                    width: to - from,
-                    height,
-                    color: span_style.color,
-                });
+                // Section 6.8: a line under the text and a line through it,
+                // each where the face says and as thick as it says.
+                let lines = [
+                    (span_style.underline, face.underline),
+                    (span_style.line_through, face.strike),
+                ];
+                for (_, (position, thickness)) in lines.into_iter().filter(|line| line.0) {
+                    let top = baseline - scale(position, span_style.font_size, face.units_per_em);
+                    let height = scale(thickness, span_style.font_size, face.units_per_em).max(1);
+                    items.push(Item::Rect {
+                        x: from,
+                        y: top,
+                        width: to - from,
+                        height,
+                        color: span_style.color,
+                    });
+                }
             };
 
         // The language that the line has stated for what comes next, if it

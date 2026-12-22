@@ -46,13 +46,13 @@ cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...
 
 ## From Markdown
 
-`pmd compile notes.md notes.pmd` reads CommonMark with pipe tables and footnotes, and writes the same document in the stricter syntax of PMD: `#` headings, `*` emphasis, `-` bullets, links with their targets in place, exact indentation.
+`pmd compile notes.md notes.pmd` reads CommonMark with pipe tables, struck text, task lists and footnotes, and writes the same document in the stricter syntax of PMD: `#` headings, `*` emphasis, `-` bullets, links with their targets in place, exact indentation.
 
 - **Meta:** the front matter, between two `---` lines at the top, gives the meta entries. With no `title` there, the first heading of level 1 is the title.
 - **Images:** an image named by a path is embedded. An image at a URL is left as a link.
-- **Links:** a link to a heading by the name GitHub gives it, such as `#getting-started`, gives that heading its id. A link to another file is left as its text.
+- **Links:** a link to a heading by the name GitHub gives it, such as `#getting-started`, gives that heading its id. A link to another file is left as its text. An address that the text holds as it is, such as `https://example.org`, `www.example.org` or `me@example.org`, is written as a link, as GitHub Flavored Markdown reads it.
 - **Fonts:** the built-in style embeds the faces the text needs of Noto Serif and Noto Sans Mono, cut down to Latin text. A style sheet given as the third argument takes its place, and the font files it names with `url(<path>)` are embedded.
-- **What PMD has no syntax for:** HTML is not valid in a PMD file. It is kept as the text it is, with a backslash before each `<`, apart from comments, which are left out, and `<br>`, which is a line break. Strikethrough, task lists and math are kept as text too.
+- **What PMD has no syntax for:** HTML is not valid in a PMD file. It is kept as the text it is, with a backslash before each `<`, apart from comments, which are left out, and `<br>`, which is a line break. Math is kept as text too.
 
 What the compiler leaves out or changes is printed as a note with its line. A file that would not be valid PMD, or whose fonts lack a character of its text, is not written, and the error names the line of the Markdown.
 
@@ -61,17 +61,20 @@ What the compiler leaves out or changes is printed as a note with its line. A fi
 The `pmd-web` crate compiles to a WebAssembly module that imports nothing:
 
 ```
-rustup target add wasm32-unknown-unknown
 cargo build -p pmd-web --target wasm32-unknown-unknown --release
 ```
+
+The module is `target/wasm32-unknown-unknown/release/pmd_web.wasm`. rustup installs the target, which `rust-toolchain.toml` names, and `just wasm` runs the same build.
 
 The repository of the same name, [`pmd-web`](https://github.com/portable-markdown/pmd-web), builds on it: JavaScript that opens a file with the module, and the `<pmd-view>` element, which shows a file on a web page. The site at [portablemarkdown.com](https://portablemarkdown.com) is the [`site`](https://github.com/portable-markdown/site) repository.
 
 ## Tests
 
 ```
-cargo test
+just check
 ```
+
+That checks the formatting with `cargo fmt --all --check`, runs clippy with `cargo clippy --workspace --all-targets --locked -- -D warnings`, the tests with `cargo test --workspace --locked`, and `cargo deny check` on the dependencies (`deny.toml`), builds the WebAssembly module, and stops at the first that fails. `just --list` gives a recipe for each, such as `just test`. It needs [`just`](https://github.com/casey/just) and [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny). `rust-toolchain.toml` pins the Rust that cargo uses here, 1.100.1, with clippy and rustfmt.
 
 The layout of each sample is recorded in `crates/pmd-layout/tests/recorded`. After a deliberate change to the layout rules, record them again with `PMD_BLESS=1 cargo test -p pmd-layout recorded_layout`.
 

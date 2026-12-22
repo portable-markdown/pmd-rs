@@ -4,6 +4,7 @@ description = "Command-line tool for the Portable Markdown"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "pmd"
@@ -13,3 +14,6 @@ path = "src/main.rs"
 pmd-compile = { path = "../pmd-compile" }
 pmd-layout = { path = "../pmd-layout" }
 pmd-parser = { path = "../pmd-parser" }
+
+[lints]
+workspace = true

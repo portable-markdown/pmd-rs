@@ -161,7 +161,10 @@ fn block_fields<'d>(blocks: &'d [Block], found: &mut Vec<Field<'d>>) {
 fn inline_fields<'d>(inlines: &'d [Inline], found: &mut Vec<Field<'d>>) {
     for inline in inlines {
         match inline {
-            Inline::Emph(content) | Inline::Strong(content) | Inline::Link { content, .. } => {
+            Inline::Emph(content)
+            | Inline::Strong(content)
+            | Inline::Strike(content)
+            | Inline::Link { content, .. } => {
                 inline_fields(content, found);
             }
             Inline::Directive {
@@ -305,6 +308,12 @@ pub struct Block {
     pub kind: BlockKind,
 }
 
+/// Whether item `index` of a list has a box, and whether the box is ticked:
+/// `ticked` is the list's entries, which may be fewer than its items.
+pub fn ticked(ticked: &[Option<bool>], index: usize) -> Option<bool> {
+    ticked.get(index).copied().flatten()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockKind {
     Heading {
@@ -326,12 +335,19 @@ pub enum BlockKind {
     List {
         start: Option<u64>,
         items: Vec<Vec<Block>>,
+        /// For each item, whether it has a box, and whether the box is
+        /// ticked. A list with no box has no entries, and so has an item
+        /// past the last entry: see [`ticked`].
+        ticked: Vec<Option<bool>>,
     },
     Table {
         align: Vec<Align>,
         /// The header rows: those above the delimiter row. There is at least one.
         head: Vec<TableRow>,
         rows: Vec<TableRow>,
+        /// The delimiter row is written without a pipe at its start, at
+        /// its end, or at both. A document that has such a row is not valid.
+        bare: bool,
     },
     Rule,
     /// HTML as it is written, found where CommonMark finds an HTML block.
@@ -361,6 +377,9 @@ pub struct TableRow {
     /// none, or is without the cells the row has too many. A document that
     /// has such a row is not valid.
     pub written: Option<usize>,
+    /// The row is written without a pipe at its start, at its end, or at
+    /// both. A document that has such a row is not valid.
+    pub bare: bool,
 }
 
 /// One cell of a table row.
@@ -417,6 +436,8 @@ pub enum Inline {
     Text(String),
     Emph(Vec<Inline>),
     Strong(Vec<Inline>),
+    /// Struck text: `~~text~~` or `~text~`, as in GitHub Flavored Markdown.
+    Strike(Vec<Inline>),
     Code(String),
     Link {
         target: String,

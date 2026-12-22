@@ -113,7 +113,9 @@ impl Needs {
                 Inline::Code(_) => self.mono = true,
                 Inline::Emph(content) => self.inlines(content, bold, true),
                 Inline::Strong(content) => self.inlines(content, true, italic),
-                Inline::Link { content, .. } | Inline::Directive { content, .. } => {
+                Inline::Strike(content)
+                | Inline::Link { content, .. }
+                | Inline::Directive { content, .. } => {
                     self.inlines(content, bold, italic);
                 }
                 Inline::Image { .. } | Inline::SoftBreak | Inline::HardBreak => {}

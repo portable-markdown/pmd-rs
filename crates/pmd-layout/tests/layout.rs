@@ -306,6 +306,54 @@ fn a_link_has_a_place_on_every_line_it_is_on() {
 }
 
 #[test]
+fn struck_text_has_a_line_through_it() {
+    let lines = |layout: &Layout| -> Vec<(i64, i64, i64, i64)> {
+        let rects = layout.pages[0].iter().filter_map(|item| match item {
+            Item::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => Some((*x, *y, *width, *height)),
+            _ => None,
+        });
+        rects.collect()
+    };
+    assert_eq!(lines(&lay("was twenty euros, now ten", "")), []);
+    let layout = lay("was ~~twenty euros~~, now ten", "");
+    let (twenty, euros, now) = (
+        run(&layout, "twenty"),
+        run(&layout, "euros"),
+        run(&layout, "now"),
+    );
+    // The line runs over the two words and the space between them, above
+    // the baseline and inside the height of the letters.
+    let found = lines(&layout);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(found[0].0, twenty.x);
+    assert_eq!(found[1].0, found[0].0 + found[0].2);
+    assert_eq!(found[2].0, euros.x);
+    assert!(found[2].0 + found[2].2 < now.x);
+    for (_, y, _, height) in &found {
+        assert!(*height > 0 && y + height < twenty.baseline);
+        assert!(*y > twenty.baseline - twenty.size);
+    }
+    // A link in struck text has that line and its own, under the baseline.
+    let layout = lay("~~[a](https://example.org/)~~", "");
+    let a = run(&layout, "a");
+    let found = lines(&layout);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|line| line.0 == a.x));
+    assert!(found.iter().any(|line| line.1 >= a.baseline));
+    assert!(found.iter().any(|line| line.1 + line.3 < a.baseline));
+    // A rule can take the line away, or put it on any text.
+    assert_eq!(lines(&lay("~~a~~", "del { text-decoration: none; }")), []);
+    let found = lines(&lay("# a", "h1 { text-decoration: line-through; }"));
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
 fn a_pdf_has_the_links_of_its_pages() {
     let src = document(
         "# Top {#top}\n\nSee [the site](https://example.org/a) and [the top](#top).",
@@ -455,6 +503,47 @@ fn a_pdf_says_which_language_a_passage_is_in() {
     ] {
         assert!(find_in(&pdf, part).is_some(), "{part}");
     }
+    // The layout section gives the same PDF.
+    let recorded = pmd_parser::with_layout(&src, Some(&laid.record())).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_layout::paint(&doc).unwrap().pdf(&doc).unwrap(), pdf);
+}
+
+#[test]
+fn a_pdf_says_the_box_of_a_list_item() {
+    let src = document("- [ ] open\n- [x] done\n- plain", "");
+    let doc = pmd_parser::parse(&src).unwrap();
+    let laid = layout(&doc).unwrap();
+    let pdf = laid.pdf(&doc).unwrap();
+    pdf_objects(&pdf);
+    let loose = String::from_utf8_lossy(&loose(&pdf)).into_owned();
+    // The label of an item with a box says a ballot box, or one with a
+    // cross in it, and holds nothing of the page. The label of another
+    // item holds its marker.
+    let labels: Vec<&str> = loose
+        .lines()
+        .filter(|line| line.starts_with("<< /S /Lbl "))
+        .collect();
+    assert_eq!(labels.len(), 3, "{labels:?}");
+    assert!(
+        labels[0].ends_with(" /ActualText <FEFF2610> >>"),
+        "{labels:?}"
+    );
+    assert!(
+        labels[1].ends_with(" /ActualText <FEFF2612> >>"),
+        "{labels:?}"
+    );
+    assert!(labels[2].contains(" /K ") && !labels[2].contains("/ActualText"));
+
+    // A note says the boxes of its comment the same way.
+    let comment = "%PMD:comments\n::: comment {by=\"Ann\" date=2026-10-08}\n\
+        - [x] seen\n- [ ] agreed\n:::\n%PMD:end\n";
+    let noted = src.replace("%PMD:end\n", comment);
+    let doc = pmd_parser::parse(&noted).unwrap();
+    assert_eq!(pmd_parser::check(&doc), []);
+    let notes = layout(&doc).unwrap().pdf(&doc).unwrap();
+    let says = "/Contents <FEFF26120020007300650065006E000A26100020006100670072006500650064>";
+    assert!(find_in(&notes, says).is_some());
     // The layout section gives the same PDF.
     let recorded = pmd_parser::with_layout(&src, Some(&laid.record())).unwrap();
     let doc = pmd_parser::parse(&recorded).unwrap();
@@ -1102,6 +1191,116 @@ fn a_list_item_holds_blocks() {
     );
     assert_eq!(run(&layout, "two").x, run(&layout, "one").x);
     assert!(run(&layout, "two").baseline > run(&layout, "one").baseline);
+}
+
+#[test]
+fn a_list_item_that_holds_nothing_is_as_tall_as_a_line() {
+    let layout = lay("- one\n-\n- three\n- four", "");
+    let bullet = "\u{2022}";
+    assert_eq!(
+        texts(&layout),
+        [bullet, "one", bullet, bullet, "three", bullet, "four"]
+    );
+    let all = runs(&layout);
+    let baselines: Vec<i64> = [0, 2, 3, 5].iter().map(|&at| all[at].baseline).collect();
+    // The marker of the empty item is on a line of its own, and the items
+    // are as far from each other as the ones that hold a line of text.
+    let step = baselines[3] - baselines[2];
+    assert!(step > 0);
+    assert_eq!(baselines[1] - baselines[0], step);
+    assert_eq!(baselines[2] - baselines[1], step);
+}
+
+#[test]
+fn a_list_item_with_a_box_has_the_box_where_its_marker_would_be() {
+    let body = "- [ ] open\n- [x] done\n- plain\n\n1. [x] first\n2. second";
+    let layout = lay(body, "");
+    // A box is in place of the bullet or of the number, and is no text.
+    assert_eq!(
+        texts(&layout),
+        ["open", "done", "\u{2022}", "plain", "first", "2.", "second"]
+    );
+    let (open, done, first) = (
+        run(&layout, "open"),
+        run(&layout, "done"),
+        run(&layout, "first"),
+    );
+    // Four borders for each of three boxes, and a square in the two that
+    // are ticked: a quarter of the side in, as in a `check` of a form.
+    let all = rects(&layout);
+    assert_eq!(all.len(), 3 * 4 + 2);
+    let marks: Vec<_> = all.iter().filter(|rect| rect.2 == 4_200).collect();
+    // The side is four fifths of 10.5pt. The box ends half an em before the
+    // item's content and sits on the baseline of the item's first line.
+    let x = open.x - 5_250 - 8_400;
+    assert_eq!(
+        marks,
+        [
+            &(x + 2_100, done.baseline - 8_400 + 2_100, 4_200, 4_200),
+            &(x + 2_100, first.baseline - 8_400 + 2_100, 4_200, 4_200),
+        ]
+    );
+    let top = all.iter().find(|rect| rect.2 == 8_400).unwrap();
+    assert_eq!((top.0, top.1), (x, open.baseline - 8_400));
+
+    // A box is of no part of the body, and the layout has no record of it
+    // but its rectangles: what it says is in the body.
+    let stated = |part: Part| {
+        let items = layout.pages[0].iter();
+        items.filter(|item| **item == Item::Part(part)).count()
+    };
+    assert_eq!((stated(Part::Marker(1)), stated(Part::Marker(3))), (0, 1));
+    let record = layout.record();
+    assert_eq!(record.matches("\nmarker ").count(), 2);
+    assert!(!record.contains("\nfield "));
+    // The section gives the same pages when it is painted.
+    let src = pmd_parser::with_layout(&document(body, ""), Some(&record)).unwrap();
+    let doc = pmd_parser::parse(&src).unwrap();
+    assert_eq!(pmd_layout::paint(&doc).unwrap().pages, layout.pages);
+
+    // The box is a `check` in its item: the style sizes and draws it, and
+    // `list-style-type` says nothing of it.
+    let style = "ul { list-style-type: none; }\n\
+        check { width: 6pt; border: none; background-color: #eeeeee; color: #ff0000; }";
+    let styled = lay("- [x] done", style);
+    assert_eq!(texts(&styled), ["done"]);
+    let done = run(&styled, "done");
+    let x = done.x - 5_250 - 6_000;
+    assert_eq!(
+        coloured(&styled),
+        [
+            (x, done.baseline - 6_000, 6_000, 6_000, [0xee, 0xee, 0xee]),
+            (x + 1_500, done.baseline - 4_500, 3_000, 3_000, [0xff, 0, 0]),
+        ]
+    );
+}
+
+#[test]
+fn a_box_with_nothing_beside_it_is_on_a_line_of_its_own() {
+    let layout = lay("- [ ]\n- [x]\n  > quoted\n- [ ] last", "");
+    assert_eq!(texts(&layout), ["quoted", "last"]);
+    // The top and the bottom of each box, from its four borders.
+    let borders: Vec<_> = rects(&layout)
+        .into_iter()
+        .filter(|rect| (rect.2, rect.3) != (4_200, 4_200))
+        .collect();
+    let boxes: Vec<(i64, i64)> = borders
+        .chunks(4)
+        .map(|sides| {
+            let top = sides.iter().map(|side| side.1).min().unwrap();
+            let bottom = sides.iter().map(|side| side.1 + side.3).max().unwrap();
+            (top, bottom)
+        })
+        .collect();
+    assert_eq!(boxes.len(), 3);
+    assert!(boxes.iter().all(|(top, bottom)| bottom - top == 8_400));
+    // The item that holds nothing is as tall as a line, so the box of the
+    // next item is under its box.
+    assert!(boxes[0].1 < boxes[1].0 && boxes[1].1 < boxes[2].0);
+    // A box over a quote is where the first line of the item's own text
+    // would be, at the top of the item.
+    assert_eq!(boxes[1].1, run(&layout, "quoted").baseline);
+    assert_eq!(boxes[2].1, run(&layout, "last").baseline);
 }
 
 #[test]

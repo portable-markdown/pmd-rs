@@ -141,15 +141,34 @@ fn block(s: &mut String, b: &Block) {
             s.push_str("\"quote\",\"children\":");
             blocks(s, children);
         }
-        BlockKind::List { start, items } => {
+        BlockKind::List {
+            start,
+            items,
+            ticked,
+        } => {
             let _ = write!(s, "\"list\",\"ordered\":{}", start.is_some());
             if let Some(n) = start {
                 let _ = write!(s, ",\"start\":{n}");
             }
             s.push_str(",\"items\":");
             list(s, items, |s, item| blocks(s, item));
+            // For a list with a box, what each item's box is: `null` for
+            // an item that has none.
+            if ticked.iter().any(Option::is_some) {
+                s.push_str(",\"ticked\":");
+                let each: Vec<usize> = (0..items.len()).collect();
+                list(s, &each, |s, &i| {
+                    s.push_str(match crate::ast::ticked(ticked, i) {
+                        None => "null",
+                        Some(true) => "true",
+                        Some(false) => "false",
+                    });
+                });
+            }
         }
-        BlockKind::Table { align, head, rows } => {
+        BlockKind::Table {
+            align, head, rows, ..
+        } => {
             s.push_str("\"table\",\"align\":");
             list(s, align, |s, a| {
                 string(
@@ -214,6 +233,10 @@ fn inline(s: &mut String, i: &Inline) {
             s.push_str("\"strong\",\"content\":");
             inlines(s, content);
         }
+        Inline::Strike(content) => {
+            s.push_str("\"strike\",\"content\":");
+            inlines(s, content);
+        }
         Inline::Code(text) => {
             s.push_str("\"code\",\"text\":");
             string(s, text);
@@ -273,6 +296,22 @@ mod tests {
         let json = to_json(&parse(src).unwrap());
         assert!(json.contains(r#""cells":[[{"type":"text","text":"a"}],{"join":"before"}]"#));
         assert!(json.contains(r#""cells":[{"join":"above"},[{"type":"text","text":"^"}]]"#));
+    }
+
+    #[test]
+    fn a_list_says_which_items_have_a_box() {
+        let src = "%PMD-0.1\n%PMD:meta\n%PMD:body\n- a\n- [ ] b\n- [x] c\n\n1. d\n%PMD:end\n";
+        let json = to_json(&parse(src).unwrap());
+        let boxed = concat!(
+            r#"{"line":4,"type":"list","ordered":false,"items":["#,
+            r#"[{"line":4,"type":"paragraph","content":[{"type":"text","text":"a"}]}],"#,
+            r#"[{"line":5,"type":"paragraph","content":[{"type":"text","text":"b"}]}],"#,
+            r#"[{"line":6,"type":"paragraph","content":[{"type":"text","text":"c"}]}]],"#,
+            r#""ticked":[null,false,true]}"#
+        );
+        assert!(json.contains(boxed), "{json}");
+        // A list with no box says nothing of boxes.
+        assert_eq!(json.matches("\"ticked\"").count(), 1);
     }
 
     #[test]

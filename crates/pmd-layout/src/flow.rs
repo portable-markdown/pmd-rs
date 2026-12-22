@@ -319,7 +319,7 @@ fn plain(name: &str) -> Element<'_> {
 
 /// Section 3.1: a directive may not take the name of a built-in element.
 fn own_name(name: &str) -> Result<&str, Problem> {
-    const BUILT_IN: [&str; 24] = [
+    const BUILT_IN: [&str; 25] = [
         "body",
         "h1",
         "h2",
@@ -340,6 +340,7 @@ fn own_name(name: &str) -> Result<&str, Problem> {
         "hr",
         "em",
         "strong",
+        "del",
         "code",
         "a",
         "img",
@@ -695,7 +696,11 @@ impl<'a> Flow<'a> {
                     BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
                         flow.blocks(children, inner)
                     }
-                    BlockKind::List { start, items } => flow.list(line, *start, items, inner),
+                    BlockKind::List {
+                        start,
+                        items,
+                        ticked,
+                    } => flow.list(line, *start, items, ticked, inner),
                     BlockKind::Rule | BlockKind::Table { .. } => Ok(()),
                 })?,
             }
@@ -887,6 +892,7 @@ impl<'a> Flow<'a> {
                 Inline::Code(_) => ("code", NO_ATTRS, &[]),
                 Inline::Emph(content) => ("em", NO_ATTRS, content),
                 Inline::Strong(content) => ("strong", NO_ATTRS, content),
+                Inline::Strike(content) => ("del", NO_ATTRS, content),
                 Inline::Link { content, .. } => ("a", NO_ATTRS, content),
                 Inline::Directive {
                     name,
@@ -1076,6 +1082,7 @@ impl<'a> Flow<'a> {
         line: usize,
         start: Option<u64>,
         items: &[Vec<Block>],
+        ticked: &[Option<bool>],
         area: Area,
     ) -> Result<(), Error> {
         let mut previous_bottom = None;
@@ -1086,14 +1093,24 @@ impl<'a> Flow<'a> {
             self.separate(previous_bottom, &style);
             let first = self.rows.len();
             let (area, set) = self.spanning(&style, area, span);
-            let mut content_x = area.x;
+            let mut content = (area.x, area.width);
             self.boxed(line, &style, area, |flow, inner| {
-                content_x = inner.x;
+                content = (inner.x, inner.width);
+                if children.is_empty() {
+                    // An item that holds nothing is as tall as a line of
+                    // its own text, so its marker has a line to be on.
+                    flow.emit(style.line_height(), Vec::new(), None);
+                }
                 flow.blocks(children, inner)
             })?;
             self.set = set;
-            let number = start.unwrap_or(1).saturating_add(index as u64);
-            self.marker(line, &style, number, first, content_x)?;
+            match pmd_parser::ticked(ticked, index) {
+                Some(ticked) => self.task_box(line, &style, ticked, first, content)?,
+                None => {
+                    let number = start.unwrap_or(1).saturating_add(index as u64);
+                    self.marker(line, &style, number, first, content.0)?;
+                }
+            }
             self.cascade.leave();
             previous_bottom = Some(style.margin.bottom.unwrap_or(0));
         }
@@ -1134,6 +1151,59 @@ impl<'a> Flow<'a> {
         self.rows[row]
             .items
             .splice(0..0, [part].into_iter().chain(items));
+        Ok(())
+    }
+
+    /// Section 7.1: the box of an item that has one, where the item's
+    /// marker would be. It is a `check` that is no form field: rectangles,
+    /// with a square in it if it is ticked.
+    fn task_box(
+        &mut self,
+        line: usize,
+        style: &Style,
+        ticked: bool,
+        row: usize,
+        (content_x, content_width): (Units, Units),
+    ) -> Result<(), Error> {
+        let fail = |(code, message): Problem| Error::new(line, code, message);
+        let check = self.cascade.enter(plain("check"));
+        self.cascade.leave();
+        let auto = div_round(i128::from(check.font_size) * 4, 5);
+        let side = check.width.resolve(content_width).unwrap_or(auto);
+        let side = side.min(content_width).max(0);
+        let baseline = match self.rows[row].baseline {
+            Some(baseline) => baseline,
+            None => text::baseline(style, self.fonts).map_err(fail)?,
+        };
+        let x = content_x - style.font_size.div_euclid(2) - side;
+        let mut items = Vec::new();
+        let edges = (baseline - side, baseline);
+        paint_box(
+            &mut items,
+            (x, side),
+            edges,
+            check.background,
+            Borders::of(&check),
+        );
+        if ticked {
+            // A filled square, a quarter of the side in from each edge.
+            let inset = div_round(i128::from(side), 4);
+            let (width, height) = (side - 2 * inset, side - 2 * inset);
+            let (x, y) = (x + inset, baseline - side + inset);
+            let color = check.color;
+            if width > 0 {
+                items.push(Item::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                });
+            }
+        }
+        // Rectangles are of no part of the body (section 4.2): what the box
+        // says is in the body, and nothing states it on the page.
+        self.rows[row].items.splice(0..0, items);
         Ok(())
     }
 

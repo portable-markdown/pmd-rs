@@ -72,7 +72,8 @@ fn reading(text: &str, blocks: &[Block]) -> Result<(), Option<pmd_parser::Error>
 
 /// The blocks without what the text does not say: the line of each block,
 /// whether a cell is written as the text it holds, whether a code block has
-/// its closing line, and how many cells a row is written with.
+/// its closing line, how many cells a row is written with, and whether a
+/// row has a pipe at its start and at its end.
 pub fn bare(blocks: &[Block]) -> Vec<Block> {
     fn row(row: &TableRow) -> TableRow {
         let cell = |cell: &Cell| Cell {
@@ -84,18 +85,27 @@ pub fn bare(blocks: &[Block]) -> Vec<Block> {
             attrs: row.attrs.clone(),
             cells: row.cells.iter().map(cell).collect(),
             written: None,
+            bare: false,
         }
     }
     let kind = |kind: &BlockKind| match kind {
         BlockKind::Quote(children) => BlockKind::Quote(bare(children)),
-        BlockKind::List { start, items } => BlockKind::List {
+        BlockKind::List {
+            start,
+            items,
+            ticked,
+        } => BlockKind::List {
             start: *start,
             items: items.iter().map(|item| bare(item)).collect(),
+            ticked: ticked.clone(),
         },
-        BlockKind::Table { align, head, rows } => BlockKind::Table {
+        BlockKind::Table {
+            align, head, rows, ..
+        } => BlockKind::Table {
             align: align.clone(),
             head: head.iter().map(row).collect(),
             rows: rows.iter().map(row).collect(),
+            bare: false,
         },
         BlockKind::Directive {
             name,
@@ -149,6 +159,7 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
                 || match inline {
                     Inline::Emph(content)
                     | Inline::Strong(content)
+                    | Inline::Strike(content)
                     | Inline::Link { content, .. }
                     | Inline::Directive { content, .. } => any(content, is),
                     _ => false,
@@ -167,61 +178,84 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
         _ => false,
     };
     // Asterisks open nothing between a word and punctuation, and close
-    // nothing between punctuation and a word. A link, a code span and the
-    // like start and end with punctuation.
-    fn stuck(inlines: &[Inline], before: Option<char>, after: Option<char>) -> bool {
+    // nothing between punctuation and a word, and neither do tildes. A
+    // link, a code span and the like start and end with punctuation.
+    // `inside` is the mark of what holds the inlines, which the first and
+    // the last of them touch: an asterisk, a tilde, or neither. `tildes`
+    // says which is looked for: struck text, or emphasis.
+    fn stuck(
+        inlines: &[Inline],
+        before: Option<char>,
+        after: Option<char>,
+        inside: Option<char>,
+        tildes: bool,
+    ) -> bool {
         // The character that an inline starts with as it is written, or
-        // the one that it ends with. Where it is a mark, any mark will do.
-        fn edge(inline: &Inline, last: bool) -> Option<char> {
+        // the one that it ends with, beside a mark of emphasis or beside
+        // one of struck text. A mark of its own kind is part of the run,
+        // and what it holds is beside it. Any other mark will do as a mark.
+        fn edge(inline: &Inline, last: bool, tildes: bool) -> Option<char> {
+            let within = |content: &[Inline]| {
+                let inline = if last {
+                    content.last()
+                } else {
+                    content.first()
+                };
+                inline.and_then(|inline| edge(inline, last, tildes))
+            };
             match inline {
                 Inline::Text(text) if last => text.chars().next_back(),
                 Inline::Text(text) => text.chars().next(),
-                Inline::Emph(content) | Inline::Strong(content) => {
-                    let inline = if last {
-                        content.last()
-                    } else {
-                        content.first()
-                    };
-                    inline.and_then(|inline| edge(inline, last))
-                }
+                Inline::Emph(content) | Inline::Strong(content) if !tildes => within(content),
+                Inline::Strike(content) if tildes => within(content),
                 Inline::SoftBreak => Some('\n'),
                 Inline::HardBreak if last => Some('\n'),
                 _ => Some('*'),
             }
         }
         inlines.iter().enumerate().any(|(at, inline)| {
+            let struck = matches!(inline, Inline::Strike(_));
+            // What holds the inlines has a mark of another kind there.
+            let other = inside.filter(|mark| (*mark == '~') != struck);
             let before = match at.checked_sub(1) {
-                Some(at) => edge(&inlines[at], true),
-                None => before,
+                Some(at) => edge(&inlines[at], true, struck),
+                None => other.or(before),
             };
             let after = match inlines.get(at + 1) {
-                Some(next) => edge(next, false),
-                None => after,
+                Some(next) => edge(next, false, struck),
+                None => other.or(after),
             };
             match inline {
-                Inline::Emph(content) | Inline::Strong(content) => {
-                    !flanking('*', before, edge(inline, false)).0
-                        || !flanking('*', edge(inline, true), after).1
-                        || stuck(content, before, after)
+                Inline::Emph(content) | Inline::Strong(content) | Inline::Strike(content) => {
+                    let mark = if struck { '~' } else { '*' };
+                    struck == tildes
+                        && (!flanking('*', before, edge(inline, false, struck)).0
+                            || !flanking('*', edge(inline, true, struck), after).1)
+                        || stuck(content, before, after, Some(mark), tildes)
                 }
                 Inline::Link { content, .. } | Inline::Directive { content, .. } => {
-                    stuck(content, Some('['), Some(']'))
+                    stuck(content, Some('['), Some(']'), None, tildes)
                 }
                 _ => false,
             }
         })
     }
     let one = std::slice::from_ref(block);
-    let (mut pipe, mut nest, mut beside) = (false, false, false);
+    let (mut pipe, mut nest, mut beside, mut struck) = (false, false, false, false);
     runs(one, &mut |inlines, cell| {
         pipe |= cell && any(inlines, &piped);
         nest |= any(inlines, &nested);
-        beside |= stuck(inlines, None, None);
+        beside |= stuck(inlines, None, None, None, false);
+        struck |= stuck(inlines, None, None, None, true);
     });
     if pipe {
         "a code span in a table cell holds `\\|`, which a cell reads as a pipe alone".to_string()
     } else if beside {
         "emphasis starts or ends with punctuation and touches a word there, where asterisks \
+         open and close nothing"
+            .to_string()
+    } else if struck {
+        "struck text starts or ends with punctuation and touches a word there, where tildes \
          open and close nothing"
             .to_string()
     } else if nest {
@@ -274,9 +308,9 @@ fn marks_for(inlines: &[Inline]) -> Marks {
             .any(|two| emphasis(&two[0]) && emphasis(&two[1]))
             || inlines.iter().any(|inline| match inline {
                 Inline::Emph(content) | Inline::Strong(content) => within || meet(content, true),
-                Inline::Link { content, .. } | Inline::Directive { content, .. } => {
-                    meet(content, within)
-                }
+                Inline::Strike(content)
+                | Inline::Link { content, .. }
+                | Inline::Directive { content, .. } => meet(content, within),
                 _ => false,
             })
     }
@@ -424,13 +458,16 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
                 false => (b'`', ""),
             };
             // A line of nothing but the mark, as many as the fence has,
-            // would close it, with up to three spaces before them.
+            // would close it, with up to three spaces before them. A tab
+            // before them can be as narrow as one space, where the block
+            // is in a list item.
             let ticks = |line: &str| {
                 let line = line.trim_end_matches([' ', '\t']);
-                let spaces = line.bytes().take_while(|&b| b == b' ').count();
-                let line = &line[spaces..];
-                let all = spaces < 4 && !line.is_empty() && line.bytes().all(|b| b == mark);
-                if all { line.len() } else { 0 }
+                let rest = line.trim_start_matches([' ', '\t']);
+                let before = &line[..line.len() - rest.len()];
+                let near = before.len() < 4 || before.contains('\t');
+                let all = near && !rest.is_empty() && rest.bytes().all(|b| b == mark);
+                if all { rest.len() } else { 0 }
             };
             let longest = text.split('\n').map(ticks).max().unwrap_or(0);
             let fence = char::from(mark).to_string().repeat(3.max(longest + 1));
@@ -457,8 +494,14 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
             };
             lines.extend(inner.into_iter().map(quoted));
         }
-        BlockKind::List { start, items } => list(*start, items, mark, lines),
-        BlockKind::Table { align, head, rows } => {
+        BlockKind::List {
+            start,
+            items,
+            ticked,
+        } => list(*start, items, ticked, mark, lines),
+        BlockKind::Table {
+            align, head, rows, ..
+        } => {
             lines.extend(head.iter().map(|row| row_line(row, joins)));
             let marks = align.iter().map(|align| match align {
                 Align::None => "---",
@@ -496,6 +539,7 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
 fn list(
     start: Option<u64>,
     items: &[Vec<Block>],
+    ticked: &[Option<bool>],
     (mark, wide): (char, bool),
     lines: &mut Vec<String>,
 ) {
@@ -514,7 +558,7 @@ fn list(
     let under = |block: &Block| {
         matches!(
             &block.kind,
-            BlockKind::List { start: None | Some(1), items }
+            BlockKind::List { start: None | Some(1), items, .. }
                 if items.first().is_some_and(|item| !alone(item))
         )
     };
@@ -545,21 +589,42 @@ fn list(
         } else {
             blocks_after(item, false, start.is_none().then_some(mark))
         };
-        if alone(item) {
-            lines.push(marker.trim_end().to_string());
+        // The box of an item comes straight after its marker. The text of
+        // a paragraph goes on after it on its line, and anything else
+        // starts on the line under it: after a box, a line is text.
+        let boxed = pmd_parser::ticked(ticked, index).map(|ticked| match ticked {
+            true => "[x]",
+            false => "[ ]",
+        });
+        let under = alone(item) || boxed.is_some() && !item.first().is_some_and(paragraph);
+        if under {
+            let head = format!("{marker}{}", boxed.unwrap_or(""));
+            lines.push(head.trim_end().to_string());
         }
         let indent = " ".repeat(marker.len());
         for (at, line) in inner.into_iter().enumerate() {
-            lines.push(match (at, line.as_str()) {
+            lines.push(match (at, line.as_str(), boxed) {
                 // After a hyphen, hyphens would make the line a rule and
                 // no item.
-                (0, "---") if mark == '-' => format!("{marker}***"),
-                (0, _) if !alone(item) => format!("{marker}{line}"),
-                (_, "") => String::new(),
+                (0, "---", _) if mark == '-' && !under => format!("{marker}***"),
+                (0, _, Some(boxed)) if !under => format!("{marker}{boxed} {line}"),
+                // Text that starts as a box does is no box after a backslash.
+                (0, _, None) if !under && starts_as_box(&line) => format!("{marker}\\{line}"),
+                (0, ..) if !under => format!("{marker}{line}"),
+                (_, "", _) => String::new(),
                 _ => format!("{indent}{line}"),
             });
         }
     }
+}
+
+/// Whether a line starts as the box of a list item does: `[ ]`, `[x]` or
+/// `[X]`, a tab counting as the space, and then a space, a tab or nothing.
+fn starts_as_box(line: &str) -> bool {
+    let [b'[', b' ' | b'\t' | b'x' | b'X', b']', after @ ..] = line.as_bytes() else {
+        return false;
+    };
+    matches!(after.first(), None | Some(b' ' | b'\t'))
 }
 
 fn row_line(row: &TableRow, joins: bool) -> String {
@@ -619,6 +684,11 @@ fn run(out: &mut String, inlines: &[Inline], place: Place, ends: Ends, held: &mu
                 let ends = (beside(index.checked_sub(1)), beside(Some(index + 1)));
                 escaped(out, text, place, link, ends);
             }
+            Inline::Strike(content) => {
+                out.push_str("~~");
+                run(out, content, place, Ends::Marks, held);
+                out.push_str("~~");
+            }
             Inline::Emph(content) | Inline::Strong(content) => {
                 let underscores = match (place.marks, touched) {
                     (Marks::Asterisks, _) => false,
@@ -655,6 +725,12 @@ fn run(out: &mut String, inlines: &[Inline], place: Place, ends: Ends, held: &mu
                 title,
                 content,
             } => {
+                if let Some(address) = pointed(target, title, content) {
+                    out.push('<');
+                    out.push_str(address);
+                    out.push('>');
+                    continue;
+                }
                 out.push('[');
                 run(out, content, inside, Ends::Brackets, held);
                 out.push_str("](");
@@ -720,7 +796,7 @@ fn escaped(out: &mut String, text: &str, place: Place, link: bool, ends: (Ends, 
             in_word = None;
         }
         let escape = match ch {
-            '\\' | '`' | '*' => true,
+            '\\' | '`' | '*' | '~' => true,
             // It is text where it can neither open emphasis nor close it. At
             // either end of the text, what is beside it is not known here.
             '_' => !*in_word.get_or_insert_with(|| {
@@ -874,9 +950,17 @@ fn guarded(line: &str) -> String {
         || line.starts_with("~~~")
         || line.starts_with("::")
         || line.starts_with("%PMD:");
+    // Under a line of text with as many cells, a line of dashes, colons and
+    // pipes would make a table of the two.
+    let of_one = |b: u8| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t');
+    let delimits = line.contains('|') && line.bytes().all(of_one);
     match (first, numbered) {
         (true, _) => format!("\\{line}"),
         (_, true) => format!("{}\\{}", &line[..digits], &line[digits..]),
+        _ if delimits => {
+            let blanks = line.len() - line.trim_start_matches([' ', '\t']).len();
+            format!("{}\\{}", &line[..blanks], &line[blanks..])
+        }
         _ => line.to_string(),
     }
 }
@@ -903,6 +987,40 @@ fn code(out: &mut String, text: &str) {
     out.push_str(text);
     out.push_str(pad);
     out.push_str(&ticks);
+}
+
+/// What is written between `<` and `>` for a link whose text is its
+/// address: the target, or an e-mail address whose target is the address
+/// after `mailto:`. It is `None` for a link with a title, and for an address
+/// with a character that is read in another way there than in a target.
+fn pointed<'a>(target: &'a str, title: &str, content: &[Inline]) -> Option<&'a str> {
+    let [Inline::Text(text)] = content else {
+        return None;
+    };
+    if !title.is_empty() {
+        return None;
+    }
+    let letter = |ch: char| ch.is_ascii_alphanumeric();
+    if text == target {
+        let (scheme, rest) = target.split_once(':')?;
+        let named = (2..=32).contains(&scheme.len())
+            && scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && scheme.chars().all(|ch| letter(ch) || "+.-".contains(ch));
+        let plain = |ch: char| ch.is_ascii_graphic() && !"<>\\&|`".contains(ch);
+        return (named && rest.chars().all(plain)).then_some(target);
+    }
+    let address = target
+        .strip_prefix("mailto:")
+        .filter(|address| address == text)?;
+    let (name, host) = address.split_once('@')?;
+    let part = |part: &str| {
+        (1..=63).contains(&part.len())
+            && part.starts_with(letter)
+            && part.ends_with(letter)
+            && part.chars().all(|ch| letter(ch) || ch == '-')
+    };
+    let named = !name.is_empty() && name.chars().all(|ch| letter(ch) || "._+-".contains(ch));
+    (named && host.split('.').all(part)).then_some(address)
 }
 
 /// The target of a link or of an image and its title, with a backslash

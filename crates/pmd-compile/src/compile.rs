@@ -5,6 +5,7 @@ use std::fmt;
 
 use pmd_parser::{Block, BlockKind, Inline};
 
+use crate::address::addresses;
 use crate::read::{self, Note};
 use crate::{front, look, tidy, write};
 
@@ -217,10 +218,26 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
         meta.insert(0, ("title".to_string(), title));
     }
 
-    let body = write::body(&blocks).map_err(|refused| Error {
-        line: Some(refused.line),
-        text: refused.reason,
-    })?;
+    // An address that the text holds as it is becomes a link, unless the
+    // body could not be written with it.
+    let mut linked = blocks.clone();
+    let mut found = Vec::new();
+    link_addresses(&mut linked, &mut found);
+    let with_links = match found.is_empty() {
+        true => None,
+        false => write::body(&linked).ok(),
+    };
+    let body = match with_links {
+        Some(body) => {
+            blocks = linked;
+            notes.extend(found);
+            body
+        }
+        None => write::body(&blocks).map_err(|refused| Error {
+            line: Some(refused.line),
+            text: refused.reason,
+        })?,
+    };
     let style = match sources.style {
         Some(style) => look::given(style, sources, &mut assets),
         None => Ok(look::built_in(&blocks, &mut assets)),
@@ -503,17 +520,23 @@ impl Targets<'_, '_> {
                     BlockKind::Paragraph(self.inlines(content, line, false)?)
                 }
                 BlockKind::Quote(children) => BlockKind::Quote(self.blocks(children)?),
-                BlockKind::List { start, items } => BlockKind::List {
+                BlockKind::List {
+                    start,
+                    items,
+                    ticked,
+                } => BlockKind::List {
                     start,
                     items: items
                         .into_iter()
                         .map(|item| self.blocks(item))
                         .collect::<Result<_, _>>()?,
+                    ticked,
                 },
                 BlockKind::Table {
                     align,
                     mut head,
                     mut rows,
+                    bare,
                 } => {
                     for row in head.iter_mut().chain(&mut rows) {
                         for cell in &mut row.cells {
@@ -521,7 +544,12 @@ impl Targets<'_, '_> {
                             cell.content = self.inlines(content, row.line, true)?;
                         }
                     }
-                    BlockKind::Table { align, head, rows }
+                    BlockKind::Table {
+                        align,
+                        head,
+                        rows,
+                        bare,
+                    }
                 }
                 BlockKind::Directive {
                     name,
@@ -551,6 +579,9 @@ impl Targets<'_, '_> {
                 Inline::Emph(content) => out.push(Inline::Emph(self.inlines(content, line, cell)?)),
                 Inline::Strong(content) => {
                     out.push(Inline::Strong(self.inlines(content, line, cell)?));
+                }
+                Inline::Strike(content) => {
+                    out.push(Inline::Strike(self.inlines(content, line, cell)?));
                 }
                 Inline::Directive {
                     name,
@@ -641,6 +672,85 @@ impl Targets<'_, '_> {
         }
         Ok(out)
     }
+}
+
+/// Makes a link of each address that the text holds as it is, as GitHub
+/// Flavored Markdown does, with a note for each.
+fn link_addresses(blocks: &mut [Block], notes: &mut Vec<Note>) {
+    for block in blocks {
+        let line = block.line;
+        match &mut block.kind {
+            BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
+                link_in(content, line, notes);
+            }
+            BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+                link_addresses(children, notes);
+            }
+            BlockKind::List { items, .. } => {
+                for item in items {
+                    link_addresses(item, notes);
+                }
+            }
+            BlockKind::Table { head, rows, .. } => {
+                for row in head.iter_mut().chain(rows) {
+                    for cell in &mut row.cells {
+                        link_in(&mut cell.content, row.line, notes);
+                    }
+                }
+            }
+            BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
+        }
+    }
+}
+
+/// The same of a run of inlines. The text of a link, of an image and of a
+/// directive is left as it is.
+fn link_in(content: &mut Vec<Inline>, line: usize, notes: &mut Vec<Note>) {
+    let mut out = Vec::with_capacity(content.len());
+    // Whether an address can start straight after the inline before: at
+    // the start of a line, and after the mark that closes emphasis.
+    let mut starts = true;
+    for mut inline in std::mem::take(content) {
+        let after = matches!(
+            inline,
+            Inline::SoftBreak
+                | Inline::HardBreak
+                | Inline::Emph(_)
+                | Inline::Strong(_)
+                | Inline::Strike(_)
+        );
+        match &mut inline {
+            Inline::Text(text) => {
+                let mut at = 0;
+                for (range, target) in addresses(text, starts) {
+                    if range.start > at {
+                        out.push(Inline::Text(text[at..range.start].to_string()));
+                    }
+                    let address = text[range.clone()].to_string();
+                    notes.push(Note {
+                        line,
+                        text: format!("the address `{address}` is written as a link"),
+                    });
+                    out.push(Inline::Link {
+                        target,
+                        title: String::new(),
+                        content: vec![Inline::Text(address)],
+                    });
+                    at = range.end;
+                }
+                if at < text.len() {
+                    out.push(Inline::Text(text[at..].to_string()));
+                }
+            }
+            Inline::Emph(inner) | Inline::Strong(inner) | Inline::Strike(inner) => {
+                link_in(inner, line, notes);
+                out.push(inline);
+            }
+            _ => out.push(inline),
+        }
+        starts = after;
+    }
+    *content = out;
 }
 
 /// Whether a target starts with a URL scheme, as the checker reads it.

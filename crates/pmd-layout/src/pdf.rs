@@ -1059,8 +1059,20 @@ fn block_text(blocks: &[Block], out: &mut String) {
             BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
                 block_text(children, out);
             }
-            BlockKind::List { items, .. } => {
-                items.iter().for_each(|item| block_text(item, out));
+            BlockKind::List { items, ticked, .. } => {
+                for (index, item) in items.iter().enumerate() {
+                    // An item's box is said as a ballot box.
+                    let before = out.len();
+                    block_text(item, out);
+                    if let Some(ticked) = pmd_parser::ticked(ticked, index) {
+                        let said = if ticked { "\u{2612} " } else { "\u{2610} " };
+                        let at = match out[before..].starts_with('\n') {
+                            true => before + 1,
+                            false => before,
+                        };
+                        out.insert_str(at, said);
+                    }
+                }
             }
             BlockKind::Table { head, rows, .. } => {
                 for row in head.iter().chain(rows) {

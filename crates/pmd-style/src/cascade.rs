@@ -160,7 +160,10 @@ fn apply(style: &mut Style, decl: &Decl) {
         Decl::Direction(direction) => style.direction = *direction,
         Decl::TextAlign(align) => style.text_align = *align,
         Decl::TextIndent(length) => style.text_indent = length.resolve(em, 0),
-        Decl::Underline(underline) => style.underline = *underline,
+        Decl::Decoration(under, through) => {
+            style.underline = *under;
+            style.line_through = *through;
+        }
         Decl::Orphans(n) => style.orphans = *n,
         Decl::Widows(n) => style.widows = *n,
         Decl::ListStyle(list_style) => style.list_style = *list_style,

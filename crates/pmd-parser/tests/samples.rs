@@ -84,13 +84,14 @@ fn report_sample_is_valid() {
     let BlockKind::List {
         start: Some(1),
         items,
+        ..
     } = &doc.body[6].kind
     else {
         panic!()
     };
     assert_eq!(items.len(), 3);
     assert!(
-        matches!(&items[1][1].kind, BlockKind::List { start: None, items } if items.len() == 2)
+        matches!(&items[1][1].kind, BlockKind::List { start: None, items, .. } if items.len() == 2)
     );
 
     assert!(

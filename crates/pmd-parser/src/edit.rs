@@ -122,6 +122,19 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_no_pipe_at_its_start_is_left_as_it_is() {
+        // Its cells are not where a row has them, and nothing is put in one.
+        let bare = INVOICE.replace(
+            "| Paper |  12 |  4.50 |   54.00 |",
+            "Paper |  12 |  4.50 |   55.00 |",
+        );
+        assert_eq!(codes(&bare), ["wrong-value", "bad-table", "wrong-value"]);
+        let settled = recalculated(&bare).unwrap();
+        assert!(settled.contains("Paper |  12 |  4.50 |   55.00 |"));
+        assert_eq!(codes(&settled), ["wrong-value", "bad-table"]);
+    }
+
+    #[test]
     fn a_changed_number_goes_through_every_cell_that_is_worked_out_from_it() {
         let changed = INVOICE.replace("|  20 |", "|  21 |");
         assert_eq!(codes(&changed), ["wrong-value"]);
