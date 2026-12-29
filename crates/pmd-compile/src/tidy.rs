@@ -52,6 +52,9 @@ pub fn tidy(blocks: Vec<Block>) -> Vec<Block> {
                 }
                 BlockKind::Paragraph(content)
             }
+            BlockKind::Math { tex } => BlockKind::Math {
+                tex: tex.replace('\r', ""),
+            },
             BlockKind::Code { info, text, .. } => {
                 let info = info.replace(['\n', '\r'], " ").trim().to_string();
                 let text = text.replace('\r', "");
@@ -328,6 +331,10 @@ fn settle(content: Vec<Inline>, one_line: bool, within: Within) -> Vec<Inline> {
                 push(&mut out, Inline::Text(on_one_line(&text)));
             }
             Inline::Code(text) => push(&mut out, Inline::Code(on_one_line(&text))),
+            Inline::Math { tex, display } => {
+                let tex = if one_line { on_one_line(&tex) } else { tex };
+                push(&mut out, Inline::Math { tex, display });
+            }
             Inline::SoftBreak | Inline::HardBreak if one_line => {
                 push(&mut out, Inline::Text(" ".to_string()));
             }
@@ -553,7 +560,9 @@ fn trim_starts(content: &mut [Inline], start: &mut bool) {
                 trim_starts(content, start);
                 *start = false;
             }
-            Inline::Code(_) | Inline::Image { .. } | Inline::Html(_) => *start = false,
+            Inline::Code(_) | Inline::Math { .. } | Inline::Image { .. } | Inline::Html(_) => {
+                *start = false
+            }
         }
     }
 }
@@ -577,7 +586,9 @@ fn trim_ends(content: &mut [Inline], end: &mut bool) {
                 trim_ends(content, end);
                 *end = false;
             }
-            Inline::Code(_) | Inline::Image { .. } | Inline::Html(_) => *end = false,
+            Inline::Code(_) | Inline::Math { .. } | Inline::Image { .. } | Inline::Html(_) => {
+                *end = false
+            }
         }
     }
 }

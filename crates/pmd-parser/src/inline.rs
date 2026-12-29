@@ -128,6 +128,16 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                 push_break(&mut nodes, &mut text, br);
                 pos = skip_spaces(b, pos + 1);
             }
+            b'$' => {
+                if let Some((tex, display, end)) = math_span(src, pos) {
+                    flush(&mut nodes, &mut text);
+                    nodes.push(Node::Inline(Inline::Math { tex, display }, 0));
+                    pos = end;
+                } else {
+                    text.push('$');
+                    pos += 1;
+                }
+            }
             b'`' => {
                 let n = run(b, pos, b'`');
                 let start = pos + n;
@@ -339,6 +349,7 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                         c,
                         b'\\'
                             | b'\n'
+                            | b'$'
                             | b'`'
                             | b'*'
                             | b'_'
@@ -362,6 +373,52 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
     }
     flush(&mut nodes, &mut text);
     resolve_emphasis(nodes)
+}
+
+/// The TeX span that starts at `start`, and the byte after its closing mark.
+/// A dollar that is escaped, or inside balanced braces, does not close it.
+/// Like pulldown-cmark, an inline span is not empty and its marks do not touch
+/// ASCII white space. An unmatched closing brace makes the opening mark text.
+fn math_span(src: &str, start: usize) -> Option<(String, bool, usize)> {
+    let b = src.as_bytes();
+    let display = b.get(start + 1) == Some(&b'$');
+    let mark = if display { 2 } else { 1 };
+    let from = start + mark;
+    if from >= b.len() || !display && b[from].is_ascii_whitespace() {
+        return None;
+    }
+    let mut braces = 0usize;
+    let mut at = from;
+    while at < b.len() {
+        match b[at] {
+            b'\\' if b.get(at + 1).is_some_and(u8::is_ascii_punctuation) => at += 2,
+            b'{' => {
+                braces += 1;
+                at += 1;
+            }
+            b'}' if braces == 0 => return None,
+            b'}' => {
+                braces -= 1;
+                at += 1;
+            }
+            b'$' if braces == 0 => {
+                let count = run(b, at, b'$');
+                if display {
+                    if count < 2 {
+                        return None;
+                    }
+                    return Some((src[from..at].to_string(), true, at + 2));
+                }
+                if at == from || b[at - 1].is_ascii_whitespace() {
+                    return None;
+                }
+                return Some((src[from..at].to_string(), false, at + 1));
+            }
+            b'$' => at += run(b, at, b'$'),
+            _ => at += 1,
+        }
+    }
+    None
 }
 
 /// An address between `<` and `>` at the start of `s`, as CommonMark's
@@ -789,6 +846,7 @@ fn plain_text(inlines: &[Inline]) -> String {
                 | Inline::Link { content: c, .. }
                 | Inline::Directive { content: c, .. } => collect(c, out),
                 Inline::Image { alt, .. } => out.push_str(alt),
+                Inline::Math { tex, .. } => out.push_str(tex),
                 Inline::SoftBreak | Inline::HardBreak => out.push(' '),
             }
         }
@@ -811,6 +869,53 @@ mod tests {
 
     fn t(s: &str) -> Inline {
         Text(s.to_string())
+    }
+
+    fn math(tex: &str, display: bool) -> Inline {
+        Math {
+            tex: tex.to_string(),
+            display,
+        }
+    }
+
+    #[test]
+    fn tex_spans_keep_their_source_and_dollars_that_do_not_pair_stay_text() {
+        assert_eq!(
+            parse_inlines("a $x^2$ b"),
+            vec![t("a "), math("x^2", false), t(" b")]
+        );
+        assert_eq!(parse_inlines("$$x^2$$"), vec![math("x^2", true)]);
+        assert_eq!(parse_inlines("$$$$"), vec![math("", true)]);
+        assert_eq!(parse_inlines(r"\$x$"), vec![t("$x$")]);
+        for literal in ["$ x$", "$x $"] {
+            assert_eq!(parse_inlines(literal), vec![t(literal)], "{literal}");
+        }
+        assert_eq!(parse_inlines("$$x$"), vec![t("$"), math("x", false)]);
+        assert_eq!(parse_inlines("$}$2+2$"), vec![t("$}"), math("2+2", false)]);
+    }
+
+    #[test]
+    fn tex_inline_spans_close_on_the_first_dollar_of_a_run() {
+        assert_eq!(parse_inlines("$+ ::$$"), vec![math("+ ::", false), t("$")]);
+        assert_eq!(
+            parse_inlines("$a$$b$"),
+            vec![math("a", false), math("b", false)]
+        );
+        assert_eq!(
+            parse_inlines("alpha$$beta$gamma$$delta"),
+            vec![t("alpha$"), math("beta", false), t("gamma$$delta")]
+        );
+    }
+
+    #[test]
+    fn tex_spans_keep_escapes_braces_and_code() {
+        assert_eq!(parse_inlines(r"$x\$y$"), vec![math(r"x\$y", false)]);
+        assert_eq!(parse_inlines(r"$x\{y$"), vec![math(r"x\{y", false)]);
+        assert_eq!(parse_inlines("$x{y$}z$"), vec![math("x{y$}z", false)]);
+        assert_eq!(parse_inlines("`$x$`"), vec![Code("$x$".to_string())]);
+        assert_eq!(parse_inlines("$x`y`z$"), vec![math("x`y`z", false)]);
+        assert_eq!(parse_inlines("$$ x $$"), vec![math(" x ", true)]);
+        assert_eq!(parse_inlines("*$x$*"), vec![Emph(vec![math("x", false)])]);
     }
 
     fn link(target: &str, content: Vec<Inline>) -> Inline {

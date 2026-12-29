@@ -204,7 +204,7 @@ impl Gathered {
                     | Inline::Link { content, .. }
                     | Inline::Directive { content, .. } => text(content, out),
                     Inline::SoftBreak | Inline::HardBreak => out.push(' '),
-                    Inline::Image { .. } | Inline::Html(_) => {}
+                    Inline::Image { .. } | Inline::Math { .. } | Inline::Html(_) => {}
                 }
             }
         }
@@ -296,7 +296,10 @@ fn links(blocks: &[Block], found: &mut dyn FnMut(&str)) {
                 let cells = head.iter().chain(rows).flat_map(|row| &row.cells);
                 cells.for_each(|cell| inlines(&cell.content, found));
             }
-            BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
+            BlockKind::Math { .. }
+            | BlockKind::Code { .. }
+            | BlockKind::Rule
+            | BlockKind::Html(_) => {}
         }
     }
 }
@@ -426,7 +429,10 @@ fn write(blocks: &mut Vec<Block>, places: &[Place]) {
                 let cells = head.iter_mut().chain(rows).flat_map(|row| &mut row.cells);
                 cells.for_each(|cell| text(&mut cell.content));
             }
-            BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
+            BlockKind::Math { .. }
+            | BlockKind::Code { .. }
+            | BlockKind::Rule
+            | BlockKind::Html(_) => {}
         }
         true
     });

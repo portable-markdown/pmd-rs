@@ -496,6 +496,7 @@ impl Targets<'_, '_> {
                     attrs,
                     children: self.blocks(children)?,
                 },
+                kind @ BlockKind::Math { .. } => kind,
                 kind @ (BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_)) => kind,
             };
             out.push(Block { line, kind });
@@ -681,7 +682,10 @@ fn link_addresses(blocks: &mut [Block], found: &mut Found<'_>) {
                     }
                 }
             }
-            BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
+            BlockKind::Math { .. }
+            | BlockKind::Code { .. }
+            | BlockKind::Rule
+            | BlockKind::Html(_) => {}
         }
     }
 }

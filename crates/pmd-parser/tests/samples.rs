@@ -48,6 +48,7 @@ fn report_sample_is_valid() {
         .map(|b| match &b.kind {
             BlockKind::Heading { .. } => "heading",
             BlockKind::Paragraph(_) => "paragraph",
+            BlockKind::Math { .. } => "math",
             BlockKind::Code { .. } => "code",
             BlockKind::Quote(_) => "quote",
             BlockKind::List { .. } => "list",

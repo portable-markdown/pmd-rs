@@ -478,6 +478,108 @@ impl Content {
         );
     }
 
+    /// Paints a path item. Its commands are relative to the item's `x` and
+    /// `y`, which are measured down from the top of the page.
+    fn path(&mut self, item: &Item) {
+        let Item::Path {
+            x,
+            y,
+            commands,
+            fill,
+            stroke,
+            dashed,
+            color,
+        } = item
+        else {
+            return;
+        };
+        let (x, y, fill, stroke, dashed, color) = (*x, *y, *fill, *stroke, *dashed, *color);
+        self.text(false);
+        self.fill(color);
+        let height = self.height;
+        let mut out = String::new();
+        if stroke > 0 {
+            let _ = write!(out, "{} RG {} w ", rgb(color), pt(stroke));
+            if dashed {
+                let dash = pt(stroke * 4);
+                let _ = write!(out, "[{dash} {dash}] 0 d ");
+            }
+        }
+        let mut current = (x, y);
+        for command in commands {
+            match command {
+                pmd_math::Path::MoveTo { x: dx, y: dy } => {
+                    current = (x + *dx, y + *dy);
+                    let _ = write!(out, "{} {} m ", pt(current.0), pt(height - current.1));
+                }
+                pmd_math::Path::LineTo { x: dx, y: dy } => {
+                    current = (x + *dx, y + *dy);
+                    let _ = write!(out, "{} {} l ", pt(current.0), pt(height - current.1));
+                }
+                pmd_math::Path::QuadTo {
+                    x1,
+                    y1,
+                    x: ex,
+                    y: ey,
+                } => {
+                    // A quadratic curve as a cubic: each control point of the
+                    // cubic sits two thirds of the way from an end of the
+                    // curve to the quadratic control point.
+                    let (cx, cy) = (x + *x1, y + *y1);
+                    let end = (x + *ex, y + *ey);
+                    let c1 = (
+                        current.0 + (cx - current.0) * 2 / 3,
+                        current.1 + (cy - current.1) * 2 / 3,
+                    );
+                    let c2 = (end.0 + (cx - end.0) * 2 / 3, end.1 + (cy - end.1) * 2 / 3);
+                    let _ = write!(
+                        out,
+                        "{} {} {} {} {} {} c ",
+                        pt(c1.0),
+                        pt(height - c1.1),
+                        pt(c2.0),
+                        pt(height - c2.1),
+                        pt(end.0),
+                        pt(height - end.1)
+                    );
+                    current = end;
+                }
+                pmd_math::Path::CubicTo {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    x: ex,
+                    y: ey,
+                } => {
+                    let end = (x + *ex, y + *ey);
+                    let _ = write!(
+                        out,
+                        "{} {} {} {} {} {} c ",
+                        pt(x + *x1),
+                        pt(height - (y + *y1)),
+                        pt(x + *x2),
+                        pt(height - (y + *y2)),
+                        pt(end.0),
+                        pt(height - end.1)
+                    );
+                    current = end;
+                }
+                pmd_math::Path::Close => out.push_str("h "),
+            }
+        }
+        out.push_str(if fill && stroke > 0 {
+            "B"
+        } else if fill {
+            "f"
+        } else if stroke > 0 {
+            "S"
+        } else {
+            "n"
+        });
+        let _ = writeln!(self.out, "{}", out.trim_end());
+    }
+
     /// Paints an image in its place. The shapes of a drawing keep their own
     /// units, so the place says how large one of them is.
     fn image(&mut self, place: [Units; 4], image: usize, drawing: Option<&Drawing>) {
@@ -1027,6 +1129,7 @@ fn block_text(blocks: &[Block], out: &mut String) {
             BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
                 line(&text_of(content));
             }
+            BlockKind::Math { tex } => line(tex),
             BlockKind::Code { text, .. } | BlockKind::Html(text) => line(text.trim_end()),
             BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
                 block_text(children, out);
@@ -1813,6 +1916,10 @@ impl Layout {
                     } => {
                         tagger.enter(&mut content, None);
                         content.rect(*x, *y, *width, *height, *color)
+                    }
+                    item @ Item::Path { .. } => {
+                        tagger.enter(&mut content, None);
+                        content.path(item);
                     }
                     Item::Text(run) => {
                         tagger.notes_at(run, &marked, &mut content);

@@ -261,6 +261,7 @@ fn outline(blocks: &[Block]) -> String {
                 write!(out, "h{level}[ {}] ", inlines(content)).unwrap();
             }
             BlockKind::Paragraph(content) => write!(out, "p[ {}] ", inlines(content)).unwrap(),
+            BlockKind::Math { tex } => write!(out, "math{} ", quoted(tex)).unwrap(),
             BlockKind::Code { info, text, .. } => {
                 write!(out, "code({})[ ", quoted(info)).unwrap();
                 if !text.is_empty() {
@@ -333,6 +334,9 @@ fn inlines(content: &[Inline]) -> String {
                 flush(&mut out, &mut text);
                 match other {
                     Inline::Code(code) => write!(out, "c{} ", quoted(code)).unwrap(),
+                    Inline::Math { tex, display } => {
+                        write!(out, "math({display}){} ", quoted(tex)).unwrap();
+                    }
                     Inline::HardBreak => out.push_str("br "),
                     Inline::Html(html) => write!(out, "html{} ", quoted(html)).unwrap(),
                     Inline::Emph(content) => write!(out, "em[ {}] ", inlines(content)).unwrap(),

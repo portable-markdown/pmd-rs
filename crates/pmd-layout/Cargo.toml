@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 harfrust = "0.16.2"
 pmd-font = { path = "../pmd-font" }
+pmd-math = { path = "../pmd-math" }
 pmd-parser = { path = "../pmd-parser" }
 pmd-style = { path = "../pmd-style" }
 unicode-linebreak = "0.1.5"

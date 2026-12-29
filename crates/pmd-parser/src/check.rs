@@ -112,7 +112,10 @@ fn collect_ids<'d>(blocks: &'d [Block], ids: &mut HashSet<&'d str>, errors: &mut
                     }
                 }
             }
-            BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
+            BlockKind::Math { .. }
+            | BlockKind::Code { .. }
+            | BlockKind::Rule
+            | BlockKind::Html(_) => {}
         }
     }
 }
@@ -287,7 +290,7 @@ impl<'d> Checker<'d, '_> {
                     self.errors
                         .push(Error::new(block.line, "unclosed-fence", message));
                 }
-                BlockKind::Code { .. } | BlockKind::Rule => {}
+                BlockKind::Math { .. } | BlockKind::Code { .. } | BlockKind::Rule => {}
             }
         }
     }
@@ -323,7 +326,11 @@ impl<'d> Checker<'d, '_> {
                 }
                 Inline::Image { target, .. } => self.target(target, true, line),
                 Inline::Html(_) => self.html(line),
-                Inline::Text(_) | Inline::Code(_) | Inline::SoftBreak | Inline::HardBreak => {}
+                Inline::Text(_)
+                | Inline::Code(_)
+                | Inline::Math { .. }
+                | Inline::SoftBreak
+                | Inline::HardBreak => {}
             }
         }
     }

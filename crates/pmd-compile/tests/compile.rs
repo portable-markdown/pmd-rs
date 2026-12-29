@@ -137,13 +137,21 @@ fn text_that_pmd_would_read_as_markup_is_escaped() {
             "\\# a\n\\- b\n1\\. c\n\\> d\n\\| e",
         ),
         ("a\\*b\\* \\[c\\](d) \\`e\\`", "a\\*b\\* [c\\](d) \\`e\\`"),
-        // What PMD has no syntax for is the text it is.
         ("$b$ H^2^O [^none]", "$b$ H^2^O [^none]"),
         ("- [ ] a\n- [x] b", "- [ ] a\n- [x] b"),
     ];
     for (markdown, expected) in cases {
         assert_eq!(body(markdown), expected, "{markdown:?}");
     }
+}
+
+#[test]
+fn tex_math_is_preserved() {
+    assert_eq!(
+        body("a $x^2$ b\n\n$$\ny^2\n$$\n"),
+        "a $x^2$ b\n\n$$\ny^2\n$$"
+    );
+    assert_eq!(body("$$\n\\%PMD:end\n$$"), "$$\n\\%PMD:end\n$$");
 }
 
 #[test]

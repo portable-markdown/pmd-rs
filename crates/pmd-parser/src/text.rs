@@ -33,7 +33,7 @@ fn collect(inlines: &[Inline], out: &mut String) {
             | Inline::Strong(content)
             | Inline::Strike(content)
             | Inline::Link { content, .. } => collect(content, out),
-            Inline::Image { .. } => out.push(OBJECT),
+            Inline::Image { .. } | Inline::Math { .. } => out.push(OBJECT),
             Inline::Directive { name, content, .. } => {
                 if matches!(name.as_str(), "page" | "field" | "check" | "choice") {
                     out.push(OBJECT);

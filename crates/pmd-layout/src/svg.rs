@@ -35,6 +35,50 @@ fn pt(units: Units) -> String {
     format!("{sign}{}.{:03}", units.abs() / 1000, units.abs() % 1000)
 }
 
+/// The `d` attribute of an [`Item::Path`]: its commands, relative to `x`
+/// and `y`.
+fn path_d(x: Units, y: Units, commands: &[pmd_math::Path]) -> String {
+    let mut d = String::new();
+    for command in commands {
+        let point = |dx: Units, dy: Units| (pt(x + dx), pt(y + dy));
+        match command {
+            pmd_math::Path::MoveTo { x: dx, y: dy } => {
+                let (px, py) = point(*dx, *dy);
+                let _ = write!(d, "M{px} {py} ");
+            }
+            pmd_math::Path::LineTo { x: dx, y: dy } => {
+                let (px, py) = point(*dx, *dy);
+                let _ = write!(d, "L{px} {py} ");
+            }
+            pmd_math::Path::QuadTo {
+                x1,
+                y1,
+                x: ex,
+                y: ey,
+            } => {
+                let (c1x, c1y) = point(*x1, *y1);
+                let (px, py) = point(*ex, *ey);
+                let _ = write!(d, "Q{c1x} {c1y} {px} {py} ");
+            }
+            pmd_math::Path::CubicTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x: ex,
+                y: ey,
+            } => {
+                let (c1x, c1y) = point(*x1, *y1);
+                let (c2x, c2y) = point(*x2, *y2);
+                let (px, py) = point(*ex, *ey);
+                let _ = write!(d, "C{c1x} {c1y} {c2x} {c2y} {px} {py} ");
+            }
+            pmd_math::Path::Close => d.push_str("Z "),
+        }
+    }
+    d
+}
+
 impl Layout {
     /// Draws page `index` (from zero) as a standalone SVG document. Glyphs are
     /// drawn as outlines, so the file needs no fonts.
@@ -84,6 +128,35 @@ impl Layout {
                         pt(*height),
                         hex(*color)
                     );
+                }
+                Item::Path {
+                    x,
+                    y,
+                    commands,
+                    fill,
+                    stroke,
+                    dashed,
+                    color,
+                } => {
+                    let mut attrs = format!("d=\"{}\"", path_d(*x, *y, commands));
+                    if *fill {
+                        let _ = write!(attrs, " fill=\"#{}\"", hex(*color));
+                    } else {
+                        attrs.push_str(" fill=\"none\"");
+                    }
+                    if *stroke > 0 {
+                        let _ = write!(
+                            attrs,
+                            " stroke=\"#{}\" stroke-width=\"{}\"",
+                            hex(*color),
+                            pt(*stroke)
+                        );
+                        if *dashed {
+                            let dash = pt(*stroke * 4);
+                            let _ = write!(attrs, " stroke-dasharray=\"{dash} {dash}\"");
+                        }
+                    }
+                    let _ = writeln!(out, "<path {attrs}/>");
                 }
                 Item::Text(run) => {
                     let scale =

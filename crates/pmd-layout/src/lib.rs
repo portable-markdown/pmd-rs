@@ -90,6 +90,18 @@ pub enum Item {
         height: Units,
         color: Rgb,
     },
+    /// A path, e.g. a glyph outline of a formula. Its commands are relative
+    /// to `x` and `y`. It is filled when `fill` is set, stroked `stroke` wide
+    /// otherwise, and dashed when `dashed` is set.
+    Path {
+        x: Units,
+        y: Units,
+        commands: Vec<pmd_math::Path>,
+        fill: bool,
+        stroke: Units,
+        dashed: bool,
+        color: Rgb,
+    },
     Text(TextRun),
     /// An image, stretched to fill the rectangle. `image` is an index into [`Layout::images`].
     Image {
@@ -203,6 +215,7 @@ impl Item {
     pub(crate) fn offset(&mut self, right: Units, down: Units) {
         match self {
             Item::Rect { x, y, .. }
+            | Item::Path { x, y, .. }
             | Item::Image { x, y, .. }
             | Item::Anchor { x, y, .. }
             | Item::Comment { x, y, .. }
@@ -710,6 +723,8 @@ impl Layout {
                     Item::Lang(tag) => Record::Lang {
                         tag: tag.as_deref(),
                     },
+                    // TODO: a path is not part of the recorded layout yet.
+                    Item::Path { .. } => continue,
                 };
                 records.push(record);
             }

@@ -149,7 +149,10 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
                     runs(children, found);
                 }
                 BlockKind::List { items, .. } => items.iter().for_each(|item| runs(item, found)),
-                BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
+                BlockKind::Math { .. }
+                | BlockKind::Code { .. }
+                | BlockKind::Rule
+                | BlockKind::Html(_) => {}
             }
         }
     }
@@ -170,6 +173,7 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
     // the backslashes before that one are read in pairs.
     let piped = |inline: &Inline| match inline {
         Inline::Code(text) => text.replace("\\\\", "").contains("\\|"),
+        Inline::Math { tex, .. } => tex.replace("\\\\", "").contains("\\|"),
         _ => false,
     };
     let emphasis = |inline: &Inline| matches!(inline, Inline::Emph(_) | Inline::Strong(_));
@@ -210,6 +214,7 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
                 Inline::Strike(content) if tildes => within(content),
                 Inline::SoftBreak => Some('\n'),
                 Inline::HardBreak if last => Some('\n'),
+                Inline::Math { .. } => Some('$'),
                 _ => Some('*'),
             }
         }
@@ -449,6 +454,17 @@ fn block_lines(block: &Block, joins: bool, mark: (char, bool), lines: &mut Vec<S
                 held.iter_mut().for_each(|at| *at += 1);
             }
             lines.extend(guarded_lines(&text, &held));
+        }
+        BlockKind::Math { tex } => {
+            lines.push("$$".to_string());
+            if !tex.is_empty() {
+                let shown = |line: &str| match line.trim_start_matches('\\') {
+                    marker if marker.starts_with("%PMD:") => format!("\\{line}"),
+                    _ => line.to_string(),
+                };
+                lines.extend(tex.split('\n').map(shown));
+            }
+            lines.push("$$".to_string());
         }
         BlockKind::Code { info, text, .. } => {
             // Backticks, or tildes where the info string holds a backtick,
@@ -715,6 +731,17 @@ fn run(out: &mut String, inlines: &[Inline], place: Place, ends: Ends, held: &mu
             }
             Inline::Code(text) if place.cell => code(out, &text.replace('|', "\\|")),
             Inline::Code(text) => code(out, text),
+            Inline::Math { tex, display } => {
+                let mark = if *display { "$$" } else { "$" };
+                let tex = if place.cell {
+                    tex.replace('|', "\\|")
+                } else {
+                    tex.clone()
+                };
+                out.push_str(mark);
+                out.push_str(&tex);
+                out.push_str(mark);
+            }
             Inline::Html(text) => {
                 let starts = text.match_indices('\n');
                 held.extend(starts.map(|(end, _)| out.len() + end + 1));

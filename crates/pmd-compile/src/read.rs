@@ -38,9 +38,8 @@ pub(crate) struct Markdown {
 /// A footnote is a `footnote` directive where the Markdown has its text,
 /// and a link to it where the Markdown refers to it.
 ///
-/// What PMD has no syntax for is read as PMD reads it, as plain text:
-/// math. So is raw HTML, apart from a comment, which is left out, and
-/// `<br>`, which is a hard break.
+/// TeX between `$...$` and `$$...$$` is kept as math. Raw HTML, apart from a
+/// comment, is left out, and `<br>` is a hard break.
 pub(crate) fn read(source: &str) -> Markdown {
     // The lines of the front matter are blank to what reads the rest, which
     // so has the lines of the file.
@@ -66,7 +65,8 @@ pub(crate) fn read(source: &str) -> Markdown {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_GFM;
+        | Options::ENABLE_GFM
+        | Options::ENABLE_MATH;
     let fenced = with_plain_fences(source);
     let mut starts = vec![0];
     starts.extend(source.match_indices('\n').map(|(at, _)| at + 1));
@@ -418,7 +418,12 @@ impl<'a> Reader<'a> {
                     self.note(line, BREAKS);
                     return None;
                 }
-                BlockKind::Paragraph(content)
+                match content.as_slice() {
+                    [Inline::Math { tex, display: true }] => BlockKind::Math {
+                        tex: block_math_tex(tex),
+                    },
+                    _ => BlockKind::Paragraph(content),
+                }
             }
             Tag::Heading { level, .. } => {
                 let mut content = self.inlines();
@@ -647,6 +652,14 @@ impl<'a> Reader<'a> {
             match event {
                 Event::Text(text) => out.push(Inline::Text(text.to_string())),
                 Event::Code(text) => out.push(Inline::Code(text.to_string())),
+                Event::InlineMath(text) => out.push(Inline::Math {
+                    tex: text.to_string(),
+                    display: false,
+                }),
+                Event::DisplayMath(text) => out.push(Inline::Math {
+                    tex: text.to_string(),
+                    display: true,
+                }),
                 Event::SoftBreak => out.push(Inline::SoftBreak),
                 // Tabs break no line, though the parser had spaces for them.
                 Event::HardBreak if self.source[range].contains('\t') => {
@@ -921,6 +934,28 @@ fn without_comments(html: &str) -> String {
     out
 }
 
+/// The TeX of a display block, without the line ends inside its marks when
+/// those marks stand on their own lines. As in a code block, one backslash
+/// before a section marker is not part of it.
+fn block_math_tex(tex: &str) -> String {
+    let tex = tex.strip_prefix('\n').unwrap_or(tex);
+    let tex = tex.strip_suffix('\n').unwrap_or(tex);
+    tex.split('\n')
+        .map(math_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A line of TeX with the backslash that protects a section marker removed.
+fn math_line(line: &str) -> &str {
+    let slashes = line.bytes().take_while(|&b| b == b'\\').count();
+    if slashes > 0 && line[slashes..].starts_with("%PMD:") {
+        &line[1..]
+    } else {
+        line
+    }
+}
+
 /// The text of inlines, without their markup: what an image has for its
 /// alternative text.
 pub(crate) fn plain(inlines: &[Inline]) -> String {
@@ -934,6 +969,7 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
             | Inline::Link { content, .. }
             | Inline::Directive { content, .. } => out.push_str(&plain(content)),
             Inline::Image { alt, .. } => out.push_str(alt),
+            Inline::Math { tex, .. } => out.push_str(tex),
             Inline::SoftBreak | Inline::HardBreak => out.push(' '),
         }
     }
@@ -942,7 +978,7 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use pmd_parser::{Block, BlockKind};
+    use pmd_parser::{Block, BlockKind, Inline};
 
     use super::read;
 
@@ -956,6 +992,30 @@ mod tests {
             self.0 ^= self.0 << 17;
             (self.0 % sides as u64) as usize
         }
+    }
+
+    #[test]
+    fn tex_is_kept_as_inline_and_display_math() {
+        let markdown = read("a $x^2$ b\n\n$$\ny^2\n$$\n");
+        assert_eq!(markdown.blocks.len(), 2);
+        let BlockKind::Paragraph(content) = &markdown.blocks[0].kind else {
+            panic!("{:?}", markdown.blocks[0])
+        };
+        assert_eq!(
+            content,
+            &[
+                Inline::Text("a ".to_string()),
+                Inline::Math {
+                    tex: "x^2".to_string(),
+                    display: false,
+                },
+                Inline::Text(" b".to_string()),
+            ]
+        );
+        assert!(matches!(
+            &markdown.blocks[1].kind,
+            BlockKind::Math { tex } if tex == "y^2"
+        ));
     }
 
     /// What a line starts with: the marks of quotes and of list items, and

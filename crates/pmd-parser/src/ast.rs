@@ -153,7 +153,10 @@ fn block_fields<'d>(blocks: &'d [Block], found: &mut Vec<Field<'d>>) {
                 let cells = head.iter().chain(rows).flat_map(|row| &row.cells);
                 cells.for_each(|cell| inline_fields(&cell.content, found));
             }
-            BlockKind::Code { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
+            BlockKind::Math { .. }
+            | BlockKind::Code { .. }
+            | BlockKind::Rule
+            | BlockKind::Html(_) => {}
         }
     }
 }
@@ -322,6 +325,10 @@ pub enum BlockKind {
         content: Vec<Inline>,
     },
     Paragraph(Vec<Inline>),
+    /// A display equation: `$$...$$`. Its TeX source is kept as written.
+    Math {
+        tex: String,
+    },
     Code {
         info: String,
         text: String,
@@ -439,6 +446,12 @@ pub enum Inline {
     /// Struck text: `~~text~~` or `~text~`, as in GitHub Flavored Markdown.
     Strike(Vec<Inline>),
     Code(String),
+    /// TeX between `$...$`, or between `$$...$$` when `display` is true.
+    /// A display equation that starts a block is [`BlockKind::Math`] instead.
+    Math {
+        tex: String,
+        display: bool,
+    },
     Link {
         target: String,
         /// The title of the link, which is empty if it has none.

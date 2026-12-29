@@ -131,6 +131,10 @@ fn block(s: &mut String, b: &Block) {
             s.push_str("\"paragraph\",\"content\":");
             inlines(s, content);
         }
+        BlockKind::Math { tex } => {
+            s.push_str("\"math\",\"tex\":");
+            string(s, tex);
+        }
         BlockKind::Code { info, text, .. } => {
             s.push_str("\"code\",\"info\":");
             string(s, info);
@@ -241,6 +245,13 @@ fn inline(s: &mut String, i: &Inline) {
             s.push_str("\"code\",\"text\":");
             string(s, text);
         }
+        Inline::Math { tex, display } => {
+            s.push_str("\"math\",\"tex\":");
+            string(s, tex);
+            if *display {
+                s.push_str(",\"display\":true");
+            }
+        }
         Inline::Link {
             target,
             title,
@@ -326,6 +337,17 @@ mod tests {
                 r#"],"assets":[],"#,
                 r#""hasStyle":false,"hasLayout":false,"hasSignature":false}"#
             )
+        );
+    }
+
+    #[test]
+    fn math_keeps_its_tex_and_display_kind() {
+        let src = "%PMD-0.1\n%PMD:meta\n%PMD:body\na $x^2$\n\n$$\ny^2\n$$\n%PMD:end\n";
+        let json = to_json(&parse(src).unwrap());
+        assert!(json.contains(r#"{"type":"math","tex":"x^2"}"#), "{json}");
+        assert!(
+            json.contains(r#"{"line":6,"type":"math","tex":"y^2"}"#),
+            "{json}"
         );
     }
 

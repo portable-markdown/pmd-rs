@@ -200,6 +200,11 @@ impl<'d> Tree<'d> {
                     let paragraph = self.add(parent, "P");
                     self.text(paragraph, line, content);
                 }
+                BlockKind::Math { tex } => {
+                    let formula = self.add(parent, "Formula");
+                    self.elems[formula].entries = format!(" /ActualText {}", string(tex));
+                    self.text(formula, line, &[]);
+                }
                 BlockKind::Code { .. } | BlockKind::Html(_) => {
                     let paragraph = self.add(parent, "P");
                     let code = self.add(paragraph, "Code");

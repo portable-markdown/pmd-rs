@@ -222,7 +222,7 @@ impl Needs {
                         }
                     }
                 }
-                BlockKind::Rule | BlockKind::Html(_) => {}
+                BlockKind::Math { .. } | BlockKind::Rule | BlockKind::Html(_) => {}
             }
         }
     }
@@ -245,7 +245,10 @@ impl Needs {
                 | Inline::Directive { content, .. } => {
                     self.inlines(content, bold, italic);
                 }
-                Inline::Image { .. } | Inline::SoftBreak | Inline::HardBreak => {}
+                Inline::Math { .. }
+                | Inline::Image { .. }
+                | Inline::SoftBreak
+                | Inline::HardBreak => {}
             }
         }
     }

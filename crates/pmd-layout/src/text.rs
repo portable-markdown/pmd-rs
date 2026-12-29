@@ -288,6 +288,11 @@ impl ParaBuilder {
         self.append(span, '\n');
     }
 
+    /// The style of a span.
+    pub fn style_of(&self, span: usize) -> &Style {
+        &self.para.spans[span].style
+    }
+
     /// Adds an inline box.
     pub fn object(&mut self, span: usize, placed: Placed) {
         self.para.objects.push((self.para.text.len(), placed));

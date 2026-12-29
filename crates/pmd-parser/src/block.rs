@@ -576,7 +576,13 @@ impl<'a> Reader<'a> {
         let text = joined(lines);
         let boxed = std::mem::take(&mut self.boxed);
         if let Some((line, text)) = self.defined(lines[0].no, &text, boxed) {
-            let kind = BlockKind::Paragraph(self.inlines(text));
+            let content = self.inlines(text);
+            let kind = match content.as_slice() {
+                [Inline::Math { tex, display: true }] => BlockKind::Math {
+                    tex: block_math_tex(tex),
+                },
+                _ => BlockKind::Paragraph(content),
+            };
             self.push(line, kind);
         }
     }
@@ -771,6 +777,18 @@ fn open_code(blocks: &[Block]) -> Option<usize> {
 fn joined(lines: &[Line<'_>]) -> String {
     let texts: Vec<&str> = lines.iter().map(|line| line.text).collect();
     texts.join("\n")
+}
+
+/// The TeX of a display block, without the line ends that follow its opening
+/// mark and precede its closing mark when those marks stand on their own lines.
+/// As in a code block, one backslash before a section marker is not part of it.
+fn block_math_tex(tex: &str) -> String {
+    let tex = tex.strip_prefix('\n').unwrap_or(tex);
+    let tex = tex.strip_suffix('\n').unwrap_or(tex);
+    tex.split('\n')
+        .map(code_line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A line as it is written, after the marks of what holds it. Of a tab of
@@ -1126,6 +1144,7 @@ fn pipes_in_code(content: &mut [Inline]) {
     for inline in content {
         match inline {
             Inline::Code(code) => *code = code.replace("\\|", "|"),
+            Inline::Math { tex, .. } => *tex = tex.replace("\\|", "|"),
             Inline::Emph(content)
             | Inline::Strong(content)
             | Inline::Strike(content)
@@ -1238,6 +1257,49 @@ mod tests {
 
     fn block(line: usize, kind: BlockKind) -> Block {
         Block { line, kind }
+    }
+
+    #[test]
+    fn display_math_is_a_block_only_when_it_is_the_whole_paragraph() {
+        assert_eq!(
+            kinds("$$x^2$$"),
+            [BlockKind::Math {
+                tex: "x^2".to_string()
+            }]
+        );
+        assert_eq!(
+            kinds("$$\nx^2 + y^2\n$$"),
+            [BlockKind::Math {
+                tex: "x^2 + y^2".to_string()
+            }]
+        );
+        assert_eq!(
+            kinds("$$\n\\%PMD:end\n$$"),
+            [BlockKind::Math {
+                tex: "%PMD:end".to_string()
+            }]
+        );
+        assert_eq!(
+            kinds("before\n$$x^2$$"),
+            [BlockKind::Paragraph(vec![
+                Inline::Text("before".to_string()),
+                Inline::SoftBreak,
+                Inline::Math {
+                    tex: "x^2".to_string(),
+                    display: true,
+                },
+            ])]
+        );
+        // Like pulldown-cmark, math delimiters are tracked within one block:
+        // a blank line ends the paragraph instead of being consumed as TeX.
+        let blocks = kinds("$$\nx\n\n---\n$$");
+        assert!(
+            !blocks
+                .iter()
+                .any(|kind| matches!(kind, BlockKind::Math { .. }))
+        );
+        assert!(blocks.iter().any(|kind| matches!(kind, BlockKind::Rule)));
+        assert_eq!(kinds("$$x"), [para("$$x")]);
     }
 
     #[test]
