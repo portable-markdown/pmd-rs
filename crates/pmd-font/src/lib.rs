@@ -1,14 +1,17 @@
 //! Reads the tables of a font file, and makes smaller font files.
 //!
-//! [`cut`] is for a document that uses some characters of a font. [`subset`]
-//! is for a PDF, whose pages name glyphs by their numbers.
+//! [`cut`] is for a document that uses some characters of a font, and
+//! [`boxes`] for the characters it uses that no font has. [`subset`] is for a
+//! PDF, whose pages name glyphs by their numbers.
 #![forbid(unsafe_code)]
 
+mod boxes;
 mod cut;
 mod subset;
 
 use std::collections::BTreeSet;
 
+pub use boxes::{boxes, is_hidden, named};
 pub use cut::cut;
 pub use subset::{Subset, subset};
 

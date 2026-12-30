@@ -7,7 +7,7 @@ The reference implementation of [Portable Markdown](https://github.com/portable-
 | Crate | What it does |
 |:--|:--|
 | `pmd-parser` | Reads a PMD file, checks that it is valid, and reads and writes the layout section. It has no dependencies. |
-| `pmd-font` | Reads the tables of a font file and makes smaller font files. |
+| `pmd-font` | Reads the tables of a font file, makes smaller font files, and makes a font of boxes for characters that no font has. |
 | `pmd-style` | Reads the style section and works out the style of each element. |
 | `pmd-layout` | Lays a document out on pages, records and confirms the layout section, and writes the pages as PDF or SVG. |
 | `pmd-compile` | Compiles a Markdown file to a PMD file. |
