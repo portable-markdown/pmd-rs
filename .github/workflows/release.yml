@@ -13,6 +13,20 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      crates:
+        description: Publish crates to crates.io
+        type: boolean
+        default: true
+      npm:
+        description: Publish @portable-markdown/cli to npm
+        type: boolean
+        default: true
+      github_release:
+        description: Create a GitHub release (requires a v<version> tag)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,14 +52,15 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
 
-      # The tag has to name the version that the crates and packages get.
+      # On a tag push, the tag has to name the version that the crates and packages get.
       - id: version
         env:
+          REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
         run: |
           version=$(cargo metadata --format-version 1 --no-deps --offline \
             | jq -r '.packages[] | select(.name == "portable-markdown") | .version')
-          if [ "$TAG" != "v$version" ]; then
+          if [ "$REF_TYPE" = "tag" ] && [ "$TAG" != "v$version" ]; then
             echo "::error::The tag $TAG is not v$version, the version in Cargo.toml."
             exit 1
           fi
@@ -115,6 +130,7 @@ jobs:
           retention-days: 7
 
   crates:
+    if: github.event_name == 'push' || inputs.crates
     needs: [version, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -143,6 +159,7 @@ jobs:
         run: cargo publish --workspace --exclude pmd-web --locked
 
   npm:
+    if: github.event_name == 'push' || inputs.npm
     needs: [version, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -194,6 +211,13 @@ jobs:
           done
 
   github:
+    if: >
+      always()
+      && needs.version.result == 'success'
+      && needs.build.result == 'success'
+      && (needs.crates.result == 'success' || needs.crates.result == 'skipped')
+      && (needs.npm.result == 'success' || needs.npm.result == 'skipped')
+      && (github.event_name == 'push' || inputs.github_release)
     needs: [version, build, crates, npm]
     runs-on: ubuntu-latest
     timeout-minutes: 10
