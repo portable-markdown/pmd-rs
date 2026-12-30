@@ -23,6 +23,7 @@ mod error;
 mod formula;
 #[cfg(test)]
 mod growth;
+mod hidden;
 mod html;
 mod inline;
 mod json;
@@ -40,6 +41,7 @@ pub use check::{check, is_language_tag};
 pub use container::{parse, with_field, with_layout};
 pub use edit::recalculated;
 pub use error::Error;
+pub use hidden::{hidden_message, hidden_text};
 pub use inline::flanking;
 pub use json::to_json;
 pub use recorded::{LAYOUT_VERSION, Record, Recorded, RecordedPage, Rgb};

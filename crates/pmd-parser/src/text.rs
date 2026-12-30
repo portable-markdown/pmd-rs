@@ -12,6 +12,11 @@ pub fn text_of(inlines: &[Inline]) -> String {
     out
 }
 
+/// Whether an inline directive stands for something that is not text.
+pub(crate) fn is_object(name: &str) -> bool {
+    matches!(name, "page" | "field" | "check" | "choice")
+}
+
 /// Adds a character. Runs of spaces are one space, and no space starts a line.
 fn push(out: &mut String, ch: char) {
     if matches!(ch, ' ' | '\t' | '\n') {
@@ -35,7 +40,7 @@ fn collect(inlines: &[Inline], out: &mut String) {
             | Inline::Link { content, .. } => collect(content, out),
             Inline::Image { .. } => out.push(OBJECT),
             Inline::Directive { name, content, .. } => {
-                if matches!(name.as_str(), "page" | "field" | "check" | "choice") {
+                if is_object(name) {
                     out.push(OBJECT);
                 } else {
                     collect(content, out);

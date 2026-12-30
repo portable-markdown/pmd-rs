@@ -21,6 +21,9 @@ pub struct Document<'a> {
     pub comments: Option<Comments>,
     /// Reserved in 0.1: kept as written, not verified.
     pub signature: Option<Signature<'a>>,
+    /// The text of the file as it is written, but for the base64 data of its
+    /// assets: each part with the line that it starts on.
+    pub(crate) written: Vec<(usize, &'a str)>,
 }
 
 impl<'a> Document<'a> {

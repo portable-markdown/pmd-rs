@@ -2,14 +2,15 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Attrs, Block, BlockKind, Definition, Document, Inline};
 use crate::error::Error;
+use crate::hidden;
 use crate::recorded::{Record, Recorded};
 use crate::table::{Fix, Table};
 use crate::text::text_of;
 
 /// Checks the rules that need the whole document: ids are unique, links and
 /// images point at something inside the file, assets decode, the meta keys
-/// that have a meaning hold what they should, and the form section fits the
-/// fields of the body.
+/// that have a meaning hold what they should, the form section fits the
+/// fields of the body, and no text is hidden.
 pub fn check(doc: &Document<'_>) -> Vec<Error> {
     examine(doc).0
 }
@@ -46,6 +47,7 @@ fn examine(doc: &Document<'_>) -> (Vec<Error>, Vec<Fix>) {
             checker.errors.push(e);
         }
     }
+    hidden::check(doc, &mut checker.errors);
     checker.errors.sort_by_key(|e| e.line);
     (checker.errors, checker.fixes)
 }

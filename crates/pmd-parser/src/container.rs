@@ -255,11 +255,14 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
         form: None,
         comments: None,
         signature: None,
+        written: vec![(1, &src[..sections.pos])],
     };
 
     let mut last = 1;
     loop {
+        let start = sections.pos;
         let section = sections.next()?;
+        let mut text = &src[start..sections.pos];
         let rank = match section.name {
             "meta" => 0,
             "body" => 1,
@@ -305,6 +308,9 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
                         format!("asset `{}` is defined twice", asset.id),
                     ));
                 }
+                if asset.encoding == Encoding::Base64 {
+                    text = section.args;
+                }
                 doc.assets.push(asset);
             }
             4 => {
@@ -335,6 +341,7 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
                 })
             }
         }
+        doc.written.push((section.line, text));
     }
 }
 
