@@ -7,6 +7,16 @@ use std::process::{self, ExitCode};
 use pmd_compile::{Origin, Sources};
 use pmd_layout::Refusal;
 
+// The words of a document, which may be a stranger's, can be in any message.
+// So in this file these two print a line without what a terminal would obey.
+// The usage, and what is for a program to read, go through those of `std`.
+macro_rules! println {
+    ($($message:tt)*) => { std::println!("{}", harmless(&format!($($message)*))) };
+}
+macro_rules! eprintln {
+    ($($message:tt)*) => { std::eprintln!("{}", harmless(&format!($($message)*))) };
+}
+
 /// How many of the characters that a document cannot be laid out with are
 /// named, before the rest are counted. A document with more of them is likely
 /// in a script that the layout does not support.
@@ -41,7 +51,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let usage = || {
-        eprintln!("{USAGE}");
+        std::eprintln!("{USAGE}");
         ExitCode::from(2)
     };
     if let ["compile", markdown, output, style @ ..] = args.as_slice()
@@ -115,7 +125,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if command == "json" {
-        println!("{}", pmd_parser::to_json(&doc));
+        std::println!("{}", pmd_parser::to_json(&doc));
         return ExitCode::SUCCESS;
     }
 
@@ -191,7 +201,7 @@ fn main() -> ExitCode {
             }
             println!("{path}: ok, and its layout section is the layout of the document");
         }
-        "layout" => println!("{}", layout.record()),
+        "layout" => std::println!("{}", layout.record()),
         "record" | "recalc" | "fill" => {
             let recorded = match pmd_parser::with_layout(src, Some(&layout.record())) {
                 Ok(recorded) => recorded,
@@ -348,6 +358,30 @@ fn compile(markdown: &str, output: &str, style: Option<&str>) -> ExitCode {
     let (pages, bytes) = (layout.pages.len(), compiled.text.len());
     println!("{output}: {pages} pages, {bytes} bytes");
     ExitCode::SUCCESS
+}
+
+/// A message with each control character but the tab shown by its number, and
+/// each mark that turns the direction of the text after it. They could change
+/// the colours of the terminal, write over another line, or begin one that
+/// looks like ours.
+fn harmless(message: &str) -> String {
+    let mut harmless = String::with_capacity(message.len());
+    for ch in message.chars() {
+        let obeyed = ch.is_control() && ch != '\t'
+            || matches!(
+                ch,
+                '\u{61c}'
+                    | '\u{200e}'..='\u{200f}'
+                    // The first two of these end a line.
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            );
+        match obeyed {
+            true => harmless.push_str(&format!("U+{:04X}", u32::from(ch))),
+            false => harmless.push(ch),
+        }
+    }
+    harmless
 }
 
 /// Writes a file. One that is there already, which may be the one that was

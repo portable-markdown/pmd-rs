@@ -440,3 +440,45 @@ fn a_path_in_a_document_that_leads_to_no_file_is_not_read() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_message_never_controls_the_terminal() {
+    let dir = scratch("escape");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (notes, out) = (path("notes.md"), path("notes.pmd"));
+    // Red text, a line that looks like one of ours, one that is written over
+    // the last, and a mark that turns the direction.
+    let markdown = "---\nto\u{1b}[31mne: red\n---\n\
+                    [a](<b\u{9b}31m\tc.md>)\n\
+                    [a](b&#10;notes.pmd:&#32;ok)\n\
+                    [a](b&#13;c&#x202e;d.md)\n";
+    fs::write(&notes, markdown).unwrap();
+    let compiled = pmd(&["compile", &notes, &out]);
+    assert!(compiled.status.success(), "{}", said(&compiled));
+    let why =
+        "is left as its text: a PMD file has nothing to resolve a relative link against (note)";
+    let expected = format!(
+        "{notes}:2: `toU+001B[31mne: red` is not a meta entry that PMD holds: it is left out (note)\n\
+         {notes}:4: the link to `bU+009B31m\tc.md` {why}\n\
+         {notes}:5: the link to `bU+000Anotes.pmd: ok` {why}\n\
+         {notes}:6: the link to `bU+000DcU+202Ed.md` {why}\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&compiled.stderr), expected);
+
+    // The errors on a PMD file, a word of the command line, and a path.
+    let invoice = sample("invoice.pmd").replace(" 4.50 ", " \u{1b}[31m4.50 ");
+    fs::write(&out, invoice).unwrap();
+    let checked = pmd(&["check", &out]);
+    let expected = "`U+001B[31m4.50` is not a number with 2 decimals";
+    assert!(said(&checked).contains(expected), "{}", said(&checked));
+    let filled = pmd(&["fill", &out, &out, "na\u{7}me=x"]);
+    let missing = pmd(&["check", &path("no\u{1b}[31mne.pmd")]);
+    let expected = "noU+001B[31mne.pmd: ";
+    assert!(said(&missing).contains(expected), "{}", said(&missing));
+    for output in [compiled, checked, filled, missing] {
+        let said = said(&output);
+        let control = |ch: char| ch.is_control() && ch != '\n' && ch != '\t';
+        assert!(!said.contains(control), "{said:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
