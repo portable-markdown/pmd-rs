@@ -12,7 +12,7 @@ const NAMES: [u16; 9] = [0, 1, 2, 3, 4, 5, 6, 13, 14];
 
 /// A run of characters whose glyphs have numbers in a row: the first and the
 /// last character, and the number of the first.
-type Run = (u32, u32, u16);
+pub(crate) type Run = (u32, u32, u16);
 
 /// Makes a font file that has the characters `chars` of the font `data`, as
 /// far as that font has them. Each keeps its outline and its width. What
@@ -76,18 +76,7 @@ pub fn cut(data: &[u8], chars: impl IntoIterator<Item = char>) -> Option<Vec<u8>
     let mut new_maxp = maxp.to_vec();
     new_maxp[4..6].copy_from_slice(&count);
 
-    let mut runs: Vec<Run> = Vec::new();
-    for (&ch, glyph) in &glyphs {
-        let number = numbers[glyph];
-        match runs.last_mut() {
-            Some((start, end, first))
-                if *end + 1 == ch && u32::from(*first) + (ch - *start) == u32::from(number) =>
-            {
-                *end = ch;
-            }
-            _ => runs.push((ch, ch, number)),
-        }
-    }
+    let runs = runs(glyphs.iter().map(|(ch, glyph)| (*ch, numbers[glyph])));
     let mut os2 = sfnt.table(b"OS/2").map(<[u8]>::to_vec);
     if let (Some(range), Some(first), Some(last)) = (
         os2.as_mut().and_then(|os2| os2.get_mut(64..68)),
@@ -110,7 +99,7 @@ pub fn cut(data: &[u8], chars: impl IntoIterator<Item = char>) -> Option<Vec<u8>
     // The tables in the order of their names.
     let tables: [(&[u8; 4], Option<Vec<u8>>); 10] = [
         (b"OS/2", os2),
-        (b"cmap", Some(cmap(&runs)?)),
+        (b"cmap", Some(cmap(&runs))),
         (b"glyf", Some(new_glyf)),
         (b"head", Some(new_head)),
         (b"hhea", Some(new_hhea)),
@@ -127,10 +116,31 @@ pub fn cut(data: &[u8], chars: impl IntoIterator<Item = char>) -> Option<Vec<u8>
     Some(file(&tables))
 }
 
+/// The runs of characters, which come in their order with the numbers of
+/// their glyphs.
+pub(crate) fn runs(glyphs: impl Iterator<Item = (u32, u16)>) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (ch, number) in glyphs {
+        match runs.last_mut() {
+            Some((start, end, first))
+                if *end + 1 == ch && u32::from(*first) + (ch - *start) == u32::from(number) =>
+            {
+                *end = ch;
+            }
+            _ => runs.push((ch, ch, number)),
+        }
+    }
+    runs
+}
+
 /// The table that gives each character its glyph: a subtable for the
 /// characters up to U+FFFF, which every program reads, and one for all of
-/// them if there are others.
-fn cmap(runs: &[Run]) -> Option<Vec<u8>> {
+/// them if there are others, or if the first cannot hold so many runs.
+pub(crate) fn cmap(runs: &[Run]) -> Vec<u8> {
+    let bytes = |words: &[u16]| -> Vec<u8> {
+        let words = words.iter();
+        words.flat_map(|word| word.to_be_bytes()).collect()
+    };
     let mut low: Vec<(u16, u16, u16)> = Vec::new();
     for &(start, end, first) in runs {
         // U+FFFF is no character. It ends the subtable.
@@ -141,39 +151,39 @@ fn cmap(runs: &[Run]) -> Option<Vec<u8>> {
         }
     }
     low.push((0xFFFF, 0xFFFF, 1));
-    let count = u16::try_from(low.len())
-        .ok()
-        .filter(|count| *count < 0x1000)?;
-    let power = 15 - count.leading_zeros() as u16;
-    let mut segments = vec![4, 16 + 8 * count, 0];
-    segments.extend([2 * count, 2 << power, power, 2 * count - (2 << power)]);
-    segments.extend(low.iter().map(|(_, end, _)| *end));
-    segments.push(0);
-    segments.extend(low.iter().map(|(start, ..)| *start));
-    segments.extend(low.iter().map(|(.., delta)| *delta));
-    segments.extend(low.iter().map(|_| 0));
 
-    let all = runs.iter().any(|(_, end, _)| *end > 0xFFFF);
-    let mut table = Vec::new();
-    let words = |table: &mut Vec<u8>, words: &[u16]| {
-        table.extend(words.iter().flat_map(|word| word.to_be_bytes()));
-    };
-    // Where the subtables are, by platform and encoding.
-    let place = if all { 20 } else { 12 };
-    words(&mut table, &[0, if all { 2 } else { 1 }, 3, 1, 0, place]);
-    if all {
-        words(&mut table, &[3, 10, 0, place + 16 + 8 * count]);
+    // The subtables, each with its encoding.
+    let mut subtables: Vec<(u16, Vec<u8>)> = Vec::new();
+    if low.len() < 0x1000 {
+        let count = low.len() as u16;
+        let power = 15 - count.leading_zeros() as u16;
+        let mut segments = vec![4, 16 + 8 * count, 0];
+        segments.extend([2 * count, 2 << power, power, 2 * count - (2 << power)]);
+        segments.extend(low.iter().map(|(_, end, _)| *end));
+        segments.push(0);
+        segments.extend(low.iter().map(|(start, ..)| *start));
+        segments.extend(low.iter().map(|(.., delta)| *delta));
+        segments.extend(low.iter().map(|_| 0));
+        subtables.push((1, bytes(&segments)));
     }
-    words(&mut table, &segments);
-    if all {
-        words(&mut table, &[12, 0]);
+    if subtables.is_empty() || runs.iter().any(|(_, end, _)| *end > 0xFFFF) {
         let groups = runs
             .iter()
             .flat_map(|&(start, end, first)| [start, end, u32::from(first)]);
         let head = [16 + 12 * runs.len() as u32, 0, runs.len() as u32];
-        table.extend(head.into_iter().chain(groups).flat_map(u32::to_be_bytes));
+        let mut subtable = bytes(&[12, 0]);
+        subtable.extend(head.into_iter().chain(groups).flat_map(u32::to_be_bytes));
+        subtables.push((10, subtable));
     }
-    Some(table)
+
+    let mut table = bytes(&[0, subtables.len() as u16]);
+    let mut place = 4 + 8 * subtables.len() as u16;
+    for (encoding, subtable) in &subtables {
+        table.extend(bytes(&[3, *encoding, 0, place]));
+        place = place.wrapping_add(subtable.len() as u16);
+    }
+    table.extend(subtables.into_iter().flat_map(|(_, subtable)| subtable));
+    table
 }
 
 /// The `name` table without the records that say nothing of who made the
@@ -316,7 +326,7 @@ mod tests {
         let sfnt = Sfnt { data: whole };
         let runs = [(0x41, 0x43, 7), (0xFFFD, 0xFFFD, 3), (0x1F600, 0x1F610, 20)];
         let table = |tag: &'static [u8; 4]| (tag, sfnt.table(tag).unwrap().to_vec());
-        let mut tables = vec![(b"cmap", cmap(&runs).unwrap())];
+        let mut tables = vec![(b"cmap", cmap(&runs))];
         tables.extend([b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"maxp"].map(table));
         let made = file(&tables);
         let glyph = |data: &[u8], ch| Sfnt { data }.glyph(ch);
@@ -343,6 +353,27 @@ mod tests {
         assert_eq!(glyph(&low, 'B'), Some(1));
         assert_eq!(glyph(&low, '\u{fffd}'), Some(2));
         assert_eq!(glyph(&low, '\u{1f605}'), None);
+    }
+
+    #[test]
+    fn characters_in_many_runs_have_their_glyphs() {
+        // Every second character, up to as many runs as the subtable for the
+        // characters up to U+FFFF holds, and then one more.
+        for (count, encoding) in [(0xFFE, 1), (0xFFF, 10)] {
+            let runs: Vec<Run> = (0..count)
+                .map(|run| (0x4E00 + 2 * run, 0x4E00 + 2 * run, 1 + run as u16))
+                .collect();
+            let table = cmap(&runs);
+            assert_eq!(
+                (u16_at(&table, 2), u16_at(&table, 6)),
+                (Some(1), Some(encoding))
+            );
+            let made = file(&[(b"cmap", table)]);
+            let glyph = |ch: u32| Sfnt { data: &made }.glyph(char::from_u32(ch).unwrap());
+            for (ch, _, number) in runs {
+                assert_eq!((glyph(ch), glyph(ch + 1)), (Some(number), None));
+            }
+        }
     }
 
     #[test]
