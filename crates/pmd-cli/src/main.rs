@@ -292,24 +292,15 @@ fn compile(markdown: &str, output: &str, style: Option<&str>) -> ExitCode {
     for note in &compiled.notes {
         eprintln!("{markdown}:{}: {} (note)", note.line, note.text);
     }
-    // The file is valid. Whether its fonts have every character of its text
-    // is for the layout to say.
+    // The file is valid. Whether it can be laid out, with the characters and
+    // the fonts it has, is for the layout to say.
     let laid_out = pmd_parser::parse(&compiled.text).and_then(|doc| pmd_layout::layout(&doc));
     let layout = match laid_out {
         Ok(layout) => layout,
         Err(e) => {
-            // The built-in fonts have no Chinese and no Japanese, for example.
-            let hint = match (e.code, style) {
-                ("missing-glyph", None) => {
-                    ". The built-in fonts do not have it: give a style sheet with a font that does"
-                }
-                _ => "",
-            };
             match compiled.markdown_line(e.line) {
-                Some(line) => eprintln!("{markdown}:{line}: {} [{}]{hint}", e.message, e.code),
-                None => {
-                    eprintln!("{markdown}: the PMD file cannot be laid out: at its line {e}{hint}")
-                }
+                Some(line) => eprintln!("{markdown}:{line}: {} [{}]", e.message, e.code),
+                None => eprintln!("{markdown}: the PMD file cannot be laid out: at its line {e}"),
             }
             return ExitCode::FAILURE;
         }

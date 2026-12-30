@@ -259,13 +259,17 @@ fn compile_writes_a_markdown_file_as_a_pmd_file() {
         "{written}"
     );
 
-    // What cannot be compiled, or laid out, is said at its line of the
-    // Markdown, and nothing is written.
+    // A character that no built-in font has is in a box, and a note says so.
     fs::write(dir.join("hanzi.md"), "Arrow → text.\n\nThe word 漢字.\n").unwrap();
     let hanzi = pmd(&["compile", &path("hanzi.md"), &path("hanzi.pmd")]);
-    assert!(!hanzi.status.success());
-    let expected = "hanzi.md:3: no embedded font has a glyph for `漢` (U+6F22) [missing-glyph]. The built-in fonts do not have it";
+    assert!(hanzi.status.success(), "{}", said(&hanzi));
+    let expected = "hanzi.md:3: no built-in font has `漢` (U+6F22): the page shows a box with its number (note)\n";
     assert!(said(&hanzi).contains(expected), "{}", said(&hanzi));
+    let json = pmd(&["json", &path("hanzi.pmd")]);
+    assert!(said(&json).contains("The word 漢字."), "{}", said(&json));
+
+    // What cannot be compiled is said at its line of the Markdown, and
+    // nothing is written.
     fs::write(dir.join("gone.md"), "![x](gone.png)\n").unwrap();
     let gone = pmd(&["compile", &path("gone.md"), &path("gone.pmd")]);
     assert!(!gone.status.success());
@@ -274,7 +278,7 @@ fn compile_writes_a_markdown_file_as_a_pmd_file() {
         "{}",
         said(&gone)
     );
-    assert!(!dir.join("hanzi.pmd").exists() && !dir.join("gone.pmd").exists());
+    assert!(!dir.join("gone.pmd").exists());
     fs::remove_dir_all(dir).unwrap();
 }
 

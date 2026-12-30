@@ -8,7 +8,7 @@ use pmd_parser::{Block, BlockKind, Inline};
 use crate::address::addresses;
 use crate::places::{self, decoded};
 use crate::read::{self, Note};
-use crate::{front, look, tidy, write};
+use crate::{front, look, missing, tidy, write};
 
 /// The file that a path is written in, and so what it is relative to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +185,8 @@ fn media_type(bytes: &[u8]) -> Option<&'static str> {
 /// the Markdown names by a path are embedded. The style section is the
 /// built-in one, with the faces of its fonts that the document needs and
 /// small fonts for the characters they lack, or the one that `sources` gives.
+/// With the built-in style, a character that no font has is in a box with its
+/// number.
 ///
 /// The file is valid PMD, or there is an error and no file. What the
 /// compiler leaves out or changes is in the notes.
@@ -245,7 +247,11 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
     };
     let style = match sources.style {
         Some(style) => look::given(style, sources, &mut assets),
-        None => Ok(look::built_in(&blocks, &mut assets)),
+        None => {
+            let (style, missing) = look::built_in(&blocks, &mut assets);
+            notes.extend(missing::notes(&missing, &blocks, &markdown));
+            Ok(style)
+        }
     };
     let style = style.map_err(|text| Error { line: None, text })?;
 

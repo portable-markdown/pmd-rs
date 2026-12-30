@@ -840,13 +840,130 @@ fn a_character_that_a_face_lacks_comes_in_a_font_of_its_own() {
     assert!(more < 3_000, "{more} bytes");
 }
 
+/// The text of the only page of the file, with how far each glyph is from
+/// the one before, in thousandths of a point. The first is at 0.
+fn steps(file: &str) -> (String, Vec<i64>) {
+    let layout = pmd_layout::layout(&pmd_parser::parse(file).unwrap()).unwrap();
+    assert_eq!(layout.pages.len(), 1);
+    let runs = layout.pages[0].iter().filter_map(|item| match item {
+        // The number of the page is below the text.
+        pmd_layout::Item::Text(run) if run.baseline < 400_000 => Some(run),
+        _ => None,
+    });
+    let (mut text, mut places) = (String::new(), Vec::new());
+    for run in runs {
+        text.push_str(&run.text);
+        places.extend(run.glyphs.iter().map(|glyph| run.x + glyph.x));
+    }
+    let first = places.first().copied().into_iter().chain(places.clone());
+    let steps = places
+        .iter()
+        .zip(first)
+        .map(|(place, before)| place - before);
+    (text, steps.collect())
+}
+
 #[test]
-fn a_character_that_no_built_in_font_gives_is_for_the_layout_to_refuse() {
-    // Chinese, and what is no text though a font has a glyph for it: a
-    // control character, one that turns the direction, a private one.
+fn a_character_that_no_built_in_font_has_is_in_a_box() {
+    // Chinese, an accent, and control characters, whether or not a font has
+    // a glyph for one. The text keeps the character.
+    for ch in [
+        '\u{6f22}',
+        '\u{3099}',
+        '\u{1}',
+        '\u{7f}',
+        '\u{86}',
+        '\u{20bb7}',
+    ] {
+        let file = compiled(&format!("a{ch}b \u{2192} c")).text;
+        assert_eq!(section(&file, "body"), format!("a{ch}b \u{2192} c"));
+        let fonts = ["serif-regular", "math", "missing-characters"];
+        assert_eq!(assets(&file), fonts, "{ch:?}");
+        let (text, steps) = steps(&file);
+        assert_eq!(text, format!("a{ch}b\u{2192}c"));
+        // The box is as wide for an accent as for any other character.
+        let box_width = if ch > '\u{ffff}' { 9_870 } else { 7_350 };
+        assert_eq!((steps.len(), steps[2]), (5, box_width), "{ch:?}");
+    }
+    // A space is no box, and what is not to be seen takes no room.
+    let (text, places) = steps(&compiled("a\u{3000}b\u{2211}\u{fe01}c").text);
+    assert_eq!(text, "a\u{3000}b\u{2211}\u{fe01}c");
+    assert_eq!((places[2], places[5]), (10_500, 0));
+
+    // The font is the last that a character comes from, in every face.
+    let file = compiled("# \u{6f22}\n\n*\u{6f22}* \u{2192} `\u{6f22}`").text;
+    let style = section(&file, "style");
+    let body = "\nbody { font-family: \"Noto Serif\", \"Noto Sans Math\", \"Missing Characters\"; ";
+    let code = "\npre, code { font-family: \"Noto Sans Mono\", \"Missing Characters\"; ";
+    assert!(style.contains(body) && style.contains(code), "{style}");
+    let faces = style.lines().filter(|line| line.contains("(asset:missing"));
+    assert_eq!(faces.count(), 3, "{style}");
+    assert!(
+        style.contains("\n   Missing Characters: a box with its number"),
+        "{style}"
+    );
+    // A text that needs no box says nothing of them.
+    let file = compiled("caf\u{e9} \u{2192} \u{2705}").text;
+    assert!(!file.to_lowercase().contains("missing"), "{file}");
+}
+
+#[test]
+fn a_box_costs_a_text_few_bytes() {
+    let size = |markdown: &str| compiled(markdown).text.len();
+    let one = size("a \u{6f22} b") - size("a b");
+    assert!(one < 2_000, "{one} bytes");
+    let many: String = ('\u{4e00}'..).step_by(7).take(1000).collect();
+    let many = size(&many) - size("a");
+    assert!(many < 100_000, "{many} bytes");
+}
+
+#[test]
+fn a_note_names_each_character_in_a_box_and_its_lines() {
+    let markdown = "# \u{6f22}\n\ntext \u{5b57}\nand \u{6f22}\n\n| \u{6f22} |\n|---|\n| \u{5b57} |\n\n```\n\u{6f22}\n\n\u{5b57} \u{1}\n```\n\nAs &#x6f22; &#2; and\n\u{3000}\u{2211}\u{fe01} <!-- \u{5b57} -->";
+    assert_eq!(
+        notes(markdown),
+        [
+            "1: no built-in font has `\u{6f22}` (U+6F22): the page shows a box with its number, here and on lines 4, 6, 11 and 16",
+            "3: no built-in font has `\u{5b57}` (U+5B57): the page shows a box with its number, here and on lines 8 and 13",
+            "13: no built-in font has U+0001: the page shows a box with its number",
+            "16: no built-in font has U+0002: the page shows a box with its number",
+            "17: a comment in HTML is left out",
+            "17: no built-in font has U+FE01: the page shows nothing for it",
+        ]
+    );
+    // Its lines are counted if there are many.
+    let lines = ["\u{6f22}"; 6].join("\n");
+    assert_eq!(
+        notes(&lines),
+        [
+            "1: no built-in font has `\u{6f22}` (U+6F22): the page shows a box with its number, here and on 5 other lines"
+        ]
+    );
+    // So are the characters.
+    let chars: Vec<String> = ('\u{4e00}'..).take(14).map(String::from).collect();
+    let eleven = notes(&chars[..11].join("\n"));
+    assert_eq!(eleven.len(), 11);
+    assert!(eleven[10].starts_with("11: no built-in font has "));
+    let more = notes(&chars.join("\n"));
+    assert_eq!(more.len(), 11);
+    assert_eq!(
+        more[10],
+        "11: 4 more characters are in no built-in font, from here to line 14"
+    );
+    assert_eq!(
+        notes(&chars.concat())[10],
+        "1: 4 more characters are in no built-in font"
+    );
+    // A style sheet has fonts of its own, and the layout says what they lack.
+    let style = Some("body { font-family: \"Any\"; }");
+    assert_eq!(compiled_with("\u{6f22}", style).unwrap().notes, []);
+}
+
+#[test]
+fn a_character_that_has_no_box_is_for_the_layout_to_refuse() {
+    // One that turns the direction of the text, and a private one, though a
+    // font has a glyph for it.
     for (ch, code) in [
-        ('\u{6f22}', "missing-glyph"),
-        ('\u{7f}', "missing-glyph"),
         ('\u{202e}', "missing-glyph"),
         ('\u{fe82c}', "unsupported-script"),
     ] {

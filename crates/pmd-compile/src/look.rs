@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use pmd_font::{Sfnt, cut};
+use pmd_font::{Sfnt, boxes, cut};
 use pmd_parser::{Block, BlockKind, Inline};
 
 use crate::compile::{Asset, Assets, Kind, Origin, Sources};
@@ -51,8 +51,9 @@ static FACES: [Font; 5] = [
 
 /// The whole fonts that other characters come from: first that of each face,
 /// and then those for every face. A file has only the characters of them that
-/// it uses.
-static RESERVE: [Font; 9] = [
+/// it uses. The last has no file, and is made for the characters that none of
+/// the others has.
+static RESERVE: [Font; 10] = [
     font!(
         "serif-regular-extra",
         "Noto Serif Extra",
@@ -90,11 +91,17 @@ static RESERVE: [Font; 9] = [
         "whole/NotoSansSymbols-Regular.ttf"
     ),
     font!("emoji", "Noto Emoji", "whole/NotoEmoji-Regular.ttf"),
+    Font {
+        id: "missing-characters",
+        family: "Missing Characters",
+        file: &[],
+    },
 ];
 const MATH: usize = 5;
 const SYMBOLS_2: usize = 6;
 const SYMBOLS: usize = 7;
 const EMOJI: usize = 8;
+const BOXES: usize = 9;
 
 /// Whose font each of the reserve is, if it is not of the project of the
 /// faces.
@@ -171,20 +178,87 @@ fn is_emoji(ch: char) -> bool {
     )
 }
 
-/// Whether a character stays without a glyph though a font may have one: it
-/// controls something, or turns the direction of the text, or means what its
-/// user wants it to.
-fn is_no_text(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{61c}'
-                | '\u{200e}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{e000}'..='\u{f8ff}'
-                | '\u{f0000}'..
-        )
+/// Whether a character stays without a glyph though a font may have one, for
+/// the layout to refuse it: it turns the direction of the text, or means what
+/// its user wants it to.
+fn is_refused(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{61c}'
+            | '\u{200e}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{e000}'..='\u{f8ff}'
+            | '\u{f0000}'..
+    )
+}
+
+/// Gives each text of the blocks to `give`, with the line that its block or
+/// table row starts on and the face it is set in.
+pub(crate) fn texts<'a>(blocks: &'a [Block], give: &mut impl FnMut(usize, usize, &'a str)) {
+    for block in blocks {
+        match &block.kind {
+            BlockKind::Heading { content, .. } => line_texts(content, block.line, true, give),
+            BlockKind::Paragraph(content) => line_texts(content, block.line, false, give),
+            BlockKind::Code { text, .. } => give(block.line, CODE, text),
+            BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+                texts(children, give);
+            }
+            BlockKind::List { items, .. } => items.iter().for_each(|item| texts(item, give)),
+            BlockKind::Table { head, rows, .. } => {
+                for (rows, bold) in [(head, true), (rows, false)] {
+                    for row in rows {
+                        for cell in &row.cells {
+                            line_texts(&cell.content, row.line, bold, give);
+                        }
+                    }
+                }
+            }
+            BlockKind::Rule | BlockKind::Html(_) => {}
+        }
+    }
+}
+
+/// The same for the inlines of a block or a cell. An empty text in the face
+/// that measures its lines comes first, since all of its text may be in
+/// other faces.
+fn line_texts<'a>(
+    content: &'a [Inline],
+    line: usize,
+    bold: bool,
+    give: &mut impl FnMut(usize, usize, &'a str),
+) {
+    if !content.is_empty() {
+        give(line, if bold { BOLD } else { REGULAR }, "");
+    }
+    inline_texts(content, line, bold, false, give);
+}
+
+fn inline_texts<'a>(
+    inlines: &'a [Inline],
+    line: usize,
+    bold: bool,
+    italic: bool,
+    give: &mut impl FnMut(usize, usize, &'a str),
+) {
+    let face = match (bold, italic) {
+        (false, false) => REGULAR,
+        (false, true) => ITALIC,
+        (true, false) => BOLD,
+        (true, true) => BOLD_ITALIC,
+    };
+    for inline in inlines {
+        match inline {
+            Inline::Text(text) | Inline::Html(text) => give(line, face, text),
+            Inline::Code(text) => give(line, CODE, text),
+            Inline::Emph(content) => inline_texts(content, line, bold, true, give),
+            Inline::Strong(content) => inline_texts(content, line, true, italic, give),
+            Inline::Strike(content)
+            | Inline::Link { content, .. }
+            | Inline::Directive { content, .. } => inline_texts(content, line, bold, italic, give),
+            Inline::Image { .. } | Inline::SoftBreak | Inline::HardBreak => {}
+        }
+    }
 }
 
 /// The faces that the text of a document is set in, and those that its lines
@@ -193,7 +267,7 @@ fn is_no_text(ch: char) -> bool {
 #[derive(Default)]
 struct Needs {
     faces: [bool; 5],
-    /// The characters set in each face, but for those of ASCII, which every
+    /// The characters set in each face, but for those of ASCII that every
     /// face has.
     chars: [BTreeSet<char>; 5],
     /// The characters that are asked for as emoji.
@@ -201,63 +275,15 @@ struct Needs {
 }
 
 impl Needs {
-    fn blocks(&mut self, blocks: &[Block]) {
-        for block in blocks {
-            match &block.kind {
-                BlockKind::Heading { content, .. } => {
-                    self.faces[BOLD] |= !content.is_empty();
-                    self.inlines(content, true, false);
-                }
-                BlockKind::Paragraph(content) => self.inlines(content, false, false),
-                BlockKind::Code { text, .. } => self.text(CODE, text),
-                BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
-                    self.blocks(children);
-                }
-                BlockKind::List { items, .. } => items.iter().for_each(|item| self.blocks(item)),
-                BlockKind::Table { head, rows, .. } => {
-                    for (rows, bold) in [(head, true), (rows, false)] {
-                        for cell in rows.iter().flat_map(|row| &row.cells) {
-                            self.faces[BOLD] |= bold && !cell.content.is_empty();
-                            self.inlines(&cell.content, bold, false);
-                        }
-                    }
-                }
-                BlockKind::Rule | BlockKind::Html(_) => {}
-            }
-        }
-    }
-
-    fn inlines(&mut self, inlines: &[Inline], bold: bool, italic: bool) {
-        let face = match (bold, italic) {
-            (false, false) => REGULAR,
-            (false, true) => ITALIC,
-            (true, false) => BOLD,
-            (true, true) => BOLD_ITALIC,
-        };
-        for inline in inlines {
-            match inline {
-                Inline::Text(text) | Inline::Html(text) => self.text(face, text),
-                Inline::Code(text) => self.text(CODE, text),
-                Inline::Emph(content) => self.inlines(content, bold, true),
-                Inline::Strong(content) => self.inlines(content, true, italic),
-                Inline::Strike(content)
-                | Inline::Link { content, .. }
-                | Inline::Directive { content, .. } => {
-                    self.inlines(content, bold, italic);
-                }
-                Inline::Image { .. } | Inline::SoftBreak | Inline::HardBreak => {}
-            }
-        }
-    }
-
     fn text(&mut self, face: usize, text: &str) {
         self.faces[face] = true;
-        if text.is_ascii() {
+        let in_every_face = |ch: char| matches!(ch, ' '..='~' | '\t' | '\n');
+        if text.bytes().all(|byte| in_every_face(char::from(byte))) {
             return;
         }
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
-            if !ch.is_ascii() {
+            if !in_every_face(ch) {
                 self.chars[face].insert(ch);
                 if chars.peek() == Some(&AS_EMOJI) {
                     self.emoji.insert(ch);
@@ -267,17 +293,21 @@ impl Needs {
     }
 
     /// The font of the reserve that a character comes from which the font of
-    /// the face lacks, if one has it. The last to be asked is the font of code
-    /// for the text, and that of the text for code.
+    /// the face lacks. The last to be asked is the font of code for the text,
+    /// and that of the text for code. A character that none has is in a box,
+    /// and so is every control character.
     fn reserve(&self, face: usize, ch: char) -> Option<usize> {
-        if is_no_text(ch) {
+        if is_refused(ch) {
             return None;
+        }
+        if ch.is_control() {
+            return Some(BOXES);
         }
         let first = (is_emoji(ch) || self.emoji.contains(&ch)).then_some(EMOJI);
         let last = if face == CODE { REGULAR } else { CODE };
         let others = [face, MATH, SYMBOLS_2, SYMBOLS, EMOJI, last];
         let mut fonts = first.into_iter().chain(others);
-        fonts.find(|font| has(&RESERVE[*font], ch))
+        fonts.find(|font| has(&RESERVE[*font], ch)).or(Some(BOXES))
     }
 }
 
@@ -295,12 +325,13 @@ struct Taken {
 
 /// The built-in style for `blocks`, whose fonts are added to `assets`: the
 /// faces that the text of the blocks is set in and no others, and what the
-/// text uses that they lack.
-pub(crate) fn built_in(blocks: &[Block], assets: &mut Assets) -> String {
+/// text uses that they lack. With it come the characters that no built-in
+/// font has.
+pub(crate) fn built_in(blocks: &[Block], assets: &mut Assets) -> (String, BTreeSet<char>) {
     let mut needs = Needs::default();
     needs.faces[REGULAR] = true;
-    needs.blocks(blocks);
-    let mut taken: [Taken; 9] = Default::default();
+    texts(blocks, &mut |_, face, text| needs.text(face, text));
+    let mut taken: [Taken; 10] = Default::default();
     for (face, chars) in needs.chars.iter().enumerate() {
         for &ch in chars.iter().filter(|ch| !has(&FACES[face], **ch)) {
             if let Some(font) = needs.reserve(face, ch) {
@@ -348,7 +379,12 @@ pub(crate) fn built_in(blocks: &[Block], assets: &mut Assets) -> String {
             })
             .map(|face| LOOKS[face])
             .collect();
-        if let Some(file) = cut(font.file, taken.chars.iter().copied()) {
+        let chars = taken.chars.iter().copied();
+        let file = match index {
+            BOXES => boxes(chars),
+            _ => cut(font.file, chars),
+        };
+        if let Some(file) = file {
             embed(font, file, &looks);
         }
     }
@@ -373,9 +409,10 @@ pub(crate) fn built_in(blocks: &[Block], assets: &mut Assets) -> String {
         SYMBOLS,
         EMOJI,
         CODE,
+        BOXES,
     ];
     let text = families("Noto Serif", &text, |taken| taken.by_text);
-    let code = [CODE, MATH, SYMBOLS_2, SYMBOLS, EMOJI, REGULAR];
+    let code = [CODE, MATH, SYMBOLS_2, SYMBOLS, EMOJI, REGULAR, BOXES];
     let code = families("Noto Sans Mono", &code, |taken| taken.by_code);
     style.push_str(&format!(
         "\n\n{PAGE_RULE}\n\nbody {{ font-family: {text}; font-size: 10.5pt; line-height: 1.45; }}\n{RULES}"
@@ -385,13 +422,14 @@ pub(crate) fn built_in(blocks: &[Block], assets: &mut Assets) -> String {
             "\npre, code {{ font-family: {code}; font-size: 0.9em; font-weight: 400; font-style: normal; }}\npre {{ background-color: #f3f3f0; padding: 6pt 8pt; line-height: 1.3; }}"
         ));
     }
-    style
+    let [.., missing] = taken;
+    (style, missing.chars)
 }
 
 /// The comment that says whose the fonts are.
-fn credit(taken: &[Taken; 9]) -> String {
+fn credit(taken: &[Taken; 10]) -> String {
     let mut credit = "/* Fonts: Noto Serif and Noto Sans Mono, subsets for Latin text".to_string();
-    if taken.iter().any(|taken| !taken.chars.is_empty()) {
+    if taken[..BOXES].iter().any(|taken| !taken.chars.is_empty()) {
         credit.push_str(", and subsets\n   with the other characters that the text uses");
     }
     credit.push_str(".\n   Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic).");
@@ -400,7 +438,15 @@ fn credit(taken: &[Taken; 9]) -> String {
             credit.push_str(&format!("\n   {}: {notice}", RESERVE[font].family));
         }
     }
-    credit.push_str("\n   Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org */");
+    credit.push_str(
+        "\n   Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org",
+    );
+    if !taken[BOXES].chars.is_empty() {
+        credit.push_str(
+            "\n   Missing Characters: a box with its number for each character that they lack.",
+        );
+    }
+    credit.push_str(" */");
     credit
 }
 
