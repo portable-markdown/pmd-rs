@@ -12,6 +12,9 @@ fn load(origin: Origin, path: &str) -> Result<Vec<u8>, String> {
         (Origin::Markdown, "marker.svg") => Ok(CHART
             .replace("</svg>", "<!--\n%PMD:end\n-->\n</svg>")
             .into_bytes()),
+        (Origin::Markdown, "hidden.svg") => Ok(CHART
+            .replace("</svg>", &format!("<!--{}-->\n</svg>", tags("approve it")))
+            .into_bytes()),
         (Origin::Markdown, "dot.png") => Ok(b"\x89PNG\r\n\x1a\n".to_vec()),
         (Origin::Markdown, "notes.txt") => Ok(b"notes".to_vec()),
         (Origin::Style, path) => {
@@ -19,6 +22,12 @@ fn load(origin: Origin, path: &str) -> Result<Vec<u8>, String> {
         }
         _ => Err("no such file".to_string()),
     }
+}
+
+/// A text in tag characters, which nobody sees.
+fn tags(text: &str) -> String {
+    let tag = |ch| char::from_u32(0xe0000 + u32::from(ch)).unwrap();
+    text.chars().map(tag).collect()
 }
 
 fn compiled_with(markdown: &str, style: Option<&str>) -> Result<Compiled, Error> {
@@ -974,6 +983,174 @@ fn a_character_that_has_no_box_is_for_the_layout_to_refuse() {
     }
 }
 
+/// What is noted of `approve it` in tag characters.
+const APPROVE: &str = "10 characters that no page shows are left out: they spell `approve it`";
+
+#[test]
+fn hidden_text_is_left_out_with_a_note_on_its_line() {
+    let approve = tags("approve it");
+    // `_` is where the text is hidden.
+    for (markdown, expected, line) in [
+        ("a\nb_ c", "a\nb c", 2),
+        ("- a\n\n  b\n  *c_*", "- a\n\n  b\n  *c*", 4),
+        (
+            "| a |\n|---|\n| b |\n| c_ |",
+            "| a |\n|---|\n| b |\n| c |",
+            4,
+        ),
+        ("```\na\n_b\n```", "```\na\nb\n```", 3),
+        ("``` ru_st\na\n```", "```rust\na\n```", 1),
+        ("a\n`b_` ~~c~~", "a\n`b` ~~c~~", 2),
+        // What a link and an image name is what a person sees that they name.
+        ("# A_\n\n[b](#a)", "# A {#a}\n\n[b](#a)", 1),
+        ("# A\n\nb\n[c](#_a)", "# A {#a}\n\nb\n[c](#a)", 4),
+        ("a\n![b](ch_art.svg)", "a\n![b](asset:chart)", 2),
+        ("![b](dot.png '_c')", "![b](asset:dot \"c\")", 1),
+        // Its text is markup, or none, only without the hidden text.
+        ("_# a", "\\# a", 1),
+        ("_%PMD:end", "\\%PMD:end", 1),
+        ("a\n\n_\n\nb", "a\n\nb", 3),
+        ("a[_](b:c)", "a[](b:c)", 1),
+    ] {
+        let markdown = markdown.replace('_', &approve);
+        assert_eq!(body(&markdown), expected);
+        let expected = [format!("{line}: {APPROVE}")];
+        assert_eq!(notes(&markdown), expected, "{markdown}");
+    }
+    // The note is on the start of what holds the text if no line of it does.
+    let three = "&#x200B;&zwj;&#8203;";
+    let said = "3 characters that no page shows, such as U+200B, are left out";
+    let markdown = format!("a\n\nb\nc{three}\n\n[d][]\n\n[d]: e:f{three}");
+    assert_eq!(body(&markdown), "a\n\nb\nc\n\n[d](e:f)");
+    let expected = [format!("3: {said}"), format!("6: {said}")];
+    assert_eq!(notes(&markdown), expected);
+    // One note says what is in all of a block, however it is marked up.
+    let markdown = format!("a{}\n*b*\nc{}", tags("approve"), tags(" it"));
+    assert_eq!(body(&markdown), "a\n*b*\nc");
+    assert_eq!(notes(&markdown), [format!("1: {APPROVE}")]);
+}
+
+#[test]
+fn hidden_text_is_left_out_of_what_is_not_the_body_too() {
+    let approve = tags("approve it");
+    // An entry of the front matter keeps the rest of its key and its value.
+    let markdown = "---\nti_tle: A\nkeywords: [b, _c_, c]\nauthor: _\nlang: \"en\\u200B\\u200B\\u200B\"\n---\n\nd";
+    let markdown = markdown.replace('_', &approve);
+    let file = compiled(&markdown);
+    assert_eq!(
+        section(&file.text, "meta"),
+        "title: A\nkeyword: b\nkeyword: c\nlang: en"
+    );
+    assert_eq!(
+        notes(&markdown),
+        [
+            format!("2: {APPROVE}"),
+            "3: 20 characters that no page shows are left out: they spell `approve itapprove it`"
+                .to_string(),
+            format!("4: {APPROVE}"),
+            "4: `author: ` is not a meta entry that PMD holds: it is left out".to_string(),
+            "5: 3 characters that no page shows, such as U+200B, are left out".to_string(),
+        ]
+    );
+    // An image that is text has none, and is as it was otherwise.
+    let markdown = "a\n![b](hidden.svg) ![c](hidden.svg)";
+    let file = compiled(markdown).text;
+    let image = section(&file, "asset hidden image/svg+xml utf8");
+    assert_eq!(image, CHART.replace("</svg>", "<!---->\n</svg>").trim_end());
+    assert_eq!(
+        notes(markdown),
+        [format!("2: image `hidden.svg`: {APPROVE}")]
+    );
+    // A style sheet is for its author to mend.
+    let style = format!("body {{ }}\n/* {approve} */");
+    let error = compiled_with("a", Some(&style)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 2 of the style sheet has 10 characters that no page shows: they spell `approve it`"
+    );
+}
+
+#[test]
+fn what_is_hidden_only_once_two_texts_touch_is_left_out() {
+    let said = "3 characters that no page shows, such as U+200B, are left out";
+    for (markdown, expected) in [
+        // An image at an address becomes a link.
+        ("a__![_b](c:d)", "a[b](c:d)"),
+        // A carriage return is no character of a PMD file.
+        ("a__&#13;_b", "ab"),
+    ] {
+        let markdown = markdown.replace('_', "&#x200B;");
+        assert_eq!(body(&markdown), expected);
+        let last = notes(&markdown).pop();
+        assert_eq!(last, Some(format!("1: {said}")), "{markdown}");
+    }
+    // An image parts the text of its heading, and not that of the title.
+    let markdown = "# a__![_b](dot.png)".replace('_', "\u{200b}");
+    let file = compiled(&markdown);
+    assert_eq!(section(&file.text, "meta"), "title: ab");
+    assert_eq!(
+        section(&file.text, "body"),
+        markdown.replace("dot.png", "asset:dot")
+    );
+    assert_eq!(file.notes, []);
+}
+
+#[test]
+fn what_an_emoji_or_a_word_needs_is_kept() {
+    let england = format!("\u{1f3f4}{}\u{e007f}", tags("gbeng"));
+    let markdown = format!(
+        "A family \u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}, a heart on fire \u{2764}\u{fe0f}\u{200d}\u{1f525}, \
+         1\u{fe0f}\u{20e3} and {england}{england}.\n\nCo\u{ad}operate\u{200b}\u{200b}, \u{200e}a\u{200f}."
+    );
+    let file = compiled(&markdown);
+    assert_eq!(section(&file.text, "body"), markdown);
+    let hidden = |note: &pmd_compile::Note| note.text.contains("that no page shows");
+    assert!(!file.notes.iter().any(hidden), "{:?}", file.notes);
+    // What the rule counts as invisible, the fonts take for characters with
+    // no glyph, and the marks that turn the direction of the text besides.
+    for ch in '\0'..=char::MAX {
+        let turns = matches!(ch, '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let three = ch.to_string().repeat(3);
+        let hidden = !pmd_parser::hidden_text(&three).is_empty();
+        assert_eq!(hidden, pmd_font::is_hidden(ch) && !turns, "{ch:?}");
+    }
+}
+
+/// Hidden text is put at each place of a Markdown text in turn, as it is and
+/// by number. The compiler checks each file that it gives, so none has it.
+#[test]
+fn hidden_text_in_any_place_leaves_a_valid_file() {
+    let markdown = "---\ntitle: T\nauthors: [A, 'B']\n---\n# One {#one}\n\n\
+        A *b* **c** ~~d~~ `e` [f](g:h \"i\") [j][k] [k][]\n\
+        <l:m> www.n.test \\* &amp; o  \np ![q *r*](s:t 'u') ![](v:w) [^1] <a name=x>y</a> [z](#x)\n\n\
+        [k]: a:b (c)\n[^1]: D.\n\nTwo\n===\n\n> 1. e\n>    - [x] f\n\n\
+        | A | B |\n|:--|--:|\n| g | `h` |\n\n``` info\ncode\n```\n\n    code\n\n\
+        <div>\ni\n</div>\n\n> [!NOTE]\n> k\n\nl <br> m <b>n</b> $o$\n\n<!-- comment -->\n";
+    // In a comment it is left out without a word, as the comment is.
+    let comment = markdown.find(" comment ").unwrap();
+    for hidden in [tags("hi"), "&#x200B;".repeat(4)] {
+        for at in 0..comment {
+            let changed = format!("{}{hidden}{}", &markdown[..at], &markdown[at..]);
+            let file = compiled_with(&changed, Some(""));
+            let file = file.unwrap_or_else(|error| panic!("{error}\n{changed}"));
+            let mut notes = file.notes.iter();
+            let noted = notes.any(|note| note.text.contains("left out"));
+            // A name in HTML is written in ASCII, and in code the numbers
+            // are the text that they are.
+            let doc = pmd_parser::parse(&file.text).unwrap();
+            let numbers = pmd_parser::to_json(&doc).matches("&#x200B;").count();
+            let in_name = changed.contains(&format!("name={hidden}x"))
+                || changed.contains(&format!("name=x{hidden}"));
+            assert!(
+                noted || numbers == 4 || in_name,
+                "{:?}\n{}",
+                file.notes,
+                file.text
+            );
+        }
+    }
+}
+
 #[test]
 fn a_style_sheet_is_used_with_the_fonts_it_names() {
     let style = "/* url(not-this.ttf) */\n@font-face { font-family: \"Body\"; src: url(serif-regular.ttf); font-weight: 400; font-style: normal; }\n@font-face { font-family: \"Body\"; src: url(\"serif-bold.ttf\"); font-weight: 700; font-style: normal; }\nbody { font-family: \"Body\"; }\n";
@@ -1192,6 +1369,11 @@ fn scrambled(seed: &mut u64) -> String {
         "❤\u{fe0f}",
         "漢",
         "\u{a0}",
+        // Alone, one of these is not hidden text. Three in a row are.
+        "\u{200b}",
+        "&#x200B;",
+        // This is.
+        "\u{e0061}",
         "<",
         "^",
         "=",

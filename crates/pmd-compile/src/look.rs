@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 
 use pmd_font::{Sfnt, boxes, cut};
-use pmd_parser::{Block, BlockKind, Inline};
+use pmd_parser::{Block, BlockKind, Inline, hidden_message};
 
 use crate::compile::{Asset, Assets, Kind, Origin, Sources};
+use crate::hidden;
 
 /// A built-in font file.
 struct Font {
@@ -459,6 +460,13 @@ pub(crate) fn given(
     assets: &mut Assets,
 ) -> Result<String, String> {
     let style = style.replace("\r\n", "\n").replace('\r', "\n");
+    for (line, text) in (1..).zip(style.split('\n')) {
+        let hidden = hidden::take(&mut text.to_string());
+        if !hidden.is_empty() {
+            let hidden = hidden_message(&hidden, false);
+            return Err(format!("line {line} of the style sheet has {hidden}"));
+        }
+    }
     let mut out = String::with_capacity(style.len());
     let mut rest = style.as_str();
     loop {
@@ -481,7 +489,7 @@ pub(crate) fn given(
                 if path.starts_with("asset:") {
                     out.push_str(&rest[url..url + 4 + close + 1]);
                 } else {
-                    let id = assets.embed(sources, Origin::Style, path, Kind::Font)?;
+                    let (id, _) = assets.embed(sources, Origin::Style, path, Kind::Font)?;
                     out.push_str(&format!("url(asset:{id})"));
                 }
                 rest = &after[close + 1..];

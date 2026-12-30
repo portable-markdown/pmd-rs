@@ -3,12 +3,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
-use pmd_parser::{Block, BlockKind, Inline};
+use pmd_parser::{Block, BlockKind, Inline, hidden_message};
 
 use crate::address::addresses;
 use crate::places::{self, decoded};
 use crate::read::{self, Note};
-use crate::{front, look, missing, tidy, write};
+use crate::{front, hidden, look, missing, tidy, write};
 
 /// The file that a path is written in, and so what it is relative to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,17 +138,19 @@ impl Assets {
     }
 
     /// The id of the asset that holds the file at `path`, which is read and
-    /// added if this is the first time it is named.
+    /// added if this is the first time it is named, and the hidden text that
+    /// was then left out of it.
     pub fn embed(
         &mut self,
         sources: &Sources<'_>,
         origin: Origin,
         path: &str,
         kind: Kind,
-    ) -> Result<String, String> {
+    ) -> Result<(String, String), String> {
         let key = (origin == Origin::Style, path.to_string());
+        let mut hidden = String::new();
         if let Some(id) = self.paths.get(&key) {
-            return Ok(id.clone());
+            return Ok((id.clone(), hidden));
         }
         let bytes = (sources.load)(origin, path).map_err(|why| format!("`{path}`: {why}"))?;
         let (family, wanted) = match kind {
@@ -160,11 +162,12 @@ impl Assets {
             .ok_or_else(|| format!("`{path}` is not {wanted}"))?;
         let data = if media_type == "image/svg+xml" {
             let text = std::str::from_utf8(&bytes).map_err(|_| format!("`{path}` is not UTF-8"))?;
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
+            hidden = hidden::take(&mut text);
             // A line that starts as a section marker does cannot stand in
             // the file as text.
             if text.lines().any(|line| line.starts_with("%PMD:")) {
-                Err(bytes)
+                Err(text.into_bytes())
             } else {
                 Ok(text.trim_end_matches('\n').to_string())
             }
@@ -178,7 +181,7 @@ impl Assets {
             data,
         });
         self.paths.insert(key, id.clone());
-        Ok(id)
+        Ok((id, hidden))
     }
 }
 
@@ -216,6 +219,9 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
         lines,
         mut notes,
     } = read::read(&markdown);
+    // First, so that a target, a path and the name of a heading are what a
+    // person sees of them.
+    notes.extend(hidden::leave_out(&mut blocks, &markdown));
 
     let mut assets = Assets::default();
     let mut targets = Targets {
@@ -226,6 +232,13 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
         notes: &mut notes,
     };
     let mut blocks = tidy(targets.blocks(blocks)?);
+    // Two texts that were apart can make hidden text once they touch, as that
+    // of an image that is now a link and the text before it.
+    let joined = hidden::leave_out(&mut blocks, &markdown);
+    if !joined.is_empty() {
+        notes.extend(joined);
+        blocks = tidy(blocks);
+    }
 
     let mut meta = match &front {
         Some((line, text)) => front::meta(text, *line, &mut notes),
@@ -376,12 +389,15 @@ fn pair_lines(written: &[Block], markdown: &[Block], lines: &mut Vec<(usize, usi
 
 /// The text of the first heading of level 1, if it can be a title.
 fn title(blocks: &[Block]) -> Option<String> {
-    let first = blocks.iter().find_map(|block| match &block.kind {
+    let mut first = blocks.iter().find_map(|block| match &block.kind {
         BlockKind::Heading {
             level: 1, content, ..
         } => Some(read::plain(content)),
         _ => None,
     })?;
+    // An image parts the text before it from the text after it, and here its
+    // own text joins the two.
+    hidden::take(&mut first);
     let title = first.split_whitespace().collect::<Vec<_>>().join(" ");
     (!title.is_empty()).then_some(title)
 }
@@ -612,10 +628,14 @@ impl Targets<'_, '_> {
                         let embedded =
                             self.assets
                                 .embed(self.sources, Origin::Markdown, &path, Kind::Image);
-                        let id = embedded.map_err(|text| Error {
+                        let (id, hidden) = embedded.map_err(|text| Error {
                             line: Some(line),
                             text: format!("image {text}"),
                         })?;
+                        if !hidden.is_empty() {
+                            let hidden = hidden_message(&hidden, true);
+                            self.note(line, format!("image `{path}`: {hidden}"));
+                        }
                         out.push(Inline::Image {
                             target: format!("asset:{id}"),
                             title,

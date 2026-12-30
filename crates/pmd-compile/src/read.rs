@@ -9,7 +9,7 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, RefDefs, Tag,
 };
 
-use crate::{front, places};
+use crate::{front, hidden, places};
 
 /// Something the compiler did that the author may want to know of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,10 +289,12 @@ impl<'a> Reader<'a> {
         });
     }
 
-    /// Keeps the line of a link or an image.
+    /// Keeps the line of a link or an image, under its target as it is once
+    /// hidden text is left out.
     fn target(&mut self, target: &str, line: usize) {
-        let lines = self.lines.entry(target.to_string()).or_default();
-        lines.push_back(line);
+        let mut target = target.to_string();
+        hidden::take(&mut target);
+        self.lines.entry(target).or_default().push_back(line);
     }
 
     /// Steps over the event that ends what was being read.

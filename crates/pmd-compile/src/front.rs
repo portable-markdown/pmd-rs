@@ -1,5 +1,8 @@
 //! Reads the block at the top of a Markdown file as meta entries.
 
+use pmd_parser::hidden_message;
+
+use crate::hidden;
 use crate::read::Note;
 
 /// The keys that a file has at most one entry for.
@@ -390,6 +393,12 @@ fn add(
     line: usize,
     notes: &mut Vec<Note>,
 ) {
+    let (mut key, mut value) = (key.to_string(), value.to_string());
+    let hidden = hidden::take(&mut key) + &hidden::take(&mut value);
+    if !hidden.is_empty() {
+        note(notes, line, &hidden_message(&hidden, true));
+    }
+    let (key, value) = (key.trim(), value.trim());
     let key = match key.to_ascii_lowercase().replace('_', "-").as_str() {
         "authors" => "author".to_string(),
         "keywords" => "keyword".to_string(),

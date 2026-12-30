@@ -11,6 +11,7 @@ mod front;
 #[cfg(test)]
 #[path = "../../pmd-parser/src/growth.rs"]
 mod growth;
+mod hidden;
 mod look;
 mod missing;
 mod places;
