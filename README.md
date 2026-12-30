@@ -11,8 +11,24 @@ The reference implementation of [Portable Markdown](https://github.com/portable-
 | `pmd-style` | Reads the style section and works out the style of each element. |
 | `pmd-layout` | Lays a document out on pages, records and confirms the layout section, and writes the pages as PDF or SVG. |
 | `pmd-compile` | Compiles a Markdown file to a PMD file. |
-| `pmd-cli` | The `pmd` command. |
-| `pmd-web` | The same code as a WebAssembly module, for viewers on the web. |
+| `portable-markdown` | The `pmd` command, in `crates/pmd-cli`. |
+| `pmd-web` | The same code as a WebAssembly module, for viewers on the web. It is not published as a crate. |
+
+## Install
+
+With Rust:
+
+```
+cargo install portable-markdown
+```
+
+With Node, for macOS, Linux and Windows, on x64 and arm64:
+
+```
+npm install --global @portable-markdown/cli
+```
+
+or once, `npx @portable-markdown/cli <command> <file>`. Each installs the `pmd` command. The [releases](https://github.com/portable-markdown/pmd-rs/releases) have the same binaries to download. How a release is made is in [`RELEASING.md`](RELEASING.md).
 
 ## The specification
 
@@ -27,8 +43,10 @@ In a clone without it, run `git submodule update --init`.
 ## Use
 
 ```
-cargo run --release -p pmd-cli -- <command> <file> [<output>] [<name>=<value>...]
+pmd <command> <file> [<output>] [<name>=<value>...]
 ```
+
+From a clone, `cargo run --release -p portable-markdown -- <command> ...` runs the same.
 
 | Command | What it does |
 |:--|:--|

@@ -6,7 +6,20 @@ members = ["crates/pmd-parser", "crates/pmd-font", "crates/pmd-style", "crates/p
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-publish = false
+authors = ["Gianluca Esposito"]
+repository = "https://github.com/portable-markdown/pmd-rs"
+homepage = "https://portablemarkdown.com"
+readme = "README.md"
+
+# The crates' dependencies on each other. A version beside the path is what
+# crates.io records when a crate is published; all of them share the version
+# of the workspace, so a release changes `version` above and these together.
+[workspace.dependencies]
+pmd-compile = { version = "=0.1.0", path = "crates/pmd-compile" }
+pmd-font = { version = "=0.1.0", path = "crates/pmd-font" }
+pmd-layout = { version = "=0.1.0", path = "crates/pmd-layout" }
+pmd-parser = { version = "=0.1.0", path = "crates/pmd-parser" }
+pmd-style = { version = "=0.1.0", path = "crates/pmd-style" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -4,10 +4,15 @@ description = "Style language of the Portable Markdown"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["markdown", "pmd", "css", "style"]
+categories = ["parser-implementations", "text-processing"]
 
 [dependencies]
-pmd-parser = { version = "0.1.0", path = "../pmd-parser" }
+pmd-parser.workspace = true
 
 [lints]
 workspace = true

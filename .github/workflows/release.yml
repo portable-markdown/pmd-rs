@@ -1,0 +1,236 @@
+# Publishes a release when a tag v<version> is pushed, <version> being the one
+# in Cargo.toml: the crates to crates.io, the pmd command to npm as
+# @portable-markdown/cli with a package for each platform, and the binaries as
+# a GitHub release. RELEASING.md says how to make one.
+#
+# It publishes with trusted publishing, a short-lived token from the registry
+# for this workflow, once crates.io and npm know it as a trusted publisher of
+# each package. Before that, for the first release, which creates the
+# packages, it uses the secrets CARGO_REGISTRY_TOKEN and NPM_TOKEN if they are
+# set.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      # The tag has to name the version that the crates and packages get.
+      - id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --offline \
+            | jq -r '.packages[] | select(.name == "portable-markdown") | .version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag $TAG is not v$version, the version in Cargo.toml."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [check, version]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        # `runs` is whether the runner can run what it builds, to try it.
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest, runs: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, runs: false }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, runs: true }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, runs: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, runs: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, runs: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      # The samples of the specification, a submodule, are what the binary is
+      # tried on.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      # The Rust that rust-toolchain.toml pins, with the target of this build.
+      # A runner image without rustup gets it first.
+      - name: Install Rust
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - name: Install musl
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p portable-markdown --target ${{ matrix.target }}
+
+      - name: Try the binary
+        if: matrix.runs
+        shell: bash
+        run: |
+          exe=target/${{ matrix.target }}/release/pmd
+          if [ -f "$exe.exe" ]; then exe="$exe.exe"; fi
+          "$exe" check spec/samples/invoice.pmd
+          "$exe" pdf spec/samples/invoice.pmd invoice.pdf
+          test -s invoice.pdf
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pmd-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/pmd
+            target/${{ matrix.target }}/release/pmd.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  crates:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SECRET_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - id: auth
+        if: env.SECRET_TOKEN == ''
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      # Every crate but pmd-web, each after those it depends on.
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --workspace --exclude pmd-web --locked
+
+  npm:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Trusted publishing needs npm 11.5.1 or later, and no registry-url here:
+      # setup-node's registry-url writes an _authToken line to .npmrc, which
+      # stops npm from using OIDC once NPM_TOKEN is gone.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pmd-*
+          path: binaries
+
+      # The artifacts are named pmd-<target>; build.mjs wants <target>.
+      - name: Make the packages
+        run: |
+          for dir in binaries/pmd-*; do mv "$dir" "binaries/${dir#binaries/pmd-}"; done
+          node npm/build.mjs binaries
+
+      # The platform packages before the one that depends on them. A package
+      # whose version is there already, from an earlier run, is left as it is.
+      - name: Publish
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$HOME/.npmrc"
+          fi
+          cd target/npm
+          for dir in cli-* cli; do
+            name=$(jq -r .name "$dir/package.json")
+            if npm view "$name@$VERSION" version >/dev/null 2>&1; then
+              echo "$name@$VERSION is published already"
+            else
+              (cd "$dir" && npm publish --access public --provenance)
+            fi
+          done
+
+  github:
+    needs: [version, build, crates, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pmd-*
+          path: binaries
+
+      # pmd-<version>-<target>.tar.gz, or .zip for Windows, with the licences.
+      - name: Make the archives
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir dist
+          for dir in binaries/pmd-*; do
+            target=${dir#binaries/pmd-}
+            name=pmd-$VERSION-$target
+            mkdir "$name"
+            cp "$dir"/* LICENSE crates/pmd-compile/fonts/OFL.txt "$name"/
+            if [[ $target == *windows* ]]; then
+              zip -r "dist/$name.zip" "$name"
+            else
+              chmod +x "$name/pmd"
+              tar czf "dist/$name.tar.gz" "$name"
+            fi
+          done
+          (cd dist && sha256sum -- * > SHA256SUMS)
+
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --verify-tag --generate-notes

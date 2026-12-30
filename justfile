@@ -32,3 +32,11 @@ wasm:
 
 # Run fmt-check, lint, test, deny and wasm, stopping at the first failure
 check: fmt-check lint test deny wasm
+
+# Package and build each crate that is published, as crates.io would get it, without publishing
+package:
+    cargo package --workspace --exclude pmd-web --locked
+
+# Publish the crates to crates.io, each after those it depends on (RELEASING.md)
+publish-crates:
+    cargo publish --workspace --exclude pmd-web --locked

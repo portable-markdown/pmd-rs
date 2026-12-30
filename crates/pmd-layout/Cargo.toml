@@ -4,13 +4,20 @@ description = "Layout engine of the Portable Markdown"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["markdown", "pmd", "layout", "pdf", "svg"]
+categories = ["rendering", "text-processing"]
+# The tests read the samples of the specification, which is not in the package.
+exclude = ["tests/"]
 
 [dependencies]
 harfrust = "0.16.2"
-pmd-font = { path = "../pmd-font" }
-pmd-parser = { path = "../pmd-parser" }
-pmd-style = { path = "../pmd-style" }
+pmd-font.workspace = true
+pmd-parser.workspace = true
+pmd-style.workspace = true
 unicode-linebreak = "0.1.5"
 unicode-script = "0.5.9"
 

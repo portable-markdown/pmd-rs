@@ -1,10 +1,12 @@
 # Runs `just check`, the same check as on one's own machine (see the README),
-# on every push and on every pull request.
+# on every push and on every pull request, and before a release (release.yml).
 name: Check
 
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
