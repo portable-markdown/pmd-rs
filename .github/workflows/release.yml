@@ -70,7 +70,7 @@ jobs:
     needs: [check, version]
     timeout-minutes: 30
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         # `runs` is whether the runner can run what it builds, to try it.
         include:
@@ -82,6 +82,12 @@ jobs:
           - { target: x86_64-pc-windows-msvc, os: windows-latest, runs: true }
     runs-on: ${{ matrix.os }}
     steps:
+      # PMD files use LF; stop Git on Windows from turning them into CRLF.
+      - name: Keep LF line endings
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
       # The samples of the specification, a submodule, are what the binary is
       # tried on.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
