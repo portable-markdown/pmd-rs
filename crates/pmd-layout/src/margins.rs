@@ -63,7 +63,7 @@ pub(crate) fn paint(
             let mut builder = ParaBuilder::new(true);
             let span = builder.span(style.clone(), false, fonts);
             content.chars().for_each(|ch| builder.push(span, ch));
-            let prepared = text::prepare(builder.finish(), fonts, shaper).map_err(fail)?;
+            let prepared = text::prepare(line, builder.finish(), fonts, shaper).map_err(fail)?;
 
             let width = prepared.width();
             if width > content_width && !reported.contains(&line) {

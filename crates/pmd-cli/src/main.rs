@@ -5,6 +5,12 @@ use std::path::Path;
 use std::process::{self, ExitCode};
 
 use pmd_compile::{Origin, Sources};
+use pmd_layout::Refusal;
+
+/// How many of the characters that a document cannot be laid out with are
+/// named, before the rest are counted. A document with more of them is likely
+/// in a script that the layout does not support.
+const NAMED: usize = 20;
 
 const USAGE: &str = "usage: pmd <command> <file> [<output>] [<name>=<value>...]
        pmd pdf|svg --as-recorded <file> <output>
@@ -289,22 +295,49 @@ fn compile(markdown: &str, output: &str, style: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    for note in &compiled.notes {
-        eprintln!("{markdown}:{}: {} (note)", note.line, note.text);
-    }
     // The file is valid. Whether it can be laid out, with the characters and
     // the fonts it has, is for the layout to say.
-    let laid_out = pmd_parser::parse(&compiled.text).and_then(|doc| pmd_layout::layout(&doc));
+    let laid_out = pmd_parser::parse(&compiled.text)
+        .map_err(|error| vec![Refusal { ch: None, error }])
+        .and_then(|doc| {
+            pmd_layout::layout(&doc).map_err(|error| pmd_layout::refusals(&doc, error))
+        });
     let layout = match laid_out {
         Ok(layout) => layout,
-        Err(e) => {
-            match compiled.markdown_line(e.line) {
-                Some(line) => eprintln!("{markdown}:{line}: {} [{}]", e.message, e.code),
-                None => eprintln!("{markdown}: the PMD file cannot be laid out: at its line {e}"),
+        // The notes are left out: they are on a file that is not written.
+        Err(refusals) => {
+            let count = refusals
+                .iter()
+                .filter(|refusal| refusal.ch.is_some())
+                .count();
+            let named = if count > NAMED + 1 { NAMED } else { count };
+            for (index, Refusal { ch, error }) in refusals.iter().enumerate() {
+                let line = match ch {
+                    Some(_) if index >= named => continue,
+                    Some(ch) => compiled.markdown_line_of(error.line, *ch),
+                    None => compiled.markdown_line(error.line),
+                };
+                match line {
+                    Some(line) => {
+                        eprintln!("{markdown}:{line}: {} [{}]", error.message, error.code);
+                    }
+                    None => {
+                        eprintln!(
+                            "{markdown}: the PMD file cannot be laid out: at its line {error}"
+                        )
+                    }
+                }
+            }
+            if count > named {
+                let more = count - named;
+                eprintln!("{markdown}: {more} more characters cannot be laid out");
             }
             return ExitCode::FAILURE;
         }
     };
+    for note in &compiled.notes {
+        eprintln!("{markdown}:{}: {} (note)", note.line, note.text);
+    }
     for warning in &layout.warnings {
         eprintln!("{output}:{warning} (warning)");
     }

@@ -813,7 +813,7 @@ impl<'a> Flow<'a> {
         }
         let mut para = builder.finish();
         self.mark_quotes(&mut para, None).map_err(fail)?;
-        let prepared = text::prepare(para, self.fonts, &mut self.shaper).map_err(fail)?;
+        let prepared = text::prepare(line, para, self.fonts, &mut self.shaper).map_err(fail)?;
         let block = prepared
             .layout(style, area.x, area.width, self.fonts)
             .map_err(fail)?;
@@ -1030,7 +1030,8 @@ impl<'a> Flow<'a> {
                 let mut builder = ParaBuilder::new(true);
                 let span = builder.span(style.clone(), false, self.fonts);
                 value.chars().for_each(|ch| builder.push(span, ch));
-                let prepared = text::prepare(builder.finish(), self.fonts, &mut self.shaper)?;
+                let prepared =
+                    text::prepare(self.line, builder.finish(), self.fonts, &mut self.shaper)?;
                 let (start, end) = edges(style);
                 if prepared.width() > width - start - end {
                     self.warnings.push(Error::new(
@@ -1137,7 +1138,7 @@ impl<'a> Flow<'a> {
         let span = builder.span(style.clone(), false, self.fonts);
         marker.chars().for_each(|ch| builder.push(span, ch));
         let prepared =
-            text::prepare(builder.finish(), self.fonts, &mut self.shaper).map_err(fail)?;
+            text::prepare(line, builder.finish(), self.fonts, &mut self.shaper).map_err(fail)?;
         // The item's first line gives the baseline. An item that starts with
         // something else gets the baseline its own text would have there.
         let baseline = match self.rows[row].baseline {
@@ -1244,7 +1245,7 @@ impl<'a> Flow<'a> {
         self.mark_quotes(&mut para, number.filter(|_| shown.is_some()))
             .map_err(fail)?;
         self.cascade.leave();
-        let text = text::prepare(para, self.fonts, &mut self.shaper).map_err(fail)?;
+        let text = text::prepare(line, para, self.fonts, &mut self.shaper).map_err(fail)?;
         let (min, max) = text.min_max(style.text_indent);
         Ok(Cell {
             min: min + start + end,

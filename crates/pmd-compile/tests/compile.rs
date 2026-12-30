@@ -1076,6 +1076,23 @@ fn a_line_of_the_body_is_traced_to_its_line_of_the_markdown() {
 }
 
 #[test]
+fn a_character_of_the_body_is_traced_to_its_line_of_the_markdown() {
+    let markdown = "One\ntwo x\nthree xy\n\n- a\n  b y\n- ```\n  c\n\n  y\n  ```\n\n| h |\n|-|\n| &#122; |\nz\n";
+    let compiled = compiled(markdown);
+    let traced = |text: &str, ch: char| {
+        let line = compiled.text.lines().position(|line| line == text).unwrap() + 1;
+        compiled.markdown_line_of(line, ch)
+    };
+    assert_eq!(traced("One", 'x'), Some(2));
+    assert_eq!(traced("One", 'y'), Some(3));
+    assert_eq!(traced("- a", 'y'), Some(6));
+    assert_eq!(traced("- ```", 'y'), Some(10));
+    // It is on a later line than that of the row, but in another one.
+    assert_eq!(traced("| z |", 'z'), Some(15));
+    assert_eq!(traced("%PMD:style", 'z'), None);
+}
+
+#[test]
 fn line_ends_of_any_kind_are_read() {
     assert_eq!(
         body("# A\r\n\r\ntext\r\nmore\r\n\r\n    code\r\n"),

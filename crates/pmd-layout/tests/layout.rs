@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::{env, fs};
 
-use pmd_layout::{Item, Layout, Part, TextRun, layout};
+use pmd_layout::{Item, Layout, Part, TextRun, layout, refusals};
 use pmd_parser::Error;
 
 fn samples() -> PathBuf {
@@ -961,6 +961,92 @@ fn an_error_names_the_line_in_the_file() {
         (error.line, error.code),
         (line_of(&src, "| 漢 |"), "missing-glyph")
     );
+}
+
+/// Why the document cannot be laid out: each character that is refused, the
+/// line of the body it is on, and the code of the error.
+fn refused(body: &str, style: &str) -> Vec<(Option<char>, usize, &'static str)> {
+    let src = document(body, style);
+    let doc = pmd_parser::parse(&src).unwrap();
+    let refusals = refusals(&doc, layout(&doc).err().expect("layout fails"));
+    let line = |line: usize| line.saturating_sub(doc.body_line(0));
+    let refusals = refusals.iter();
+    refusals
+        .map(|refusal| (refusal.ch, line(refusal.error.line), refusal.error.code))
+        .collect()
+}
+
+#[test]
+fn every_character_that_is_refused_is_named_once() {
+    let body = "a 漢 b\nand 字\n\n# 漢 \u{e000}\n\n| 字 | مرحبا |\n|---|---|\n| ש | `\u{1b}` |\n\n- 3\u{202e} 漢\n\n```\nx 後\n```";
+    let glyph = "missing-glyph";
+    let script = "unsupported-script";
+    assert_eq!(
+        refused(body, ""),
+        [
+            (Some('漢'), 1, glyph),
+            (Some('字'), 1, glyph),
+            (Some('\u{e000}'), 4, script),
+            (Some('م'), 6, script),
+            (Some('ر'), 6, script),
+            (Some('ح'), 6, script),
+            (Some('ب'), 6, script),
+            (Some('ا'), 6, script),
+            (Some('ש'), 8, "not-implemented"),
+            (Some('\u{1b}'), 8, glyph),
+            (Some('\u{202e}'), 10, glyph),
+            (Some('後'), 12, glyph),
+        ]
+    );
+}
+
+#[test]
+fn what_else_ends_the_layout_comes_after_the_characters() {
+    // An image that is not there ends it, before the second character.
+    let refused_and = refused("漢\n\n![x](asset:none)\n\n字", "");
+    assert_eq!(refused_and.len(), 2, "{refused_and:?}");
+    assert_eq!(refused_and[0], (Some('漢'), 1, "missing-glyph"));
+    assert_eq!((refused_and[1].0, refused_and[1].1), (None, 3));
+    // So does a style without a font, or one that cannot be read, which is
+    // no fault of a character.
+    let body = "漢 ***bold italic***";
+    let expected = [(Some('漢'), 1, "missing-glyph"), (None, 1, "no-font")];
+    assert_eq!(refused(body, ""), expected);
+    let codes = refused("漢", "p { colour: red; }");
+    assert_eq!(codes.len(), 1);
+    assert_eq!((codes[0].0, codes[0].2), (None, "bad-style"));
+    // The first error stays when nothing is found that a character is to
+    // blame for.
+    let codes = refused("text", "p { direction: rtl; }");
+    assert_eq!((codes[0].0, codes[0].2), (None, "not-implemented"));
+}
+
+#[test]
+fn a_message_never_holds_a_character_that_cannot_be_seen() {
+    for (ch, message) in [
+        ('漢', "no embedded font has a glyph for `漢` (U+6F22)"),
+        ('\u{1b}', "no embedded font has a glyph for U+001B"),
+        ('\u{202e}', "no embedded font has a glyph for U+202E"),
+        (
+            'ש',
+            "`ש` (U+05E9) is Hebrew, and right-to-left text is not implemented yet",
+        ),
+        (
+            'م',
+            "`م` (U+0645) is Arabic, which layout version 1 does not support",
+        ),
+        (
+            '\u{e000}',
+            "`\u{e000}` (U+E000) is for private use, which layout version 1 does not support",
+        ),
+        (
+            '\u{378}',
+            "`\u{378}` (U+0378) is no character of Unicode, which layout version 1 does not support",
+        ),
+    ] {
+        let error = try_layout(&document(&format!("a {ch} b"), "")).err();
+        assert_eq!(error.unwrap().message, message);
+    }
 }
 
 fn rects(layout: &Layout) -> Vec<(i64, i64, i64, i64)> {

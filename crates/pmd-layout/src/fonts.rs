@@ -1,4 +1,5 @@
 use harfrust::Font;
+use pmd_font::named;
 use pmd_parser::{Document, Error};
 use pmd_style::{Style, Stylesheet};
 
@@ -147,10 +148,7 @@ impl Fonts {
             .ok_or_else(|| {
                 (
                     "missing-glyph",
-                    format!(
-                        "no embedded font has a glyph for `{ch}` (U+{:04X})",
-                        u32::from(ch)
-                    ),
+                    format!("no embedded font has a glyph for {}", named(ch)),
                 )
             })
     }

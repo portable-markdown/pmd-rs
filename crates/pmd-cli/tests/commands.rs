@@ -282,6 +282,55 @@ fn compile_writes_a_markdown_file_as_a_pmd_file() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn compile_names_every_character_that_cannot_be_laid_out() {
+    let dir = scratch("refused");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (notes, out) = (path("notes.md"), path("notes.pmd"));
+    // Each is on the first line that has it, and the notes on a file that is
+    // not written are left out.
+    let markdown = "# 漢 [x](y.md)\n\nplain\nthen مم\nand \u{f0c9}\n\n\u{202e}abc م\n";
+    fs::write(&notes, markdown).unwrap();
+    let refused = pmd(&["compile", &notes, &out]);
+    assert!(!refused.status.success());
+    let expected = format!(
+        "{notes}:4: `م` (U+0645) is Arabic, which layout version 1 does not support [unsupported-script]\n\
+         {notes}:5: `\u{f0c9}` (U+F0C9) is for private use, which layout version 1 does not support [unsupported-script]\n\
+         {notes}:7: no embedded font has a glyph for U+202E [missing-glyph]\n"
+    );
+    assert_eq!(said(&refused), expected);
+
+    // Those of a text in such a script are counted after the first twenty,
+    // and what else is wrong is still said.
+    let script: String = ('\u{e01}'..='\u{e1e}').collect();
+    fs::write(&notes, format!("{script}\n")).unwrap();
+    let refused = pmd(&["compile", &notes, &out]);
+    let refused = said(&refused);
+    let lines: Vec<&str> = refused.lines().collect();
+    assert_eq!(lines.len(), 21, "{refused}");
+    assert!(lines[19].contains("(U+0E14) is Thai, "), "{refused}");
+    assert_eq!(
+        lines[20],
+        format!("{notes}: 10 more characters cannot be laid out")
+    );
+
+    // The fonts of a style sheet are for its author to complete.
+    let fonts = format!("{}/../pmd-compile/fonts", env!("CARGO_MANIFEST_DIR"));
+    fs::copy(format!("{fonts}/serif-regular.ttf"), dir.join("body.ttf")).unwrap();
+    let style = "@font-face { font-family: \"B\"; src: url(body.ttf); font-weight: 400; font-style: normal; }\nbody { font-family: \"B\"; }\n";
+    fs::write(dir.join("plain.css"), style).unwrap();
+    fs::write(&notes, "one 漢\ntwo 字\n\n**bold**\n").unwrap();
+    let refused = pmd(&["compile", &notes, &out, &path("plain.css")]);
+    let expected = format!(
+        "{notes}:1: no embedded font has a glyph for `漢` (U+6F22) [missing-glyph]\n\
+         {notes}:2: no embedded font has a glyph for `字` (U+5B57) [missing-glyph]\n\
+         {notes}:4: no embedded face at weight 700: `font-family` is B [no-font]\n"
+    );
+    assert_eq!(said(&refused), expected);
+    assert!(!dir.join("notes.pmd").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Runs the command where no file can be longer than a few kilobytes: a
 /// write that needs more fails partway, as it does on a full disk.
 #[cfg(unix)]

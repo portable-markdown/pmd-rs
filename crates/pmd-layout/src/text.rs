@@ -1,16 +1,18 @@
 //! Text layout: sections 6.1 to 6.8 of `LAYOUT.md`, for left-to-right text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
+use pmd_font::named;
+use pmd_parser::Error;
 use pmd_style::{Features, Rgb, Style, TextAlign, Units, div_round};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_script::{Script, UnicodeScript};
 
 use crate::fonts::Fonts;
-use crate::{Glyph, Item, TextRun};
+use crate::{Glyph, Item, Refusal, TextRun};
 
 pub(crate) type Problem = (&'static str, String);
 
@@ -413,6 +415,9 @@ impl Shaped {
 pub(crate) struct Shaper {
     cache: HashMap<(usize, Features), HashMap<String, Rc<Shaped>>>,
     buffer: Buffer,
+    /// The characters that were refused, each once, if all of them are
+    /// looked for. If not, the first one ends the layout.
+    refused: Option<(HashSet<char>, Vec<Refusal>)>,
 }
 
 /// The script that decides how a string is shaped: that of its first letter.
@@ -439,16 +444,25 @@ fn check_script(ch: char) -> Result<(), Problem> {
         | Script::Hangul => Ok(()),
         Script::Hebrew => Err((
             "not-implemented",
-            "right-to-left text is not implemented yet".to_string(),
-        )),
-        script => Err((
-            "unsupported-script",
             format!(
-                "`{ch}` (U+{:04X}) is {}, which layout version 1 does not support",
-                u32::from(ch),
-                script.full_name()
+                "{} is Hebrew, and right-to-left text is not implemented yet",
+                named(ch)
             ),
         )),
+        script => {
+            let what = match ch {
+                '\u{e000}'..='\u{f8ff}' | '\u{f0000}'.. => "for private use",
+                _ if script == Script::Unknown => "no character of Unicode",
+                _ => script.full_name(),
+            };
+            Err((
+                "unsupported-script",
+                format!(
+                    "{} is {what}, which layout version 1 does not support",
+                    named(ch)
+                ),
+            ))
+        }
     }
 }
 
@@ -468,6 +482,45 @@ impl Shaped {
 }
 
 impl Shaper {
+    /// One that looks for every character that is refused.
+    pub fn for_refusals() -> Self {
+        Shaper {
+            refused: Some(Default::default()),
+            ..Default::default()
+        }
+    }
+
+    /// The characters that were refused, in the order they were met.
+    pub fn refusals(self) -> Vec<Refusal> {
+        self.refused.map(|(_, list)| list).unwrap_or_default()
+    }
+
+    /// The face for a character of the block or table row on `line`. There is
+    /// none for a refused character, if all of them are looked for.
+    fn face(
+        &mut self,
+        fonts: &Fonts,
+        line: usize,
+        span: &Span,
+        ch: char,
+    ) -> Result<Option<usize>, Problem> {
+        let face =
+            check_script(ch).and_then(|()| fonts.for_char(&span.candidates, &span.style, ch));
+        match (face, &mut self.refused) {
+            // A style without a font is no fault of the character.
+            (Err((code, message)), Some((seen, list))) if code != "no-font" => {
+                if seen.insert(ch) {
+                    list.push(Refusal {
+                        ch: Some(ch),
+                        error: Error::new(line, code, message),
+                    });
+                }
+                Ok(None)
+            }
+            (face, _) => face.map(Some),
+        }
+    }
+
     /// The glyphs of a word that a layout section records, shaped as layout
     /// shaped it.
     pub fn word(&mut self, fonts: &Fonts, run: &TextRun) -> Result<Vec<Glyph>, Problem> {
@@ -600,7 +653,12 @@ fn shape_unit(
     })
 }
 
-fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segment>, Problem> {
+fn segments(
+    line: usize,
+    para: &Para,
+    fonts: &Fonts,
+    shaper: &mut Shaper,
+) -> Result<Vec<Segment>, Problem> {
     let text = para.text.as_str();
     let mut out = Vec::new();
     if text.is_empty() {
@@ -655,9 +713,9 @@ fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segme
                 });
                 continue;
             }
-            check_script(ch)?;
-            let style = &para.spans[span];
-            let face = fonts.for_char(&style.candidates, &style.style, ch)?;
+            let Some(face) = shaper.face(fonts, line, &para.spans[span], ch)? else {
+                continue;
+            };
             let script = strong_script(ch);
             let same = current.is_some_and(|(s, f, sc, _)| {
                 s == span && f == face && (script.is_none() || sc.is_none() || sc == script)
@@ -674,20 +732,20 @@ fn segments(para: &Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Vec<Segme
         close(&mut current, content.len(), &mut units, shaper)?;
 
         let space_span = para.span_at(start + content.len().min(whole.len().saturating_sub(1)));
-        let measure_in = |span: usize, s: &str, shaper: &mut Shaper| -> Result<Unit, Problem> {
-            let style = &para.spans[span];
+        let mut measure_in = |span: usize, s: &str| -> Result<Option<Unit>, Problem> {
             let first = s.chars().next().unwrap_or(' ');
-            let face = fonts.for_char(&style.candidates, &style.style, first)?;
-            shape_unit(para, fonts, shaper, span, face, s, 0..0)
+            let face = shaper.face(fonts, line, &para.spans[span], first)?;
+            face.map(|face| shape_unit(para, fonts, shaper, span, face, s, 0..0))
+                .transpose()
         };
         let space_width = if spaces == 0 {
             0
         } else {
-            measure_in(space_span, &" ".repeat(spaces), shaper)?.width
+            measure_in(space_span, &" ".repeat(spaces))?.map_or(0, |unit| unit.width)
         };
         let hyphen = if soft_hyphen {
             let span = units.last().map_or(space_span, |unit| unit.span);
-            Some(measure_in(span, "-", shaper)?)
+            measure_in(span, "-")?
         } else {
             None
         };
@@ -794,8 +852,14 @@ pub(crate) struct Prepared {
     segments: Vec<Segment>,
 }
 
-pub(crate) fn prepare(para: Para, fonts: &Fonts, shaper: &mut Shaper) -> Result<Prepared, Problem> {
-    let segments = segments(&para, fonts, shaper)?;
+/// Makes the text of the block or table row on `line` ready.
+pub(crate) fn prepare(
+    line: usize,
+    para: Para,
+    fonts: &Fonts,
+    shaper: &mut Shaper,
+) -> Result<Prepared, Problem> {
+    let segments = segments(line, &para, fonts, shaper)?;
     Ok(Prepared { para, segments })
 }
 

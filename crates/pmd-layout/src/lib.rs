@@ -244,6 +244,34 @@ pub struct Layout {
     fonts: Fonts,
 }
 
+/// Why a document cannot be laid out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// The character that is refused, if that is why.
+    pub ch: Option<char>,
+    pub error: Error,
+}
+
+/// Every reason why [`layout`] refuses a document. `error` is the one that it
+/// gave, the first. A character that has no glyph, or is in a script that is
+/// not supported, is here once, on the line of the first block or table row
+/// that has it. What else ends the layout comes last.
+pub fn refusals(doc: &Document<'_>, error: Error) -> Vec<Refusal> {
+    let mut shaper = text::Shaper::for_refusals();
+    let pass = Stylesheet::new(doc.style).and_then(|sheet| {
+        let fonts = Fonts::load(doc, &sheet)?;
+        lay_out_once(doc, &sheet, &fonts, &mut shaper, &HashMap::new())
+    });
+    let mut refusals = shaper.refusals();
+    let last = match pass {
+        Err(last) => Some(last),
+        Ok(_) if refusals.is_empty() => Some(error),
+        Ok(_) => None,
+    };
+    refusals.extend(last.map(|error| Refusal { ch: None, error }));
+    refusals
+}
+
 /// Lays out a document with its own style section and embedded fonts.
 pub fn layout(doc: &Document<'_>) -> Result<Layout, Error> {
     let sheet = Stylesheet::new(doc.style)?;
@@ -351,7 +379,7 @@ fn lay_out_once(
         std::mem::take(shaper),
         refs,
     );
-    flow.body(area)?;
+    let laid_out = flow.body(area);
     let flow::Flow {
         mut rows,
         mut decos,
@@ -364,6 +392,7 @@ fn lay_out_once(
         ..
     } = flow;
     *shaper = used;
+    laid_out?;
 
     // Outer boxes are painted before the boxes inside them.
     decos.sort_by_key(|deco| (deco.rows.start, std::cmp::Reverse(deco.rows.end)));

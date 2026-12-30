@@ -40,6 +40,8 @@ pub struct Compiled {
     lines: Vec<(usize, usize)>,
     /// The line of the PMD file after the last line of the body.
     body_end: usize,
+    /// The Markdown file, with `\n` at the end of each line.
+    markdown: String,
 }
 
 impl Compiled {
@@ -51,6 +53,22 @@ impl Compiled {
         let before = self.lines.partition_point(|(written, _)| *written <= line);
         let (_, markdown) = self.lines.get(before.checked_sub(1)?)?;
         (line < self.body_end).then_some(*markdown)
+    }
+
+    /// The line of the Markdown file that the character `ch` on a line of the
+    /// body of the PMD file comes from: the first that has it, in the block
+    /// or table row that the line is in. A character that is written there in
+    /// another way, such as `&#1;`, is on the line that this starts on.
+    pub fn markdown_line_of(&self, line: usize, ch: char) -> Option<usize> {
+        let start = self.markdown_line(line)?;
+        let starts = self.lines.iter().map(|(_, markdown)| *markdown);
+        let end = starts.filter(|line| *line > start).min();
+        let lines = (1..).zip(self.markdown.split('\n'));
+        let mut lines = lines
+            .skip_while(|(line, _)| *line < start)
+            .take_while(|(line, _)| end.is_none_or(|end| *line < end));
+        let found = lines.find(|(_, text)| text.contains(ch));
+        Some(found.map_or(start, |(line, _)| line))
     }
 }
 
@@ -297,6 +315,7 @@ pub fn compile(markdown: &str, sources: &Sources<'_>) -> Result<Compiled, Error>
         text,
         notes: Vec::new(),
         lines,
+        markdown,
     };
     if let Some(problem) = problem {
         let text = match compiled.markdown_line(problem.line) {

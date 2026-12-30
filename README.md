@@ -75,7 +75,7 @@ From a clone, `cargo run --release -p portable-markdown -- <command> ...` runs t
 - **Characters without a font:** no built-in font has those of Chinese, Japanese and Korean, or control characters. The page shows a box with the number of the character, such as 7D19 for `紙`, and a note names the character and its lines. One that is not to be seen, such as a variation selector, has a note and no box. The text of the file keeps the character.
 - **What PMD has no syntax for:** HTML is not valid in a PMD file. It is kept as the text it is, with a backslash before each `<`, apart from comments, which are left out, `<br>`, which is a line break, and an `<a>` that names a place. Math is kept as text too.
 
-What the compiler leaves out or changes is printed as a note with its line. A file that would not be valid PMD, or whose fonts lack a character of its text, is not written, and the error names the line of the Markdown.
+What the compiler leaves out or changes is printed as a note with its line. A file that would not be valid PMD, or that cannot be laid out, is not written, and the error names the line of the Markdown. A text cannot be laid out if some of it is in a script that the layout does not support, such as Arabic, or if the fonts of your style sheet lack one of its characters. Each of these characters is named once, with the first line that has it.
 
 ## On the web
 
