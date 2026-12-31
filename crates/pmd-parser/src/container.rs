@@ -14,6 +14,8 @@ struct Section<'a> {
     name: &'a str,
     args: &'a str,
     content: &'a str,
+    /// How many lines the content is. One empty line is not the same as none.
+    lines: usize,
 }
 
 /// Walks the file's sections by searching for marker lines, without looking
@@ -82,6 +84,7 @@ impl<'a> Sections<'a> {
                         name,
                         args,
                         content: "",
+                        lines: 0,
                     })
                 }
                 Some(_) => Err(Error::new(
@@ -111,6 +114,7 @@ impl<'a> Sections<'a> {
             name,
             args,
             content,
+            lines,
         })
     }
 
@@ -376,10 +380,7 @@ fn parse_entries<'a>(
     code: &'static str,
 ) -> Result<Vec<(&'a str, &'a str)>, Error> {
     let mut out = Vec::new();
-    if section.content.is_empty() {
-        return Ok(out);
-    }
-    for (i, line) in section.content.split('\n').enumerate() {
+    for (i, line) in section.content.split('\n').take(section.lines).enumerate() {
         let entry = line
             .split_once(':')
             .map(|(k, v)| (k, v.trim()))
@@ -590,6 +591,22 @@ mod tests {
         assert_eq!(code("%PMD:form x\n"), ("bad-marker", 4));
         assert_eq!(code("%PMD:form\n%PMD:layout\n"), ("section-order", 5));
         assert_eq!(code("%PMD:form\n%PMD:form\n"), ("section-order", 5));
+    }
+
+    #[test]
+    fn every_line_of_a_section_of_entries_is_one() {
+        let file = |meta: &str, form: &str| {
+            format!("%PMD-0.1\n%PMD:meta\n{meta}%PMD:body\n%PMD:form\n{form}%PMD:end\n")
+        };
+        assert!(parse(&file("", "")).is_ok());
+        for (lines, line) in [("\n", 3), (" \n", 3), ("\n\n", 3), ("a: b\n\n", 4)] {
+            assert_eq!(code_of(&file(lines, "")), ("bad-meta", line), "{lines:?}");
+            assert_eq!(
+                code_of(&file("", lines)),
+                ("bad-form", line + 2),
+                "{lines:?}"
+            );
+        }
     }
 
     #[test]
