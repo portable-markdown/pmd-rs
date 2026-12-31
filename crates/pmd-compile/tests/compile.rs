@@ -917,6 +917,20 @@ fn a_character_that_no_built_in_font_has_is_in_a_box() {
 }
 
 #[test]
+fn a_file_with_a_box_is_valid_with_its_layout_recorded() {
+    for ch in ['\u{6f22}', '\u{1}', '\u{8}', '\u{1b}', '\u{7f}', '\u{86}'] {
+        let file = compiled(&format!("a{ch}b {ch}")).text;
+        let laid_out = pmd_layout::layout(&pmd_parser::parse(&file).unwrap()).unwrap();
+        let recorded = pmd_parser::with_layout(&file, Some(&laid_out.record())).unwrap();
+        let doc = pmd_parser::parse(&recorded).unwrap();
+        assert_eq!(pmd_parser::check(&doc), [], "{ch:?}");
+        // The pages painted from the section have the box too.
+        let painted = pmd_layout::paint(&doc).unwrap();
+        assert_eq!(painted.page_svg(0), laid_out.page_svg(0), "{ch:?}");
+    }
+}
+
+#[test]
 fn a_box_costs_a_text_few_bytes() {
     let size = |markdown: &str| compiled(markdown).text.len();
     let one = size("a \u{6f22} b") - size("a b");

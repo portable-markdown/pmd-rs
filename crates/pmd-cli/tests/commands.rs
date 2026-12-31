@@ -514,7 +514,17 @@ fn a_message_never_controls_the_terminal() {
     let missing = pmd(&["check", &path("no\u{1b}[31mne.pmd")]);
     let expected = "noU+001B[31mne.pmd: ";
     assert!(said(&missing).contains(expected), "{}", said(&missing));
-    for output in [compiled, checked, filled, missing] {
+    // The words of a layout section, which is not the document's any more.
+    let recorded = path("recorded.pmd");
+    fs::write(&notes, "\u{1b}[31mPaid.\n").unwrap();
+    assert!(pmd(&["compile", &notes, &out]).status.success());
+    assert!(pmd(&["record", &out, &recorded]).status.success());
+    let text = fs::read_to_string(&recorded).unwrap();
+    fs::write(&recorded, text.replace("\u{1b}[31m", "\u{1b}\u{1b}[31m")).unwrap();
+    let stale = pmd(&["check", &recorded]);
+    let expected = " U+001B` where layout gives `text ";
+    assert!(said(&stale).contains(expected), "{}", said(&stale));
+    for output in [compiled, checked, filled, missing, stale] {
         let said = said(&output);
         let control = |ch: char| ch.is_control() && ch != '\n' && ch != '\t';
         assert!(!said.contains(control), "{said:?}");

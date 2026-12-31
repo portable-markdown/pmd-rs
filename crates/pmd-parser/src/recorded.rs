@@ -129,8 +129,10 @@ fn write_word(out: &mut String, word: &str) {
     }
 }
 
+/// Reads a word. It holds whatever the text of the body can hold, control
+/// characters too.
 fn read_word(word: &str) -> Option<Cow<'_, str>> {
-    if word.is_empty() || word.contains(|ch: char| ch.is_control()) {
+    if word.is_empty() {
         return None;
     }
     if !word.contains('\\') {
@@ -392,6 +394,10 @@ impl<'a> Recorded<'a> {
                 "link" => (|| {
                     let (x, y, width, height) = boxed(&rest)?;
                     let target = read_word(rest.get(4).filter(|_| rest.len() == 5)?)?;
+                    // A link to such a target has no place: section 6.10.
+                    if target.contains(|ch: char| ch.is_control()) {
+                        return None;
+                    }
                     Some(Record::Link {
                         x,
                         y,
@@ -682,5 +688,25 @@ mod tests {
         // The font is forgotten at each page.
         let text = format!("{page}font 0 1000 000000\ntext 5 0 a\npage 10 10 2\ntext 5 0 a");
         assert_eq!(read(&text).unwrap_err().line, 27);
+    }
+
+    #[test]
+    fn a_word_holds_control_characters_as_the_body_does() {
+        let page = "version 1\nface f\npage 10 10 1\nfont 0 1000 000000\n";
+        for word in ["\u{1}", "a\u{1b}[31mb", "a\tb", "\0", "\u{85}"] {
+            let text = format!("{page}text 5 0 {word}\nfield 0 0 1 1 lunch {word}");
+            let recorded = read(&text).unwrap();
+            assert!(matches!(
+                &recorded.pages[0].records[1..],
+                [Record::Text { words, .. }, Record::Field { value: Some(value), .. }]
+                    if words[0].1 == word && value == word
+            ));
+            assert_eq!(recorded.write(), text);
+        }
+        // A link to such a target has no place, so no record is of one.
+        for target in ["java\tscript:a", "#a\u{1}", "\u{7f}"] {
+            let error = read(&format!("{page}link 0 0 1 1 {target}")).unwrap_err();
+            assert_eq!((error.code, error.line), ("bad-layout", 25), "{target:?}");
+        }
     }
 }

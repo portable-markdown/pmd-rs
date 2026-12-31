@@ -2383,6 +2383,16 @@ fn a_check_and_a_choice_are_squares_on_the_baseline() {
 }
 
 #[test]
+fn a_choice_with_a_tab_in_its_value_can_be_recorded() {
+    let src = document(":choice{name=size value=\"extra\tlarge\"} XL", "");
+    let record = try_layout(&src).unwrap().record();
+    assert!(record.contains(" size extra\tlarge\n"), "{record}");
+    let recorded = pmd_parser::with_layout(&src, Some(&record)).unwrap();
+    let doc = pmd_parser::parse(&recorded).unwrap();
+    assert_eq!(pmd_parser::check(&doc), []);
+}
+
+#[test]
 fn the_style_sizes_and_draws_a_field() {
     let style = "field { width: 50%; border: none; background-color: #eeeeee; padding-inline-start: 4pt; }\n\
         .short { width: 30pt; }\ncheck { width: 20pt; }\nfield.tall { line-height: 40pt; }";
