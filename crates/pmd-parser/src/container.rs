@@ -48,11 +48,8 @@ impl<'a> Sections<'a> {
         let rest = &src[self.pos..];
         let line = self.line;
         let missing_end = || {
-            Error::new(
-                count_newlines(src).max(1),
-                "missing-end",
-                "file ends without `%PMD:end`",
-            )
+            let last = src.lines().count();
+            Error::new(last, "missing-end", "file ends without `%PMD:end`")
         };
         if rest.is_empty() {
             return Err(missing_end());
@@ -829,10 +826,17 @@ mod tests {
             code_of("%PMD-0.1\n%PMD:meta\nTitle: T\n%PMD:body\n%PMD:end\n"),
             ("bad-meta", 3)
         );
-        assert_eq!(
-            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\ntext\n"),
-            ("missing-end", 4)
-        );
+        // The error is on the last line, whether a line feed ends it or not.
+        for (src, line) in [
+            ("", 1),
+            ("%PMD:meta", 2),
+            ("%PMD:meta\n%PMD:body\ntext\n", 4),
+            ("%PMD:meta\n%PMD:body\ntext", 4),
+            ("%PMD:meta\n%PMD:body\ntext\n\n", 5),
+        ] {
+            let src = format!("%PMD-0.1\n{src}");
+            assert_eq!(code_of(&src), ("missing-end", line), "{src}");
+        }
         assert_eq!(
             code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:end"),
             ("bad-end", 4)
