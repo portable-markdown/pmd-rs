@@ -4,7 +4,8 @@ use crate::error::Error;
 
 const MAGIC: &str = "%PMD-";
 const MARKER: &str = "%PMD:";
-const SUPPORTED: (u32, u32) = (0, 1);
+/// The version that this parser reads, as the first line writes it.
+const SUPPORTED: &str = "0.1";
 const ORDER: &str = "meta, body, style, asset…, layout, form, comments, signature, end";
 
 struct Section<'a> {
@@ -227,15 +228,15 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
         .find('\n')
         .filter(|_| src.starts_with(MAGIC))
         .ok_or_else(bad_header)?;
-    let version = parse_version(&src[MAGIC.len()..header_end]).ok_or_else(bad_header)?;
+    let version = &src[MAGIC.len()..header_end];
+    if !is_version(version) {
+        return Err(bad_header());
+    }
     if version != SUPPORTED {
         return Err(Error::new(
             1,
             "unsupported-version",
-            format!(
-                "version {}.{} is not supported; this parser reads 0.1",
-                version.0, version.1
-            ),
+            format!("version {version} is not supported; this parser reads {SUPPORTED}"),
         ));
     }
     if let Some(i) = src.find('\r') {
@@ -256,7 +257,7 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
     let body_section = sections.expect("body")?;
     let (body, definitions) = block::parse_body(body_section.content, body_section.line + 1)?;
     let mut doc = Document {
-        version,
+        version: (0, 1),
         meta,
         body,
         definitions,
@@ -360,14 +361,13 @@ fn count_newlines(s: &str) -> usize {
     s.bytes().filter(|&b| b == b'\n').count()
 }
 
-fn parse_version(s: &str) -> Option<(u32, u32)> {
-    let digits = |p: &str| {
-        (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| p.parse().ok())
-            .flatten()
-    };
-    let (major, minor) = s.split_once('.')?;
-    Some((digits(major)?, digits(minor)?))
+/// Whether `s` is two numbers with a point between them, of any length. Each
+/// version is written in one way, so one with a zero before a number is not
+/// the version without it.
+fn is_version(s: &str) -> bool {
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    s.split_once('.')
+        .is_some_and(|(major, minor)| digits(major) && digits(minor))
 }
 
 /// Reads the `key: value` lines of the meta section or of the form section.
@@ -679,11 +679,21 @@ mod tests {
     fn container_errors() {
         assert_eq!(code_of(""), ("bad-header", 1));
         assert_eq!(code_of("# Markdown\n"), ("bad-header", 1));
-        assert_eq!(code_of("%PMD-one\n"), ("bad-header", 1));
-        assert_eq!(
-            code_of("%PMD-1.0\n%PMD:meta\n%PMD:body\n%PMD:end\n"),
-            ("unsupported-version", 1)
-        );
+        for version in ["one", "0", "0.", ".1", "+0.1", "0.1 ", "0.1.0", "0,1"] {
+            assert_eq!(code_of(&format!("%PMD-{version}\n")), ("bad-header", 1));
+        }
+        // One that is too large for a number of the program is a version too,
+        // and so is one with a zero before a number.
+        for version in [
+            "1.0",
+            "00.1",
+            "0.01",
+            "0.4294967296",
+            "0.99999999999999999999",
+        ] {
+            let src = MINIMAL.replace("0.1", version);
+            assert_eq!(code_of(&src), ("unsupported-version", 1), "{version}");
+        }
         assert_eq!(
             code_of("%PMD-0.1\n%PMD:meta\r\n%PMD:body\n%PMD:end\n"),
             ("carriage-return", 2)
