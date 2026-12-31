@@ -17,8 +17,8 @@ const QUOTED: usize = 80;
 
 /// Whether a character is not to be seen: the property
 /// `Default_Ignorable_Code_Point` of Unicode 16.0.0 without `Bidi_Control`,
-/// which the marks have that turn the direction of the text.
-fn is_invisible(ch: char) -> bool {
+/// for which see [`turns_text`].
+pub(crate) fn is_invisible(ch: char) -> bool {
     // Nearly every character comes before the first of them.
     ch >= '\u{ad}'
         && matches!(
@@ -40,6 +40,15 @@ fn is_invisible(ch: char) -> bool {
                 | '\u{1d173}'..='\u{1d17a}'
                 | '\u{e0000}'..='\u{e0fff}'
         )
+}
+
+/// Whether a character turns the direction of the text: the property
+/// `Bidi_Control` of Unicode 16.0.0.
+pub(crate) fn turns_text(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// Whether a character is a tag. Most of them stand for the character of

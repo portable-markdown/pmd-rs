@@ -6,9 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pmd_parser::{Attrs, Block, BlockKind, Inline};
+use pmd_parser::{Attrs, Block, BlockKind, Inline, is_id, is_letter_or_digit};
 
-use crate::read::{Note, is_name};
+use crate::read::Note;
 
 /// A place that HTML names, as the reader hands it on: a directive with no
 /// content, whose id is the name as it is written, with its line. Markdown
@@ -347,7 +347,7 @@ fn give_ids(places: &mut [Place]) {
     // First the names that an id can be, so that no other place has one.
     for place in places.iter_mut().filter(|place| place.id.is_none()) {
         if let Some((called, name)) = &place.called {
-            let id = [called, name].into_iter().find(|name| is_name(name));
+            let id = [called, name].into_iter().find(|name| is_id(name));
             place.id = id.filter(|id| taken.insert(id.to_string())).cloned();
         }
     }
@@ -356,16 +356,16 @@ fn give_ids(places: &mut [Place]) {
         let Some((_, name)) = &place.called else {
             continue;
         };
-        let stem = Some(ascii(name)).filter(|stem| !stem.is_empty());
+        let stem = Some(as_id(name)).filter(|stem| !stem.is_empty());
         let stem = stem.unwrap_or_else(|| "place".to_string());
         place.id = Some(unique(&stem, &mut taken, &mut counts));
     }
 }
 
-/// What an id can hold of a name, letters, digits and underscores of ASCII,
-/// with a hyphen for whatever is between two parts of it.
-pub(crate) fn ascii(name: &str) -> String {
-    let part = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+/// What an id can hold of a name, its letters, digits and underscores, with a
+/// hyphen for whatever is between two parts of it.
+pub(crate) fn as_id(name: &str) -> String {
+    let part = |ch: char| is_letter_or_digit(ch) || ch == '_';
     let parts = name.split(|ch| !part(ch)).filter(|part| !part.is_empty());
     parts.collect::<Vec<_>>().join("-")
 }

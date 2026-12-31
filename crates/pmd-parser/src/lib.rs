@@ -37,6 +37,7 @@ pub use ast::{
     Align, Asset, Attrs, Block, BlockKind, Cell, Comment, Comments, Definition, Document, Encoding,
     Field, Form, Heading, Inline, Join, Raw, Signature, TableRow, ticked,
 };
+pub use attrs::is_id;
 pub use check::{check, is_language_tag};
 pub use container::{parse, with_field, with_layout};
 pub use edit::recalculated;
@@ -47,3 +48,4 @@ pub use json::to_json;
 pub use recorded::{LAYOUT_VERSION, Record, Recorded, RecordedPage, Rgb};
 pub use table::{Caption, Column, ColumnKind, Span, Spans, Table};
 pub use text::text_of;
+pub use unicode::is_letter_or_digit;

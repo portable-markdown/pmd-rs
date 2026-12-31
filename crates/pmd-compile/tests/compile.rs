@@ -257,10 +257,10 @@ fn a_footnote_is_a_directive_that_its_reference_links_to() {
     assert_eq!(body(markdown), expected);
     assert_eq!(pages(&compiled(markdown).text), 1);
 
-    // Each has an id of its own, though ASCII has not all of its name. The
-    // case of the letters does not count.
-    let markdown = "a[^\u{e9}] b[^\u{fc}] c[^x y] d[^x-y] e[^Z]\n\n[^\u{fc}]: U\n\n[^\u{e9}]: E\n\n[^x-y]: 2\n\n[^x y]: 1\n\n[^z]: 3\n\n[^Z]: 4";
-    let expected = "a[\\[\u{e9}\\]](#fn-note) b[\\[\u{fc}\\]](#fn-note-2) c[\\[x y\\]](#fn-x-y) d[\\[x-y\\]](#fn-x-y-2) e[\\[Z\\]](#fn-Z)";
+    // Each has an id of its own, though an id cannot hold all of its name.
+    // The case of the letters does not count.
+    let markdown = "a[^\u{e9}] b[^\u{20ac}] c[^x y] d[^x-y] e[^Z]\n\n[^\u{20ac}]: U\n\n[^\u{e9}]: E\n\n[^x-y]: 2\n\n[^x y]: 1\n\n[^z]: 3\n\n[^Z]: 4";
+    let expected = "a[\\[\u{e9}\\]](#fn-\u{e9}) b[\\[\u{20ac}\\]](#fn-note) c[\\[x y\\]](#fn-x-y) d[\\[x-y\\]](#fn-x-y-2) e[\\[Z\\]](#fn-Z)";
     let written = body(markdown);
     let (text, footnotes) = written.split_once("\n\n").unwrap();
     assert_eq!(text, expected);
@@ -271,9 +271,9 @@ fn a_footnote_is_a_directive_that_its_reference_links_to() {
     assert_eq!(
         heads,
         [
-            "::: footnote {#fn-note-2}",
-            "[\u{fc}] U",
             "::: footnote {#fn-note}",
+            "[\u{20ac}] U",
+            "::: footnote {#fn-\u{e9}}",
             "[\u{e9}] E",
             "::: footnote {#fn-x-y-2}",
             "[x-y] 2",
@@ -677,9 +677,9 @@ fn a_link_to_a_heading_gives_the_heading_its_id() {
 #[test]
 fn a_link_finds_a_heading_by_the_name_that_github_gives_it() {
     // Tags and images are not in the name, and a name is found as a URL has
-    // it, or with other letters large. An id is ASCII.
+    // it, or with other letters large. An id has letters of any script.
     let markdown = "## F\u{fc}r Entwickler\n\n## F\u{fc}r Entwickler\n\n## The <kbd>Tab</kbd> key\n\n## \u{2699}\u{fe0f} Usage\n\n## loadConfig()\n\n## \u{5b89}\u{88c5}\n\n[a](#f\u{fc}r-entwickler) [b](#f%C3%BCr-entwickler-1) [c](#the-tab-key) [d](#%EF%B8%8F-usage) [e](#loadConfig) [f](#\u{5b89}\u{88c5})";
-    let expected = "## F\u{fc}r Entwickler {#f-r-entwickler}\n\n## F\u{fc}r Entwickler {#f-r-entwickler-1}\n\n## The \\<kbd>Tab\\</kbd> key {#the-tab-key}\n\n## \u{2699}\u{fe0f} Usage {#-usage}\n\n## loadConfig() {#loadConfig}\n\n## \u{5b89}\u{88c5} {#place}\n\n[a](#f-r-entwickler) [b](#f-r-entwickler-1) [c](#the-tab-key) [d](#-usage) [e](#loadConfig) [f](#place)";
+    let expected = "## F\u{fc}r Entwickler {#f\u{fc}r-entwickler}\n\n## F\u{fc}r Entwickler {#f\u{fc}r-entwickler-1}\n\n## The \\<kbd>Tab\\</kbd> key {#the-tab-key}\n\n## \u{2699}\u{fe0f} Usage {#-usage}\n\n## loadConfig() {#loadConfig}\n\n## \u{5b89}\u{88c5} {#\u{5b89}\u{88c5}}\n\n[a](#f\u{fc}r-entwickler) [b](#f\u{fc}r-entwickler-1) [c](#the-tab-key) [d](#-usage) [e](#loadConfig) [f](#\u{5b89}\u{88c5})";
     let written = |markdown: &str| {
         // The built-in fonts have no Chinese.
         let style = "body { font-family: \"Any\"; }";
@@ -687,10 +687,18 @@ fn a_link_finds_a_heading_by_the_name_that_github_gives_it() {
         section(&file, "body").to_string()
     };
     assert_eq!(written(markdown), expected);
-    // An id that one heading has is no other's.
-    let markdown = "# \u{e9}a\n\n# \u{fc}a\n\n# a\n\n# b {#a-2}\n\n[1](#\u{e9}a) [2](#\u{fc}a) [3](#a) [4](#a-2)";
-    let expected = "# \u{e9}a {#a-3}\n\n# \u{fc}a {#a-4}\n\n# a {#a}\n\n# b {#a-2}\n\n[1](#a-3) [2](#a-4) [3](#a) [4](#a-2)";
+}
+
+#[test]
+fn a_name_that_no_id_can_be_gives_an_id_that_nothing_has() {
+    // What is no letter and no digit is a hyphen, and a number follows if
+    // another place has that id.
+    let markdown = "<a name=\"\u{e9} b\"></a>\n# One\n\n<a name=\"\u{e9}/b\"></a>\n# Two\n\n# \u{e9} b\n\n# Three {#\u{e9}-b-2}\n\n[1](#\u{e9}%20b) [2](#\u{e9}/b) [3](#\u{e9}-b) [4](#\u{e9}-b-2)";
+    let expected = "# One {#\u{e9}-b-3}\n\n# Two {#\u{e9}-b-4}\n\n# \u{e9} b {#\u{e9}-b}\n\n# Three {#\u{e9}-b-2}\n\n[1](#\u{e9}-b-3) [2](#\u{e9}-b-4) [3](#\u{e9}-b) [4](#\u{e9}-b-2)";
     assert_eq!(body(markdown), expected);
+    // With no letter and no digit in it, it is a place like any other.
+    let markdown = "<a name=\"\u{20ac}\"></a>\n# One\n\n[1](#\u{20ac})";
+    assert_eq!(body(markdown), "# One {#place}\n\n[1](#place)");
 }
 
 #[test]

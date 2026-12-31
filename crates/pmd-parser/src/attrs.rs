@@ -1,9 +1,16 @@
 use crate::ast::Attrs;
+use crate::unicode::is_letter_or_digit;
 
-fn is_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+/// Whether `text` can be an id, or a class: letters and digits of any script,
+/// `_`, `:` and `-` (section 3.2 of `SPEC.md`).
+///
+/// ```
+/// assert!(pmd_parser::is_id("überblick-2"));
+/// assert!(!pmd_parser::is_id("two words"));
+/// ```
+pub fn is_id(text: &str) -> bool {
+    let part = |c: char| matches!(c, '_' | ':' | '-') || is_letter_or_digit(c);
+    !text.is_empty() && text.chars().all(part)
 }
 
 fn is_key(s: &str) -> bool {
@@ -87,13 +94,13 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
             };
             attrs.pairs.push((word.to_string(), value));
         } else if let Some(id) = word.strip_prefix('#') {
-            if !is_name(id) || attrs.id.is_some() {
+            if !is_id(id) || attrs.id.is_some() {
                 return None;
             }
             attrs.id = Some(id.to_string());
         } else {
             let class = word.strip_prefix('.')?;
-            if !is_name(class) {
+            if !is_id(class) {
                 return None;
             }
             attrs.classes.push(class.to_string());
@@ -149,6 +156,30 @@ mod tests {
             parse_attrs(r#"{k="a } b"}"#).unwrap().pairs,
             [("k".to_string(), "a } b".to_string())]
         );
+    }
+
+    #[test]
+    fn an_id_and_a_class_have_letters_of_any_script() {
+        // An accent of its own, a digit of Arabic, and a letter first or not.
+        for name in ["überblick", "安装", "e\u{301}a", "٣", "2-é", "-", ":", "_x"] {
+            let attrs = parse_attrs(&format!("{{#{name} .{name}}}")).unwrap();
+            assert_eq!(attrs.id.as_deref(), Some(name));
+            assert_eq!(attrs.classes, [name]);
+        }
+        // Punctuation, a symbol, whitespace and what is not seen are of none.
+        for name in [
+            "a.b",
+            "a—b",
+            "a€",
+            "😀",
+            "a\u{a0}b",
+            "a\u{200b}b",
+            "a\u{202e}b",
+            "a\u{85}",
+        ] {
+            assert_eq!(parse_attrs(&format!("{{#{name}}}")), None, "{name:?}");
+            assert_eq!(parse_attrs(&format!("{{.{name}}}")), None, "{name:?}");
+        }
     }
 
     #[test]

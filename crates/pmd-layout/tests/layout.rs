@@ -375,6 +375,40 @@ fn a_pdf_has_the_links_of_its_pages() {
 }
 
 #[test]
+fn a_pdf_has_the_names_of_its_places_in_the_order_of_their_bytes() {
+    // The last two are in the other order in UTF-8. In UTF-16 the first of
+    // them takes two units.
+    let ids = [
+        "b",
+        "z\u{e9}",
+        "\u{e9}",
+        "a\u{e9}",
+        "a",
+        "\u{fb00}",
+        "\u{20000}",
+        "B",
+    ];
+    let body: Vec<String> = ids.iter().map(|id| format!("# One {{#{id}}}")).collect();
+    let src = document(&body.join("\n\n"), "");
+    let doc = pmd_parser::parse(&src).unwrap();
+    let pdf = layout(&doc).unwrap().pdf(&doc).unwrap();
+    let mut places = Vec::new();
+    for name in [
+        "(B)",
+        "(a)",
+        "(b)",
+        "<FEFF006100E9>",
+        "<FEFF007A00E9>",
+        "<FEFF00E9>",
+        "<FEFFD840DC00>",
+        "<FEFFFB00>",
+    ] {
+        places.push(find_in(&pdf, &format!("{name} [")).expect(name));
+    }
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+#[test]
 fn a_pdf_has_the_form_with_its_values() {
     let src = fs::read_to_string(samples().join("form.pmd")).unwrap();
     let doc = pmd_parser::parse(&src).unwrap();

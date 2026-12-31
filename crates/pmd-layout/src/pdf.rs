@@ -2129,8 +2129,14 @@ impl Layout {
         for (index, label) in self.labels.iter().enumerate() {
             let _ = write!(labels, "{index} << /P {} >> ", text_string(label));
         }
-        // An id of the document is a named destination of the PDF. The
-        // names are in the order of their bytes, as a name tree must be.
+        // An id of the document is a named destination of the PDF. The names
+        // are in the order of their bytes, as a name tree must be: the ones
+        // of ASCII, and then the others, which are written in UTF-16.
+        let mut places: Vec<(&str, String)> = places.into_iter().collect();
+        places.sort_by_cached_key(|(id, _)| {
+            let units: Vec<u16> = id.encode_utf16().collect();
+            (!id.is_ascii(), units)
+        });
         let mut names = String::new();
         for (id, place) in &places {
             let _ = write!(names, "{} {place} ", text_string(id));

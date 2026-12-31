@@ -241,7 +241,7 @@ struct Footnotes {
 
 impl Footnotes {
     fn new_id(&mut self, label: &str) -> String {
-        let name = Some(places::ascii(label)).filter(|name| !name.is_empty());
+        let name = Some(places::as_id(label)).filter(|name| !name.is_empty());
         let stem = format!("fn-{}", name.as_deref().unwrap_or("note"));
         places::unique(&stem, &mut self.taken, &mut self.counts)
     }
@@ -888,12 +888,6 @@ fn is_block(tag: &Tag<'_>) -> bool {
             | Tag::Link { .. }
             | Tag::Image { .. }
     )
-}
-
-/// An id or a class, as an attribute block writes it.
-pub(crate) fn is_name(name: &str) -> bool {
-    let part = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':');
-    !name.is_empty() && name.bytes().all(part)
 }
 
 /// The note on a comment: it is no text of the document, and PMD has no

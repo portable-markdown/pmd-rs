@@ -1,7 +1,10 @@
-//! The two classes of characters that decide whether a run of asterisks or
-//! of underscores opens or closes emphasis: section 3.3 of `SPEC.md`.
+//! The classes of characters that section 3 of `SPEC.md` goes by: whitespace
+//! and punctuation, which decide whether a run of asterisks or of underscores
+//! opens or closes emphasis, and the letters and digits of an id.
 
 use std::cmp::Ordering;
+
+use crate::hidden::{is_invisible, turns_text};
 
 /// Whether `c` is whitespace as CommonMark means it: a tab, a line feed, a
 /// form feed, a carriage return, or a character of the general category Zs.
@@ -11,6 +14,26 @@ pub(crate) fn is_whitespace(c: char) -> bool {
         '\t' | '\n' | '\x0C' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
             ..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
     )
+}
+
+/// Whether `c` is a letter or a digit of any script as section 3.2 of
+/// `SPEC.md` means it: a character that can be seen, and that is not
+/// whitespace, punctuation, a symbol or a control character. An accent that
+/// is a character of its own is one, and so is a character that Unicode
+/// 16.0.0 does not have.
+///
+/// ```
+/// use pmd_parser::is_letter_or_digit;
+/// assert!("é安٣".chars().all(is_letter_or_digit));
+/// assert!(!"_-. €".chars().any(is_letter_or_digit));
+/// ```
+pub fn is_letter_or_digit(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric();
+    }
+    let is_separator = is_whitespace(c) || matches!(c, '\u{2028}' | '\u{2029}');
+    let is_seen = !(is_invisible(c) || turns_text(c));
+    is_seen && !(c.is_control() || is_separator || is_punctuation(c))
 }
 
 /// Whether `c` is punctuation as CommonMark means it: a character of the
@@ -411,6 +434,27 @@ mod tests {
         }
         let ascii = (0..0x80u8).filter(|&b| is_punctuation(b as char)).count();
         assert_eq!(ascii, 32);
+    }
+
+    #[test]
+    fn a_letter_or_a_digit_is_seen_and_parts_no_words() {
+        // Letters, digits, numbers, marks, and what has no category.
+        for c in "aZ0éß中あ한٣²½ः\u{301}\u{378}\u{10FFFF}".chars() {
+            assert!(is_letter_or_digit(c), "{c:?}");
+        }
+        for c in "_-:!£—€˜©。😀 \u{A0}\u{3000}\u{2028}\u{2029}".chars() {
+            assert!(!is_letter_or_digit(c), "{c:?}");
+        }
+        // Controls, and characters that are not seen or turn the text.
+        for c in
+            "\0\t\u{7F}\u{85}\u{AD}\u{200B}\u{200D}\u{FE0F}\u{E0061}\u{61C}\u{200E}\u{202E}\u{2066}"
+                .chars()
+        {
+            assert!(!is_letter_or_digit(c), "{c:?}");
+        }
+        // As many as the data of Unicode 16.0.0 has, with those it does not have.
+        let all = ('\0'..=char::MAX).filter(|&c| is_letter_or_digit(c));
+        assert_eq!(all.count(), 1_098_437);
     }
 
     #[test]
