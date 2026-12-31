@@ -43,14 +43,14 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
     let mut before = 0;
     let mut i = 1;
     loop {
-        while b.get(i) == Some(&b' ') {
+        while matches!(b.get(i), Some(b' ' | b'\t')) {
             i += 1;
         }
         if *b.get(i)? == b'}' {
             break;
         }
         let start = i;
-        while !matches!(*b.get(i)?, b' ' | b'=' | b'}' | b'\n') {
+        while !matches!(*b.get(i)?, b' ' | b'\t' | b'=' | b'}' | b'\n') {
             i += 1;
         }
         let word = &s[start..i];
@@ -72,13 +72,13 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
                 }
                 let value = &s[from..i];
                 i += 1;
-                if !matches!(*b.get(i)?, b' ' | b'}') {
+                if !matches!(*b.get(i)?, b' ' | b'\t' | b'}') {
                     return None;
                 }
                 value
             } else {
                 let from = i;
-                while !matches!(*b.get(i)?, b' ' | b'}') {
+                while !matches!(*b.get(i)?, b' ' | b'\t' | b'}') {
                     if matches!(b[i], b'"' | b'{' | b'\n') {
                         return None;
                     }
@@ -151,7 +151,7 @@ pub(crate) fn split_trailing_attrs(s: &str) -> (&str, Attrs) {
     // that fails stops at the first thing that is not attribute syntax.
     let bytes = s.as_bytes();
     for open in (0..bytes.len()).filter(|&i| bytes[i] == b'{') {
-        if (open == 0 || bytes[open - 1] == b' ')
+        if (open == 0 || matches!(bytes[open - 1], b' ' | b'\t'))
             && let Some(attrs) = parse_attrs(&s[open..])
         {
             return (s[..open].trim_end_matches([' ', '\t']), attrs);
@@ -213,6 +213,29 @@ mod tests {
         let (attrs, end) = parse_attrs_at("{.a k=v} and more}").unwrap();
         assert_eq!((attrs.classes.len(), attrs.pairs.len(), end), (1, 1, 8));
         assert_eq!(parse_attrs_at("x{.a}"), None);
+    }
+
+    #[test]
+    fn spaces_and_tabs_stand_between_the_parts() {
+        for block in [
+            "{.c\td=e}",
+            "{ .c  d=e }",
+            "{\t.c \t d=\"e\"\t}",
+            "{\td='e'\t.c }",
+        ] {
+            let attrs = parse_attrs(block).unwrap_or_else(|| panic!("{block:?}"));
+            assert_eq!(attrs.classes, ["c"], "{block:?}");
+            assert_eq!(attrs.pairs, [("d".to_string(), "e".to_string())]);
+        }
+        for block in ["{ }", "{\t}", "{ \t }"] {
+            assert_eq!(parse_attrs(block), Some(Attrs::default()), "{block:?}");
+        }
+        // Between quotes, a tab is of the value. No other space parts two.
+        let attrs = parse_attrs("{d='e\tf'}").unwrap();
+        assert_eq!(attrs.pairs, [("d".to_string(), "e\tf".to_string())]);
+        for block in ["{.c\u{a0}.d}", "{.c\n.d}", "{.c\r.d}", "{d=\te}", "{d\t=e}"] {
+            assert_eq!(parse_attrs(block), None, "{block:?}");
+        }
     }
 
     #[test]
@@ -388,6 +411,13 @@ mod tests {
             ("GET /users/{id}", Some("get".to_string()), vec![])
         );
         assert_eq!(split("{.a} {#b}"), ("{.a}", Some("b".to_string()), vec![]));
+        // A tab before it is a space, and no other character is.
+        for text in ["a\t{#b}", "a \t {#b}", "a\t\t{\t#b }"] {
+            assert_eq!(split(text), ("a", Some("b".to_string()), vec![]));
+        }
+        for text in ["a\u{a0}{#b}", "a\n{#b}"] {
+            assert_eq!(split(text).0, text);
+        }
         // With no space before it, a brace starts nothing.
         assert_eq!(split("a{#b}").0, "a{#b}");
         assert_eq!(split(r#"T {k="a"} x{.b}"#).0, r#"T {k="a"} x{.b}"#);

@@ -958,7 +958,7 @@ fn without_closing(text: &str) -> &str {
 /// Parses the `name {attributes}` that follows a directive's colons.
 fn directive_head(rest: &str) -> Option<(String, Attrs)> {
     let rest = rest.trim_matches(BLANKS);
-    let (name, tail) = rest.split_at(rest.find([' ', '{']).unwrap_or(rest.len()));
+    let (name, tail) = rest.split_at(rest.find([' ', '\t', '{']).unwrap_or(rest.len()));
     let b = name.as_bytes();
     let valid = b.first().is_some_and(u8::is_ascii_lowercase)
         && b.iter()
@@ -2724,6 +2724,24 @@ mod tests {
             matches!(&blocks[1], BlockKind::Directive { name, attrs, children } if name == "page-break" && attrs.pairs.len() == 1 && children.is_empty())
         );
         assert_eq!(blocks[2], para("::not a directive"));
+    }
+
+    #[test]
+    fn tabs_stand_on_the_line_of_a_directive_as_spaces_do() {
+        let note = |children| BlockKind::Directive {
+            name: "note".to_string(),
+            attrs: Attrs {
+                classes: vec!["x".to_string()],
+                ..Attrs::default()
+            },
+            children,
+        };
+        for line in ["::: note {.x}", ":::\tnote\t{.x}\t", ":::note\t {\t.x\t}"] {
+            let expected = [note(vec![block(2, para("a"))])];
+            assert_eq!(kinds(&format!("{line}\na\n:::")), expected, "{line:?}");
+        }
+        assert_eq!(kinds(":: note\t{.x}\t"), [note(vec![])]);
+        assert_eq!(code_of("::: note\twords").0, "bad-directive");
     }
 
     #[test]

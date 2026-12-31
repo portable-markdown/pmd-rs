@@ -1077,7 +1077,7 @@ fn attributes(attrs: &Attrs) -> String {
     for (key, value) in &attrs.pairs {
         let bare = !value.is_empty()
             && !value.starts_with('\'')
-            && !value.contains([' ', '"', '{', '}', '\\']);
+            && !value.contains([' ', '\t', '"', '{', '}', '\\']);
         let quote = if bare { "" } else { "\"" };
         let mut written = String::with_capacity(value.len());
         for (at, ch) in value.char_indices() {

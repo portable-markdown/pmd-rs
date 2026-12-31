@@ -851,7 +851,7 @@ fn only_names(html: &str) -> Option<Vec<String>> {
 }
 
 /// Takes the attribute block that ends a heading out of its content, by
-/// the rule of PMD: after a space, in the syntax of section 3.2 of
+/// the rule of PMD: after a space or a tab, in the syntax of section 3.2 of
 /// `SPEC.md`. `source` is the heading as the Markdown has it, where a brace
 /// after a backslash starts no block.
 fn trailing_attrs(content: &mut [Inline], source: &str) -> Attrs {
@@ -866,7 +866,7 @@ fn trailing_attrs(content: &mut [Inline], source: &str) -> Attrs {
     let read = |block: &str| {
         let written = source.lines().any(|line| {
             let before = line.trim_end().strip_suffix(block);
-            before.is_some_and(|before| before.ends_with(' '))
+            before.is_some_and(|before| before.ends_with([' ', '\t']))
         });
         let file = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n# - {block}\n%PMD:end\n");
         let heading = pmd_parser::parse(&file).ok()?.body.into_iter().next()?;

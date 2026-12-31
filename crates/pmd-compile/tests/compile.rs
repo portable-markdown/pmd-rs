@@ -1220,6 +1220,11 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
         body("## Sets {#sets k=\"a {b} c\"}\n\n## GET /users/{id} {.get}"),
         "## Sets {#sets k=\"a {b} c\"}\n\n## GET /users/\\{id} {.get}"
     );
+    // A tab before the block, and one in it, is a space.
+    assert_eq!(
+        body("# A\t{#a\t.b}\n\nB\t{\t#b }\n---"),
+        "# A {#a .b}\n\n## B {#b}"
+    );
     // A line of spaces in the code block of a list item.
     assert_eq!(
         body("- ```\n  a\n     \n  b\n  ```"),

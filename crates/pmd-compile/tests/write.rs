@@ -744,6 +744,7 @@ fn a_value_is_quoted_where_it_would_not_be_read_as_it_is() {
         ("'90s", r#"{k="'90s"}"#),
         ("", r#"{k=""}"#),
         ("b c", r#"{k="b c"}"#),
+        ("b\tc", "{k=\"b\tc\"}"),
         (r#"say "no""#, r#"{k="say \"no\""}"#),
         ("}", r#"{k="}"}"#),
         // A backslash, and what would be the name of a character.
