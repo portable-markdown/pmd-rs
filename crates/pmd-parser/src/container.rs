@@ -231,8 +231,9 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
             "file must begin with a `%PMD-<major>.<minor>` line",
         )
     };
+    // A carriage return ends the version too: it has an error of its own.
     let header_end = src
-        .find('\n')
+        .find(['\r', '\n'])
         .filter(|_| src.starts_with(MAGIC))
         .ok_or_else(bad_header)?;
     let version = &src[MAGIC.len()..header_end];
@@ -782,6 +783,14 @@ mod tests {
             code_of("%PMD-0.1\n%PMD:meta\r\n%PMD:body\n%PMD:end\n"),
             ("carriage-return", 2)
         );
+        // The first line of a file can end with one too.
+        for end in ["\r\n", "\r"] {
+            let with_end = |src: &str| src.replace('\n', end);
+            assert_eq!(code_of(&with_end(MINIMAL)), ("carriage-return", 1));
+            let later = MINIMAL.replace("0.1", "1.0");
+            assert_eq!(code_of(&with_end(&later)), ("unsupported-version", 1));
+            assert_eq!(code_of(&with_end("# Markdown\n")), ("bad-header", 1));
+        }
         assert_eq!(code_of("%PMD-0.1\ntitle: T\n"), ("section-order", 2));
         assert_eq!(
             code_of("%PMD-0.1\n%PMD:body\n%PMD:end\n"),
