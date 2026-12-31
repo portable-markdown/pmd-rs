@@ -452,7 +452,11 @@ pub enum Inline {
         target: String,
         /// The title of the image, which is empty if it has none.
         title: String,
+        /// The text of what its brackets hold, without the markup.
         alt: String,
+        /// Whether its brackets hold HTML, which `alt` has as it is written.
+        /// A document that has such an image is not valid.
+        html: bool,
     },
     /// An inline directive: `:name[content]{attributes}`.
     Directive {

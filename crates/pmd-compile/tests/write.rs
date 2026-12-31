@@ -905,6 +905,7 @@ impl Dice {
                     target: "asset:logo".to_string(),
                     title: self.title(),
                     alt: self.text(),
+                    html: false,
                 },
             };
             out.push(inline);
@@ -1106,6 +1107,7 @@ fn a_title_is_written_between_double_quotes_on_one_line() {
         target: "asset:p".to_string(),
         title: "c".to_string(),
         alt: "a".to_string(),
+        html: false,
     };
     assert_eq!(written(vec![image]), r#"![a](asset:p "c")"#);
     // In a cell, a pipe of the title would end the cell.

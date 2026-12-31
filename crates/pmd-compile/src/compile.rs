@@ -599,10 +599,20 @@ impl Targets<'_, '_> {
                     );
                     out.extend(self.inlines(content, at)?);
                 }
-                Inline::Image { target, title, alt } => {
+                Inline::Image {
+                    target,
+                    title,
+                    alt,
+                    html,
+                } => {
                     let line = self.line(&target).unwrap_or(at.line);
                     if target.starts_with("asset:") {
-                        out.push(Inline::Image { target, title, alt });
+                        out.push(Inline::Image {
+                            target,
+                            title,
+                            alt,
+                            html,
+                        });
                     } else if has_scheme(&target) {
                         let named = !alt.trim().is_empty();
                         // A link holds no link, so the address of an image in
@@ -640,6 +650,7 @@ impl Targets<'_, '_> {
                             target: format!("asset:{id}"),
                             title,
                             alt,
+                            html,
                         });
                     }
                 }

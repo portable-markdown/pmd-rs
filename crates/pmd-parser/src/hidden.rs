@@ -215,7 +215,9 @@ impl Read<'_, '_> {
                     self.inlines(content);
                     self.others(&[target, title]);
                 }
-                Inline::Image { target, title, alt } => {
+                Inline::Image {
+                    target, title, alt, ..
+                } => {
                     self.shown.push('\n');
                     self.others(&[target, title, alt]);
                 }

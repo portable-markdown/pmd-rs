@@ -325,7 +325,12 @@ impl<'d> Checker<'d, '_> {
                     self.target(target, false, line);
                     self.inlines(content, line);
                 }
-                Inline::Image { target, .. } => self.target(target, true, line),
+                Inline::Image { target, html, .. } => {
+                    self.target(target, true, line);
+                    if *html {
+                        self.html(line);
+                    }
+                }
                 Inline::Html(_) => self.html(line),
                 Inline::Text(_) | Inline::Code(_) | Inline::SoftBreak | Inline::HardBreak => {}
             }
@@ -818,6 +823,27 @@ mod tests {
         );
         let comments = "%PMD:comments\n::: comment {by=A}\n<b>\n:::\n";
         assert_eq!(codes("a", comments), [("raw-html", 7)]);
+    }
+
+    #[test]
+    fn html_in_the_text_of_an_image_is_reported() {
+        let asset = "%PMD:asset p image/png base64\naGk=\n";
+        for image in [
+            "![a <b>c</b>](asset:p)",
+            "![<!-- a -->](asset:p)",
+            "![a *b :c[<i>]*](asset:p)",
+            "![a ![b <i>](asset:p) c](asset:p)",
+            "[![<br>](asset:p)](to:a) <br>",
+            "![a <b>][p]\n\n[p]: asset:p",
+        ] {
+            assert_eq!(codes(image, asset), [("raw-html", 4)], "{image}");
+        }
+        for image in [
+            r"![a \<b>](asset:p)",
+            "![`<b>` 1<2 <https://a.b/>](asset:p)",
+        ] {
+            assert_eq!(codes(image, asset), [], "{image}");
+        }
     }
 
     #[test]

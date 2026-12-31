@@ -400,12 +400,23 @@ fn settle(content: Vec<Inline>, one_line: bool, within: Within) -> Vec<Inline> {
                         .for_each(|inline| push(&mut out, inline)),
                 }
             }
-            Inline::Image { target, title, alt } => {
+            Inline::Image {
+                target,
+                title,
+                alt,
+                html,
+            } => {
                 let alt = on_one_line(&alt);
-                match address(&target) {
-                    Some(target) => push(&mut out, Inline::Image { target, title, alt }),
-                    None => push(&mut out, Inline::Text(alt)),
-                }
+                let shown = match address(&target) {
+                    Some(target) => Inline::Image {
+                        target,
+                        title,
+                        alt,
+                        html,
+                    },
+                    None => Inline::Text(alt),
+                };
+                push(&mut out, shown);
             }
             Inline::Directive {
                 name,

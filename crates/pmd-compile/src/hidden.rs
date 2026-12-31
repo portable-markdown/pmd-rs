@@ -132,7 +132,9 @@ fn from_others(content: &mut [Inline], hidden: &mut String) {
                 from_text(target, hidden);
                 from_text(title, hidden);
             }
-            Inline::Image { target, title, alt } => {
+            Inline::Image {
+                target, title, alt, ..
+            } => {
                 for text in [alt, target, title] {
                     from_text(text, hidden);
                 }

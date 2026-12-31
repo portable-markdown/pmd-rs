@@ -737,7 +737,9 @@ fn run(out: &mut String, inlines: &[Inline], place: Place, ends: Ends, held: &mu
                 destination(out, target, title, place);
                 out.push(')');
             }
-            Inline::Image { target, title, alt } => {
+            Inline::Image {
+                target, title, alt, ..
+            } => {
                 out.push_str("![");
                 escaped(out, alt, inside, false, (Ends::Brackets, Ends::Brackets));
                 out.push_str("](");

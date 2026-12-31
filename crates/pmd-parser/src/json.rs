@@ -255,7 +255,9 @@ fn inline(s: &mut String, i: &Inline) {
             s.push_str(",\"content\":");
             inlines(s, content);
         }
-        Inline::Image { target, title, alt } => {
+        Inline::Image {
+            target, title, alt, ..
+        } => {
             s.push_str("\"image\",\"target\":");
             string(s, target);
             if !title.is_empty() {

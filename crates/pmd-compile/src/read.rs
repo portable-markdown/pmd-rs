@@ -742,6 +742,7 @@ impl<'a> Reader<'a> {
                         target: dest_url.to_string(),
                         title: title.to_string(),
                         alt: plain(&content),
+                        html: false,
                     });
                 }
                 // Not asked for, so not given. If it is, its content is kept.

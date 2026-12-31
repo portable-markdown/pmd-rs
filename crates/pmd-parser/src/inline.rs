@@ -268,6 +268,7 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                                 target,
                                 title,
                                 alt: plain_text(&content),
+                                html: holds_html(&content),
                             },
                             Closed::Directive(name, attrs) => Inline::Directive {
                                 name,
@@ -778,6 +779,20 @@ fn finish(nodes: Vec<Node<'_>>) -> Vec<Inline> {
     out
 }
 
+/// Whether there is HTML in what the brackets of an image hold.
+fn holds_html(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inline| match inline {
+        Inline::Html(_) | Inline::Image { html: true, .. } => true,
+        Inline::Emph(content)
+        | Inline::Strong(content)
+        | Inline::Strike(content)
+        | Inline::Link { content, .. }
+        | Inline::Directive { content, .. } => holds_html(content),
+        _ => false,
+    })
+}
+
+/// The text of what the brackets of an image hold, without the markup.
 fn plain_text(inlines: &[Inline]) -> String {
     fn collect(inlines: &[Inline], out: &mut String) {
         for inline in inlines {
@@ -1026,7 +1041,8 @@ mod tests {
             [Image {
                 target: "asset:chart".to_string(),
                 title: String::new(),
-                alt: "alt text".to_string()
+                alt: "alt text".to_string(),
+                html: false,
             }]
         );
     }
@@ -1077,7 +1093,8 @@ mod tests {
             [Image {
                 target: "asset:p".to_string(),
                 title: String::new(),
-                alt: "a b c".to_string()
+                alt: "a b c".to_string(),
+                html: false,
             }]
         );
         // A quoted value may hold a brace or a bracket.
@@ -1135,7 +1152,8 @@ mod tests {
                 vec![Image {
                     target: "asset:i".to_string(),
                     title: String::new(),
-                    alt: "a".to_string()
+                    alt: "a".to_string(),
+                    html: false,
                 }]
             )]
         );
@@ -1318,7 +1336,8 @@ mod tests {
             [Image {
                 target: "asset:p".to_string(),
                 title: "c".to_string(),
-                alt: "a".to_string()
+                alt: "a".to_string(),
+                html: false,
             }]
         );
         // Straight after a target that is written as it is, quotes are of
@@ -1536,6 +1555,7 @@ mod tests {
                     target: "to:b".into(),
                     title: String::new(),
                     alt: "a picture".into(),
+                    html: false,
                 },
                 t("!")
             ]

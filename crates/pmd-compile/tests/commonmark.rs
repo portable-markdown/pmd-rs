@@ -348,7 +348,9 @@ fn inlines(content: &[Inline]) -> String {
                         let to = titled(target, title);
                         write!(out, "a({to})[ {}] ", inlines(content)).unwrap();
                     }
-                    Inline::Image { target, title, alt } => {
+                    Inline::Image {
+                        target, title, alt, ..
+                    } => {
                         write!(out, "img({})[ ", titled(target, title)).unwrap();
                         if !alt.is_empty() {
                             write!(out, "t{} ", quoted(alt)).unwrap();
