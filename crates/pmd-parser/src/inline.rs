@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::ast::{Attrs, Inline};
 use crate::attrs::parse_attrs_at;
 use crate::definitions::{Definitions, label_at};
@@ -5,24 +7,59 @@ use crate::entities::reference;
 use crate::html;
 use crate::unicode::{is_punctuation, is_whitespace};
 
-/// Emphasis and links nested deeper than this stay literal text.
-const MAX_DEPTH: u8 = 32;
+/// Emphasis, struck text, links and directives nest this deep, counted from
+/// the outside. What nests deeper is the text it is written with.
+const MAX_DEPTH: usize = 32;
 /// Targets with parentheses nested deeper than this are not links. The bound
 /// keeps the cost of failed target scans linear in the input.
 const MAX_PARENS: usize = 8;
 
-/// A parsed inline with its nesting depth, or a marker that may still pair up.
-enum Node<'a> {
-    Inline(Inline, u8),
-    Delim {
-        /// The mark: an asterisk, an underscore or a tilde.
-        ch: u8,
-        count: usize,
-        orig: usize,
-        can_open: bool,
-        can_close: bool,
-    },
-    Open(Opener<'a>),
+/// A piece of the content. The pieces stay in the order in which they are
+/// written, and what holds others is where it starts and where it ends.
+enum Piece<'a> {
+    /// What holds nothing: text, a code span, HTML, a line end, or a
+    /// directive with no brackets.
+    Leaf(Inline),
+    /// An open bracket and what belongs to it, as it is written. It is text
+    /// if nothing closes the bracket.
+    Open(&'a str),
+    /// The next of the runs.
+    Run,
+    /// Where a link or a directive starts, and how that is written.
+    Start(&'a str),
+    /// Where an image starts.
+    Image,
+    /// Where the last one that is open ends, and how that is written.
+    End(Closed, &'a str),
+}
+
+/// A run of asterisks, of underscores or of tildes.
+struct Run<'a> {
+    /// The run as it is written.
+    marks: &'a str,
+    can_open: bool,
+    can_close: bool,
+    /// How many of its marks have not paired up.
+    left: usize,
+    /// The pairs that end at it, the innermost first.
+    ends: Range<usize>,
+    /// The outermost of the pairs that start at it.
+    starts: Option<usize>,
+}
+
+impl Run<'_> {
+    fn mark(&self) -> u8 {
+        self.marks.as_bytes()[0]
+    }
+}
+
+/// Marks of one run that open emphasis or struck text, and as many of another
+/// that close it.
+struct Pair {
+    /// How many marks each of the two runs gave.
+    marks: usize,
+    /// The next pair that starts at the same run, inside this one.
+    inside: Option<usize>,
 }
 
 /// What an open bracket would start if it is closed.
@@ -34,29 +71,17 @@ enum Opener<'a> {
     Directive(&'a str),
 }
 
-impl Opener<'_> {
-    /// The opener as the text it is when nothing closes it.
-    fn literal(self) -> String {
-        match self {
-            Opener::Link => "[".to_string(),
-            Opener::Image => "![".to_string(),
-            Opener::Directive(name) => format!(":{name}["),
-        }
-    }
-}
-
 /// A bracket that is still open.
-struct Bracket {
-    /// Its index among the nodes.
-    node: usize,
+struct Bracket<'a> {
+    opener: Opener<'a>,
+    /// The index of its piece.
+    piece: usize,
     /// Where the text after it starts.
     from: usize,
     /// Whether a bracket was opened after it.
     holds: bool,
-    /// How deep the nesting of what has come after it is. It is kept here,
-    /// and not counted when the bracket closes, so that many brackets that
-    /// close one after another are read in linear time.
-    deepest: u8,
+    /// How many runs were waiting when it was opened.
+    waiting: usize,
 }
 
 /// What a closing bracket completed, apart from its content. A link and an
@@ -67,35 +92,131 @@ enum Closed {
     Directive(String, Attrs),
 }
 
+/// What has been read.
+#[derive(Default)]
+struct Read<'a> {
+    pieces: Vec<Piece<'a>>,
+    /// The text after the last piece.
+    text: String,
+    runs: Vec<Run<'a>>,
+    /// The runs that wait for the end of the brackets they are in, to pair up
+    /// there: their indexes.
+    waiting: Vec<usize>,
+    pairs: Vec<Pair>,
+    /// The brackets that are still open.
+    brackets: Vec<Bracket<'a>>,
+}
+
+impl<'a> Read<'a> {
+    fn push(&mut self, piece: Piece<'a>) {
+        if !self.text.is_empty() {
+            let text = Inline::Text(std::mem::take(&mut self.text));
+            self.pieces.push(Piece::Leaf(text));
+        }
+        self.pieces.push(piece);
+    }
+
+    /// Opens a bracket that is written as `src[at..from]`.
+    fn open(&mut self, opener: Opener<'a>, src: &'a str, at: usize, from: usize) {
+        self.push(Piece::Open(&src[at..from]));
+        if let Some(last) = self.brackets.last_mut() {
+            last.holds = true;
+        }
+        self.brackets.push(Bracket {
+            opener,
+            piece: self.pieces.len() - 1,
+            from,
+            holds: false,
+            waiting: self.waiting.len(),
+        });
+    }
+
+    /// Makes `closed` of the bracket and of what has come after it. `written`
+    /// is how its end is written.
+    fn close(&mut self, bracket: &Bracket<'a>, closed: Closed, written: &'a str) {
+        self.pair_up(bracket.waiting);
+        if let Piece::Open(start) = self.pieces[bracket.piece] {
+            self.pieces[bracket.piece] = match closed {
+                Closed::Image(..) => Piece::Image,
+                _ => Piece::Start(start),
+            };
+        }
+        self.push(Piece::End(closed, written));
+    }
+
+    /// Pairs up the runs that are waiting, from the one at `from` on: runs of
+    /// `*` and of `_` into emphasis and strong emphasis, following
+    /// CommonMark's delimiter algorithm. Runs of `~` pair up into struck text
+    /// the same way, a run with the nearest run before it that has as many
+    /// tildes.
+    fn pair_up(&mut self, from: usize) {
+        // The runs that can still open something, and for each kind of closer
+        // how many of these, from the first, are known not to match it.
+        let mut openers: Vec<usize> = Vec::new();
+        let mut floor = [[[0usize; 3]; 2]; 3];
+        for at in self.waiting.drain(from..) {
+            let (before, rest) = self.runs.split_at_mut(at);
+            let run = &mut rest[0];
+            let (mark, len) = (run.mark(), run.marks.len());
+            let of_mark = match mark {
+                b'*' => 0,
+                b'_' => 1,
+                _ => 2,
+            };
+            let first = self.pairs.len();
+            while run.can_close && run.left > 0 {
+                let kind = &mut floor[of_mark][usize::from(run.can_open)][len % 3];
+                let matches = |opener: &Run<'_>| {
+                    // CommonMark's "rule of three" for runs that can both open and close.
+                    let three = (opener.can_close || run.can_open)
+                        && (opener.marks.len() + len).is_multiple_of(3)
+                        && !len.is_multiple_of(3);
+                    // Tildes pair with as many tildes.
+                    let fits = match mark {
+                        b'~' => opener.left == run.left,
+                        _ => !three,
+                    };
+                    opener.mark() == mark && fits
+                };
+                let found = openers[*kind..]
+                    .iter()
+                    .rposition(|&opener| matches(&before[opener]));
+                let Some(k) = found.map(|k| k + *kind) else {
+                    *kind = openers.len();
+                    break;
+                };
+                let opener = &mut before[openers[k]];
+                let marks = match mark {
+                    b'~' => run.left,
+                    _ => run.left.min(opener.left).min(2),
+                };
+                let inside = opener.starts.replace(self.pairs.len());
+                self.pairs.push(Pair { marks, inside });
+                opener.left -= marks;
+                run.left -= marks;
+                // What is between the two opens nothing any more.
+                openers.truncate(k + usize::from(opener.left > 0));
+                for f in floor.iter_mut().flatten().flatten() {
+                    *f = (*f).min(openers.len());
+                }
+            }
+            run.ends = first..self.pairs.len();
+            if run.can_open && run.left > 0 {
+                openers.push(at);
+            }
+        }
+    }
+}
+
 /// Reads the content of a paragraph, a heading or a cell. `named` is the
 /// definitions of the body, which a link or an image by reference names.
 pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
     let b = src.as_bytes();
-    let mut nodes: Vec<Node<'_>> = Vec::new();
-    // The brackets that are still open.
-    let mut brackets: Vec<Bracket> = Vec::new();
-    let opens = |brackets: &mut Vec<Bracket>, node: usize, from: usize| {
-        if let Some(last) = brackets.last_mut() {
-            last.holds = true;
-        }
-        brackets.push(Bracket {
-            node,
-            from,
-            holds: false,
-            deepest: 0,
-        });
-    };
-    // Something nested `level` deep has come, in the innermost open bracket.
-    let deepen = |brackets: &mut Vec<Bracket>, level: u8| {
-        if let Some(last) = brackets.last_mut() {
-            last.deepest = last.deepest.max(level);
-        }
-    };
+    let mut read = Read::default();
     // A link holds no link: once a link has come, the brackets of links that
-    // were open around it close nothing. They are the lowest of `brackets`,
+    // were open around it close nothing. They are the lowest of the brackets,
     // this many.
     let mut around = 0;
-    let mut text = String::new();
     // no_closer[n]: no run of exactly n backticks remains ahead.
     let mut no_closer: Vec<bool> = Vec::new();
     // The ends of HTML that are not ahead, looked for once.
@@ -107,16 +228,15 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
             b'\\' => match b.get(pos + 1) {
                 Some(b'\n') => {
                     // What is before the backslash is text, spaces too.
-                    flush(&mut nodes, &mut text);
-                    nodes.push(Node::Inline(Inline::HardBreak, 0));
+                    read.push(Piece::Leaf(Inline::HardBreak));
                     pos = skip_spaces(b, pos + 2);
                 }
                 Some(c) if c.is_ascii_punctuation() => {
-                    text.push(*c as char);
+                    read.text.push(*c as char);
                     pos += 2;
                 }
                 _ => {
-                    text.push('\\');
+                    read.text.push('\\');
                     pos += 1;
                 }
             },
@@ -127,7 +247,10 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                 } else {
                     Inline::SoftBreak
                 };
-                push_break(&mut nodes, &mut text, br);
+                // The spaces and tabs before it are not text.
+                let kept = read.text.trim_end_matches([' ', '\t']).len();
+                read.text.truncate(kept);
+                read.push(Piece::Leaf(br));
                 pos = skip_spaces(b, pos + 1);
             }
             b'`' => {
@@ -135,47 +258,45 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                 let start = pos + n;
                 match find_code_close(b, start, n, &mut no_closer) {
                     Some(close) => {
-                        flush(&mut nodes, &mut text);
-                        nodes.push(Node::Inline(Inline::Code(code_text(&src[start..close])), 0));
+                        let code = Inline::Code(code_text(&src[start..close]));
+                        read.push(Piece::Leaf(code));
                         pos = close + n;
                     }
                     None => {
-                        text.push_str(&src[pos..start]);
+                        read.text.push_str(&src[pos..start]);
                         pos = start;
                     }
                 }
             }
             ch @ (b'*' | b'_' | b'~') => {
                 let n = run(b, pos, ch);
+                let marks = &src[pos..pos + n];
                 let before = src[..pos].chars().next_back();
                 let after = src[pos + n..].chars().next();
                 let (can_open, can_close) = flanking(char::from(ch), before, after);
                 // One tilde or two strike text, and a longer run is text.
-                let marks = ch != b'~' || n <= 2;
-                if marks && (can_open || can_close) {
-                    flush(&mut nodes, &mut text);
-                    nodes.push(Node::Delim {
-                        ch,
-                        count: n,
-                        orig: n,
+                if (ch != b'~' || n <= 2) && (can_open || can_close) {
+                    read.push(Piece::Run);
+                    read.waiting.push(read.runs.len());
+                    read.runs.push(Run {
+                        marks,
                         can_open,
                         can_close,
+                        left: n,
+                        ends: 0..0,
+                        starts: None,
                     });
                 } else {
-                    text.push_str(&src[pos..pos + n]);
+                    read.text.push_str(marks);
                 }
                 pos += n;
             }
             b'!' if b.get(pos + 1) == Some(&b'[') => {
-                flush(&mut nodes, &mut text);
-                opens(&mut brackets, nodes.len(), pos + 2);
-                nodes.push(Node::Open(Opener::Image));
+                read.open(Opener::Image, src, pos, pos + 2);
                 pos += 2;
             }
             b'[' => {
-                flush(&mut nodes, &mut text);
-                opens(&mut brackets, nodes.len(), pos + 1);
-                nodes.push(Node::Open(Opener::Link));
+                read.open(Opener::Link, src, pos, pos + 1);
                 pos += 1;
             }
             b':' => {
@@ -191,102 +312,55 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                     _ => None,
                 };
                 if let Some((attrs, len)) = leaf {
-                    flush(&mut nodes, &mut text);
-                    let directive = Inline::Directive {
+                    read.push(Piece::Leaf(Inline::Directive {
                         name: name.to_string(),
                         attrs,
                         content: Vec::new(),
-                    };
-                    nodes.push(Node::Inline(directive, 0));
+                    }));
                     pos = after + len;
                 } else if !name.is_empty() && b.get(after) == Some(&b'[') {
-                    flush(&mut nodes, &mut text);
-                    opens(&mut brackets, nodes.len(), after + 1);
-                    nodes.push(Node::Open(Opener::Directive(name)));
+                    read.open(Opener::Directive(name), src, pos, after + 1);
                     pos = after + 1;
                 } else {
-                    text.push(':');
+                    read.text.push(':');
                     pos += 1;
                 }
             }
             b']' => {
-                let Some(Bracket {
-                    node: open,
-                    from,
-                    holds,
-                    deepest,
-                }) = brackets.pop()
-                else {
-                    text.push(']');
+                let Some(bracket) = read.brackets.pop() else {
+                    read.text.push(']');
                     pos += 1;
                     continue;
                 };
-                let active =
-                    brackets.len() >= around || !matches!(nodes[open], Node::Open(Opener::Link));
-                around = around.min(brackets.len());
-                let opener = match nodes[open] {
-                    Node::Open(opener) => opener,
-                    _ => Opener::Link,
+                let active = read.brackets.len() >= around;
+                around = around.min(read.brackets.len());
+                // With no target after it, a link or an image can name a
+                // definition.
+                let to = || {
+                    destination(src, pos + 1)
+                        .or_else(|| reference_at(src, (bracket.from, pos), bracket.holds, named))
                 };
-                let closed = if !active || deepest >= MAX_DEPTH {
-                    None
-                } else {
-                    match opener {
-                        // With no target after it, it can name a definition.
-                        Opener::Link => {
-                            let found = destination(src, pos + 1)
-                                .or_else(|| reference_at(src, (from, pos), holds, named));
-                            found.map(|(to, title, end)| (Closed::Link(to, title), end))
-                        }
-                        Opener::Image => {
-                            let found = destination(src, pos + 1)
-                                .or_else(|| reference_at(src, (from, pos), holds, named));
-                            found.map(|(to, title, end)| (Closed::Image(to, title), end))
-                        }
-                        // Its attribute block is optional.
-                        Opener::Directive(name) => {
-                            let (attrs, len) = parse_attrs_at(&src[pos + 1..]).unwrap_or_default();
-                            Some((Closed::Directive(name.to_string(), attrs), pos + 1 + len))
-                        }
+                let closed = match bracket.opener {
+                    Opener::Link if !active => None,
+                    Opener::Link => to().map(|(to, title, end)| (Closed::Link(to, title), end)),
+                    Opener::Image => to().map(|(to, title, end)| (Closed::Image(to, title), end)),
+                    // Its attribute block is optional.
+                    Opener::Directive(name) => {
+                        let (attrs, len) = parse_attrs_at(&src[pos + 1..]).unwrap_or_default();
+                        Some((Closed::Directive(name.to_string(), attrs), pos + 1 + len))
                     }
                 };
                 match closed {
                     Some((closed, end)) => {
-                        flush(&mut nodes, &mut text);
-                        let inner: Vec<Node<'_>> = nodes.drain(open + 1..).collect();
-                        let level = deepest + 1;
-                        nodes.pop();
-                        let content = resolve_emphasis(inner);
-                        let inline = match closed {
-                            Closed::Link(target, title) => {
-                                around = brackets.len();
-                                Inline::Link {
-                                    target,
-                                    title,
-                                    content,
-                                }
-                            }
-                            Closed::Image(target, title) => Inline::Image {
-                                target,
-                                title,
-                                alt: plain_text(&content),
-                                html: holds_html(&content),
-                            },
-                            Closed::Directive(name, attrs) => Inline::Directive {
-                                name,
-                                attrs,
-                                content,
-                            },
-                        };
-                        nodes.push(Node::Inline(inline, level));
-                        deepen(&mut brackets, level);
+                        if matches!(closed, Closed::Link(..)) {
+                            around = read.brackets.len();
+                        }
+                        read.close(&bracket, closed, &src[pos..end]);
                         pos = end;
                     }
+                    // What it held is now in the bracket around it.
                     None => {
-                        // What it held is now in the bracket around it.
-                        nodes[open] = Node::Inline(Inline::Text(opener.literal()), 0);
-                        deepen(&mut brackets, deepest);
-                        text.push(']');
+                        read.text.push(']');
                         pos += 1;
                     }
                 }
@@ -295,43 +369,37 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                 // A space that is written so is not one that the end of a
                 // line drops: it is kept apart from the text before it.
                 Some((chars, len)) if chars.ends_with([' ', '\t']) => {
-                    flush(&mut nodes, &mut text);
-                    nodes.push(Node::Inline(Inline::Text(chars), 0));
+                    read.push(Piece::Leaf(Inline::Text(chars)));
                     pos += len;
                 }
                 Some((chars, len)) => {
-                    text.push_str(&chars);
+                    read.text.push_str(&chars);
                     pos += len;
                 }
                 None => {
-                    text.push('&');
+                    read.text.push('&');
                     pos += 1;
                 }
             },
             b'<' => match address(&src[pos..]) {
                 Some((target, len)) => {
-                    flush(&mut nodes, &mut text);
-                    around = brackets.len();
-                    let content = vec![Inline::Text(src[pos + 1..pos + len - 1].to_string())];
-                    let title = String::new();
-                    let link = Inline::Link {
-                        target,
-                        title,
-                        content,
-                    };
-                    nodes.push(Node::Inline(link, 1));
-                    deepen(&mut brackets, 1);
-                    pos += len;
+                    around = read.brackets.len();
+                    let end = pos + len;
+                    let shown = Inline::Text(src[pos + 1..end - 1].to_string());
+                    read.push(Piece::Start(&src[pos..pos + 1]));
+                    read.push(Piece::Leaf(shown));
+                    let link = Closed::Link(target, String::new());
+                    read.push(Piece::End(link, &src[end - 1..end]));
+                    pos = end;
                 }
                 None => match html::inline(src, pos, &mut missing) {
                     Some(len) => {
-                        flush(&mut nodes, &mut text);
                         let html = Inline::Html(src[pos..pos + len].to_string());
-                        nodes.push(Node::Inline(html, 0));
+                        read.push(Piece::Leaf(html));
                         pos += len;
                     }
                     None => {
-                        text.push('<');
+                        read.text.push('<');
                         pos += 1;
                     }
                 },
@@ -358,13 +426,13 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                     .iter()
                     .position(special)
                     .map_or(b.len(), |i| pos + 1 + i);
-                text.push_str(&src[pos..end]);
+                read.text.push_str(&src[pos..end]);
                 pos = end;
             }
         }
     }
-    flush(&mut nodes, &mut text);
-    resolve_emphasis(nodes)
+    read.pair_up(0);
+    Tree::of(read)
 }
 
 /// An address between `<` and `>` at the start of `s`, as CommonMark's
@@ -417,27 +485,6 @@ fn skip_spaces(b: &[u8], at: usize) -> usize {
     at + b
         .get(at..)
         .map_or(0, |rest| rest.iter().take_while(|&&c| c == b' ').count())
-}
-
-fn flush(nodes: &mut Vec<Node<'_>>, text: &mut String) {
-    if !text.is_empty() {
-        nodes.push(Node::Inline(Inline::Text(std::mem::take(text)), 0));
-    }
-}
-
-/// Adds a line end, without the spaces and tabs before it.
-fn push_break(nodes: &mut Vec<Node<'_>>, text: &mut String, br: Inline) {
-    text.truncate(text.trim_end_matches([' ', '\t']).len());
-    flush(nodes, text);
-    nodes.push(Node::Inline(br, 0));
-}
-
-fn depth(nodes: &[Node<'_>]) -> u8 {
-    nodes
-        .iter()
-        .map(|n| if let Node::Inline(_, d) = n { *d } else { 0 })
-        .max()
-        .unwrap_or(0)
 }
 
 /// Finds the start of the next run of exactly `n` backticks.
@@ -659,161 +706,146 @@ pub fn flanking(mark: char, before: Option<char>, after: Option<char>) -> (bool,
     }
 }
 
-/// Pairs up runs of `*` and of `_` into emphasis and strong emphasis,
-/// following CommonMark's delimiter algorithm, and turns whatever stays
-/// unpaired into text. Runs of `~` pair up into struck text the same way,
-/// a run with the nearest run before it that has as many tildes.
-fn resolve_emphasis(nodes: Vec<Node<'_>>) -> Vec<Inline> {
-    let mut out: Vec<Node<'_>> = Vec::with_capacity(nodes.len());
-    // For each kind of closer, the height of `out` below which no opener matches it.
-    let mut floor = [[[0usize; 3]; 2]; 3];
-    let mark_of = |ch: u8| match ch {
-        b'*' => 0,
-        b'_' => 1,
-        _ => 2,
-    };
-    for node in nodes {
-        let Node::Delim {
-            ch,
-            mut count,
-            orig,
-            can_open,
-            can_close,
-        } = node
-        else {
-            out.push(node);
-            continue;
+/// The tree that the pieces make, put together from the first to the last.
+#[derive(Default)]
+struct Tree {
+    /// What is done, and in no other yet. It is at the level that started
+    /// last, and before that at the ones around it.
+    done: Vec<Inline>,
+    /// Where each level that has started begins in `done`.
+    levels: Vec<usize>,
+    /// How many emphases, struck texts, links and directives have started.
+    /// The ones after the first `MAX_DEPTH` are text, and no level.
+    depth: usize,
+    /// How many images have started. Nothing in one is a level: all that
+    /// comes is the text of the outermost one.
+    images: usize,
+    /// The text of the image, without the markup in it.
+    alt: String,
+    /// Whether there is HTML in the image.
+    html: bool,
+}
+
+impl Tree {
+    fn of(read: Read<'_>) -> Vec<Inline> {
+        let mut tree = Tree {
+            done: Vec::with_capacity(read.pieces.len() + 1),
+            ..Tree::default()
         };
-        while can_close && count > 0 {
-            let kind = &mut floor[mark_of(ch)][usize::from(can_open)][orig % 3];
-            let opener = (*kind..out.len()).rev().find_map(|k| match out[k] {
-                Node::Delim {
-                    ch: mark,
-                    count: have,
-                    orig: o,
-                    can_open: true,
-                    can_close: both,
-                } if mark == ch => {
-                    // CommonMark's "rule of three" for runs that can both open and close.
-                    let three =
-                        (both || can_open) && (o + orig) % 3 == 0 && (o % 3 != 0 || orig % 3 != 0);
-                    // Tildes pair with as many tildes.
-                    let skip = if ch == b'~' { have != count } else { three };
-                    (!skip).then_some((k, have))
+        let mut runs = read.runs.into_iter();
+        for piece in read.pieces {
+            match piece {
+                Piece::Leaf(inline) => tree.add(inline),
+                Piece::Open(written) => tree.text(written),
+                Piece::Run => {
+                    let Some(run) = runs.next() else { continue };
+                    for pair in &read.pairs[run.ends.clone()] {
+                        tree.end(&run.marks[..pair.marks], |content| {
+                            match (run.mark(), pair.marks) {
+                                (b'~', _) => Inline::Strike(content),
+                                (_, 2) => Inline::Strong(content),
+                                _ => Inline::Emph(content),
+                            }
+                        });
+                    }
+                    tree.text(&run.marks[..run.left]);
+                    let mut starts = run.starts;
+                    while let Some(pair) = starts.map(|at| &read.pairs[at]) {
+                        tree.start(&run.marks[..pair.marks]);
+                        starts = pair.inside;
+                    }
                 }
-                _ => None,
-            });
-            let Some((k, have)) = opener else {
-                *kind = out.len();
-                break;
-            };
-            let level = depth(&out[k + 1..]) + 1;
-            if level > MAX_DEPTH {
-                // Nothing pairs around what is nested as deep as can be: a
-                // run before it opens nothing any more. So no later run looks
-                // for one there, and many runs that close one after another
-                // are read in linear time.
-                let deep =
-                    |node: &Node<'_>| matches!(node, Node::Inline(_, level) if *level >= MAX_DEPTH);
-                let wall = out.iter().rposition(deep).map_or(0, |at| at + 1);
-                for f in floor.iter_mut().flatten().flatten() {
-                    *f = (*f).max(wall);
-                }
-                break;
-            }
-            let used = match ch {
-                b'~' => count,
-                _ if count >= 2 && have >= 2 => 2,
-                _ => 1,
-            };
-            let inner = finish(out.drain(k + 1..).collect());
-            if have == used {
-                out.pop();
-            } else if let Node::Delim { count: left, .. } = &mut out[k] {
-                *left -= used;
-            }
-            let wrapped = match (ch, used) {
-                (b'~', _) => Inline::Strike(inner),
-                (_, 2) => Inline::Strong(inner),
-                _ => Inline::Emph(inner),
-            };
-            out.push(Node::Inline(wrapped, level));
-            count -= used;
-            for f in floor.iter_mut().flatten().flatten() {
-                *f = (*f).min(out.len());
+                Piece::Start(written) => tree.start(written),
+                Piece::Image => tree.images += 1,
+                Piece::End(closed, written) => match closed {
+                    Closed::Link(target, title) => tree.end(written, |content| Inline::Link {
+                        target,
+                        title,
+                        content,
+                    }),
+                    Closed::Image(target, title) => tree.end_image(target, title),
+                    Closed::Directive(name, attrs) => {
+                        tree.end(written, |content| Inline::Directive {
+                            name,
+                            attrs,
+                            content,
+                        });
+                    }
+                },
             }
         }
-        if count > 0 {
-            if can_open {
-                out.push(Node::Delim {
-                    ch,
-                    count,
-                    orig,
-                    can_open,
-                    can_close,
-                });
-            } else {
-                out.push(Node::Inline(Inline::Text(marks(ch, count)), 0));
-            }
+        if !read.text.is_empty() {
+            tree.add(Inline::Text(read.text));
         }
+        tree.done.shrink_to_fit();
+        tree.done
     }
-    finish(out)
-}
 
-/// A run of `count` marks, as the text it is.
-fn marks(ch: u8, count: usize) -> String {
-    char::from(ch).to_string().repeat(count)
-}
-
-/// Turns unpaired markers into text and merges neighbouring text.
-fn finish(nodes: Vec<Node<'_>>) -> Vec<Inline> {
-    let mut out: Vec<Inline> = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let inline = match node {
-            Node::Inline(inline, _) => inline,
-            Node::Delim { ch, count, .. } => Inline::Text(marks(ch, count)),
-            Node::Open(opener) => Inline::Text(opener.literal()),
-        };
-        match (out.last_mut(), inline) {
-            (Some(Inline::Text(prev)), Inline::Text(more)) => prev.push_str(&more),
-            (_, inline) => out.push(inline),
-        }
-    }
-    out
-}
-
-/// Whether there is HTML in what the brackets of an image hold.
-fn holds_html(inlines: &[Inline]) -> bool {
-    inlines.iter().any(|inline| match inline {
-        Inline::Html(_) | Inline::Image { html: true, .. } => true,
-        Inline::Emph(content)
-        | Inline::Strong(content)
-        | Inline::Strike(content)
-        | Inline::Link { content, .. }
-        | Inline::Directive { content, .. } => holds_html(content),
-        _ => false,
-    })
-}
-
-/// The text of what the brackets of an image hold, without the markup.
-fn plain_text(inlines: &[Inline]) -> String {
-    fn collect(inlines: &[Inline], out: &mut String) {
-        for inline in inlines {
+    fn add(&mut self, inline: Inline) {
+        if self.images > 0 {
             match inline {
-                Inline::Text(t) | Inline::Code(t) | Inline::Html(t) => out.push_str(t),
-                Inline::Emph(c)
-                | Inline::Strong(c)
-                | Inline::Strike(c)
-                | Inline::Link { content: c, .. }
-                | Inline::Directive { content: c, .. } => collect(c, out),
-                Inline::Image { alt, .. } => out.push_str(alt),
-                Inline::SoftBreak | Inline::HardBreak => out.push(' '),
+                Inline::Text(text) | Inline::Code(text) => self.alt.push_str(&text),
+                Inline::Html(text) => {
+                    self.alt.push_str(&text);
+                    self.html = true;
+                }
+                Inline::SoftBreak | Inline::HardBreak => self.alt.push(' '),
+                // A directive with no brackets has no text.
+                _ => {}
+            }
+            return;
+        }
+        // Text goes to the text before it.
+        if let Inline::Text(more) = &inline {
+            let from = self.levels.last().copied().unwrap_or(0);
+            if let Some(Inline::Text(before)) = self.done[from..].last_mut() {
+                before.push_str(more);
+                return;
             }
         }
+        self.done.push(inline);
     }
-    let mut out = String::new();
-    collect(inlines, &mut out);
-    out
+
+    fn text(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.add(Inline::Text(text.to_string()));
+        }
+    }
+
+    /// Starts something that counts for the depth, and that is written so.
+    fn start(&mut self, written: &str) {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.text(written);
+        } else if self.images == 0 {
+            self.levels.push(self.done.len());
+        }
+    }
+
+    /// Ends what started last. `make` makes it of its content.
+    fn end(&mut self, written: &str, make: impl FnOnce(Vec<Inline>) -> Inline) {
+        if self.depth > MAX_DEPTH {
+            self.text(written);
+        } else if self.images == 0 {
+            let from = self.levels.pop().unwrap_or(0);
+            let content = self.done.drain(from..).collect();
+            self.add(make(content));
+        }
+        self.depth -= 1;
+    }
+
+    fn end_image(&mut self, target: String, title: String) {
+        self.images -= 1;
+        if self.images == 0 {
+            let image = Inline::Image {
+                target,
+                title,
+                alt: std::mem::take(&mut self.alt),
+                html: std::mem::take(&mut self.html),
+            };
+            self.add(image);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1407,25 +1439,77 @@ mod tests {
     }
 
     #[test]
-    fn deep_nesting_stays_flat() {
-        // A link holds no link, so the links are each in a directive.
-        let deep = format!("{}x{}", ":a[[".repeat(100), "](#a)]".repeat(100));
-        fn height(inlines: &[Inline]) -> usize {
-            inlines
-                .iter()
-                .map(|i| match i {
-                    Link { content, .. }
-                    | Directive { content, .. }
-                    | Emph(content)
-                    | Strong(content) => 1 + height(content),
-                    _ => 0,
-                })
-                .max()
-                .unwrap_or(0)
+    fn what_nests_too_deep_is_the_text_it_is_written_with() {
+        let within = |n: usize, text: &str| format!("{}{text}{}", ":a[".repeat(n), "]".repeat(n));
+        // How many of these directives there are, and what the innermost holds.
+        let innermost = |mut inlines: Vec<Inline>| {
+            let mut depth = 0;
+            while let [Directive { name, content, .. }] = &inlines[..]
+                && name == "a"
+            {
+                (depth, inlines) = (depth + 1, content.clone());
+            }
+            (depth, inlines)
+        };
+        let read = |n, text| innermost(parse_inlines(&within(n, text)));
+        let image = |alt: &str| Image {
+            target: "c".to_string(),
+            title: String::new(),
+            alt: alt.to_string(),
+            html: false,
+        };
+        // It is counted from the outside.
+        assert_eq!(read(32, "b"), (32, vec![t("b")]));
+        assert_eq!(read(33, "b"), (32, vec![t(":a[b]")]));
+        assert_eq!(read(34, "b"), (32, vec![t(":a[:a[b]]")]));
+        let mut around = parse_inlines(&format!("*{}*", within(32, "b")));
+        let Some(Emph(content)) = around.pop() else {
+            panic!("{around:?}");
+        };
+        assert_eq!(innermost(content), (31, vec![t(":a[b]")]));
+        // Whatever it is, its text is as it is written.
+        for text in [
+            "[b](c)",
+            r#"[b](<c \> d> "&lt;\"")"#,
+            "[b](c`d) ` e",
+            "<b:c>",
+            "<b@c.d>",
+            ":b[]",
+            r#":b[c]{#d .e f="\""}"#,
+            "*b* __c__ ~d~ ~~e~~",
+            "*b [c](d) :e[f]*",
+        ] {
+            assert_eq!(read(32, text), (32, vec![t(text)]), "{text}");
         }
-        assert_eq!(height(&parse_inlines(&deep)), usize::from(MAX_DEPTH));
-        let deep = format!("{}x{}", ":a[".repeat(100), "]".repeat(100));
-        assert_eq!(height(&parse_inlines(&deep)), usize::from(MAX_DEPTH));
+        assert_eq!(
+            read(31, "***b*** [c [d](e)](f)"),
+            (
+                31,
+                vec![
+                    Emph(vec![t("**b**")]),
+                    t(" [c "),
+                    link("e", vec![t("d")]),
+                    t("](f)")
+                ]
+            )
+        );
+        // Images do not count, and what is in them does.
+        assert_eq!(read(32, "![b](c)"), (32, vec![image("b")]));
+        assert_eq!(
+            read(33, "![b](c)"),
+            (32, vec![t(":a["), image("b"), t("]")])
+        );
+        assert_eq!(
+            read(32, "![b ![*d* `e`](f)](c)"),
+            (32, vec![image("b *d* e")])
+        );
+        assert_eq!(
+            parse_inlines(&format!("![{}](c)", within(33, "b"))),
+            [image(":a[b]")]
+        );
+        // Neither does a directive with no brackets.
+        let leaf = directive("b", "{.c}", vec![]);
+        assert_eq!(read(32, ":b{.c}"), (32, vec![leaf]));
     }
 
     #[test]
@@ -1448,6 +1532,9 @@ mod tests {
             ("[*a ", "*]"),
             ("*[a", "]*"),
             ("*a ", "]"),
+            ("![*a ", "*](b:c)"),
+            ("![a :b[", "]{.c}](d:e)"),
+            (":a[_b ", "_]{.c}"),
         ] {
             let nest = |n| format!("{}{}", open.repeat(n), close.repeat(n));
             in_line_with_length(12_500, nest, parse_inlines);
