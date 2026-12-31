@@ -15,6 +15,16 @@ const MAX_DEPTH: usize = 32;
 struct Line<'a> {
     no: usize,
     text: &'a str,
+    /// Whether it lacks the marks of a quote or a list item that holds it, as
+    /// a line that goes on with a paragraph can. No row of a table does.
+    unmarked: bool,
+}
+
+impl<'a> Line<'a> {
+    fn new(no: usize, text: &'a str) -> Self {
+        let unmarked = false;
+        Line { no, text, unmarked }
+    }
 }
 
 /// What is left of a line after the marks of the blocks that hold it.
@@ -207,10 +217,7 @@ fn read(
     };
     if !content.is_empty() {
         for (i, text) in content.split('\n').enumerate() {
-            reader.line(Line {
-                no: first_line + i,
-                text,
-            })?;
+            reader.line(first_line + i, text)?;
         }
     }
     reader.close_to(1)?;
@@ -221,7 +228,7 @@ fn read(
 
 impl<'a> Reader<'a> {
     /// Reads one line.
-    fn line(&mut self, Line { no, text }: Line<'a>) -> Result<(), Error> {
+    fn line(&mut self, no: usize, text: &'a str) -> Result<(), Error> {
         // The open blocks that the line goes on, the body among them, and
         // what is left of the line after their marks.
         let mut rest = Rest {
@@ -266,7 +273,8 @@ impl<'a> Reader<'a> {
             if let Leaf::Paragraph(lines) = &mut self.leaf
                 && let Some(text) = goes_on(rest)
             {
-                lines.push(Line { no, text });
+                let unmarked = true;
+                lines.push(Line { no, text, unmarked });
                 return Ok(());
             }
             self.close_to(held)?;
@@ -342,7 +350,7 @@ impl<'a> Reader<'a> {
             if indent < 4
                 && (text.starts_with('|') || matches!(start_of(text, false), Start::Paragraph))
             {
-                rows.push(Line { no, text });
+                rows.push(Line::new(no, text));
                 return Ok(());
             }
             self.close_leaf()?;
@@ -363,7 +371,7 @@ impl<'a> Reader<'a> {
                 // With four, the line is text of the paragraph that is
                 // open, and with none open it starts a code block.
                 if in_paragraph {
-                    self.text(Line { no, text: t });
+                    self.text(Line::new(no, t));
                 } else {
                     self.leaf = Leaf::Indented(no, vec![indented(rest)]);
                 }
@@ -504,13 +512,13 @@ impl<'a> Reader<'a> {
                         }
                         if !text.is_empty() {
                             self.boxed = true;
-                            self.text(Line { no, text });
+                            self.text(Line::new(no, text));
                         }
                     } else if !is_blank(rest.text) {
                         continue;
                     }
                 }
-                Start::Paragraph => self.text(Line { no, text: t }),
+                Start::Paragraph => self.text(Line::new(no, t)),
             }
             return Ok(());
         }
@@ -536,8 +544,9 @@ impl<'a> Reader<'a> {
         // The line straight above it is a header row if it has a pipe and
         // the delimiter row's number of cells.
         let columns = columns.len();
-        let header = split_row(lines[lines.len() - 2].text);
-        if !header.pipes || header.cells.len() != columns {
+        let last = lines[lines.len() - 2];
+        let header = split_row(last.text);
+        if last.unmarked || !header.pipes || header.cells.len() != columns {
             return;
         }
         // So are the rows straight above that one that have a pipe at both
@@ -546,7 +555,7 @@ impl<'a> Reader<'a> {
         // paragraph.
         let mut above = 1;
         for line in lines.iter().rev().skip(2) {
-            if !line.text.starts_with('|') {
+            if line.unmarked || !line.text.starts_with('|') {
                 break;
             }
             let row = split_row(line.text);
@@ -2412,6 +2421,48 @@ mod tests {
             kinds("| a |\n| b |\n")[0],
             BlockKind::Paragraph(_)
         ));
+    }
+
+    #[test]
+    fn no_row_of_a_table_lacks_the_marks_of_what_holds_it() {
+        // The line goes on with the paragraph, and is a line of text.
+        let text = |lines: &[&str]| {
+            let mut content = Vec::new();
+            for line in lines {
+                content.extend([Inline::SoftBreak, t(line)]);
+            }
+            content.remove(0);
+            BlockKind::Paragraph(content)
+        };
+        let quote = |children: Vec<Block>| [BlockKind::Quote(children)];
+        assert_eq!(
+            kinds("> a\n| b |\n> |---|"),
+            quote(vec![block(1, text(&["a", "| b |", "|---|"]))])
+        );
+        assert_eq!(
+            kinds("> a\n> | b |\n|---|"),
+            quote(vec![block(1, text(&["a", "| b |", "|---|"]))])
+        );
+        // Nor is it a header row above the one that has the marks.
+        let blocks = kinds("> a\n| b |\n> | c |\n> |---|");
+        let [BlockKind::Quote(children)] = blocks.as_slice() else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(children[0], block(1, text(&["a", "| b |"])));
+        assert!(
+            matches!(&children[1], Block { line: 3, kind: BlockKind::Table { head, .. } }
+            if head.len() == 1 && head[0].cells[0].content == [t("c")])
+        );
+        // In a list item the marks are the spaces that start the line.
+        let item = |src| match kinds(src).as_slice() {
+            [BlockKind::List { items, .. }] => items[0].clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            item("- a\n| b |\n  |---|"),
+            [block(1, text(&["a", "| b |", "|---|"]))]
+        );
+        assert_eq!(item("- a\n  | b |\n  |---|").len(), 2);
     }
 
     #[test]
