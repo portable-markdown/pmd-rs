@@ -84,12 +84,20 @@ struct Bracket<'a> {
     waiting: usize,
 }
 
-/// What a closing bracket completed, apart from its content. A link and an
-/// image have a target and a title.
+/// What a closing bracket completed, apart from its content.
 enum Closed {
-    Link(String, String),
-    Image(String, String),
+    Link(Goal),
+    Image(Goal),
     Directive(String, Attrs),
+}
+
+/// Where a link or an image goes.
+#[derive(Default)]
+struct Goal {
+    target: String,
+    title: String,
+    /// The definition that these are from, if it names one.
+    definition: Option<usize>,
 }
 
 /// What has been read.
@@ -342,8 +350,8 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                 };
                 let closed = match bracket.opener {
                     Opener::Link if !active => None,
-                    Opener::Link => to().map(|(to, title, end)| (Closed::Link(to, title), end)),
-                    Opener::Image => to().map(|(to, title, end)| (Closed::Image(to, title), end)),
+                    Opener::Link => to().map(|(goal, end)| (Closed::Link(goal), end)),
+                    Opener::Image => to().map(|(goal, end)| (Closed::Image(goal), end)),
                     // Its attribute block is optional.
                     Opener::Directive(name) => {
                         let (attrs, len) = parse_attrs_at(&src[pos + 1..]).unwrap_or_default();
@@ -388,7 +396,10 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                     let shown = Inline::Text(src[pos + 1..end - 1].to_string());
                     read.push(Piece::Start(&src[pos..pos + 1]));
                     read.push(Piece::Leaf(shown));
-                    let link = Closed::Link(target, String::new());
+                    let link = Closed::Link(Goal {
+                        target,
+                        ..Goal::default()
+                    });
                     read.push(Piece::End(link, &src[end - 1..end]));
                     pos = end;
                 }
@@ -432,7 +443,7 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
         }
     }
     read.pair_up(0);
-    Tree::of(read)
+    Tree::of(read, named)
 }
 
 /// An address between `<` and `>` at the start of `s`, as CommonMark's
@@ -521,28 +532,33 @@ fn code_text(raw: &str) -> String {
 }
 
 /// The target of a link or of an image and its title, in the parentheses
-/// that start at `at`: the target, the title, which is empty if there is
-/// none, and where the text goes on after the parentheses. The target is
-/// written as it is or between `<` and `>`, and spaces, tabs and one line
-/// end may stand before it and after it. The title comes after them, between
-/// double quotes, single quotes or parentheses.
-fn destination(src: &str, at: usize) -> Option<(String, String, usize)> {
+/// that start at `at`, and where the text goes on after the parentheses. The
+/// title is empty if there is none. The target is written as it is or between
+/// `<` and `>`, and spaces, tabs and one line end may stand before it and
+/// after it. The title comes after them, between double quotes, single quotes
+/// or parentheses.
+fn destination(src: &str, at: usize) -> Option<(Goal, usize)> {
     let b = src.as_bytes();
     if b.get(at) != Some(&b'(') {
         return None;
     }
     let (target, i) = target_at(src, skip_blank(b, at + 1))?;
+    let mut goal = Goal {
+        target,
+        ..Goal::default()
+    };
     let after = skip_blank(b, i);
     if b.get(after) == Some(&b')') {
-        return Some((target, String::new(), after + 1));
+        return Some((goal, after + 1));
     }
     // Something stands between the target and the title.
     if after == i {
         return None;
     }
     let (title, i) = title_at(src, after)?;
+    goal.title = title;
     let i = skip_blank(b, i);
-    (b.get(i) == Some(&b')')).then_some((target, title, i + 1))
+    (b.get(i) == Some(&b')')).then_some((goal, i + 1))
 }
 
 /// The target and the title of the definition that a link or an image
@@ -555,7 +571,7 @@ fn reference_at(
     text: (usize, usize),
     holds: bool,
     named: &Definitions,
-) -> Option<(String, String, usize)> {
+) -> Option<(Goal, usize)> {
     if named.is_empty() {
         return None;
     }
@@ -569,8 +585,13 @@ fn reference_at(
     } else {
         (&src[text.0..text.1], after)
     };
-    let (target, title) = named.get(label)?;
-    Some((target.to_string(), title.to_string(), end))
+    let (at, target, title) = named.get(label)?;
+    let goal = Goal {
+        target: target.to_string(),
+        title: title.to_string(),
+        definition: Some(at),
+    };
+    Some((goal, end))
 }
 
 /// An escape or a character by name or number, or else the character at
@@ -727,7 +748,8 @@ struct Tree {
 }
 
 impl Tree {
-    fn of(read: Read<'_>) -> Vec<Inline> {
+    /// Marks the definitions that a link or an image of the tree names.
+    fn of(read: Read<'_>, named: &Definitions) -> Vec<Inline> {
         let mut tree = Tree {
             done: Vec::with_capacity(read.pieces.len() + 1),
             ..Tree::default()
@@ -758,12 +780,21 @@ impl Tree {
                 Piece::Start(written) => tree.start(written),
                 Piece::Image => tree.images += 1,
                 Piece::End(closed, written) => match closed {
-                    Closed::Link(target, title) => tree.end(written, |content| Inline::Link {
-                        target,
-                        title,
-                        content,
-                    }),
-                    Closed::Image(target, title) => tree.end_image(target, title),
+                    Closed::Link(goal) => {
+                        // One that nests too deep is text, and names nothing.
+                        if tree.depth <= MAX_DEPTH {
+                            named.mark(goal.definition);
+                        }
+                        tree.end(written, |content| Inline::Link {
+                            target: goal.target,
+                            title: goal.title,
+                            content,
+                        });
+                    }
+                    Closed::Image(goal) => {
+                        named.mark(goal.definition);
+                        tree.end_image(goal.target, goal.title);
+                    }
                     Closed::Directive(name, attrs) => {
                         tree.end(written, |content| Inline::Directive {
                             name,
@@ -1654,6 +1685,24 @@ mod tests {
         let mut named = Definitions::default();
         assert_eq!(named.leading(definitions, 1), definitions.len());
         super::parse_inlines(src, &named)
+    }
+
+    #[test]
+    fn a_link_that_is_text_names_no_definition() {
+        let used = |src: &str| {
+            let mut named = Definitions::default();
+            named.leading("[a]: to:a", 1);
+            super::parse_inlines(src, &named);
+            named.into_list()[0].used
+        };
+        let within = |n: usize, text: &str| format!("{}{text}{}", ":b[".repeat(n), "]".repeat(n));
+        assert!(!used("[b]"));
+        for link in ["[a]", "[a][]", "[b][a]", "![[a]](to:b)"] {
+            assert!(used(&within(31, link)), "{link}");
+            assert!(!used(&within(32, link)), "{link}");
+        }
+        // An image is one at any depth.
+        assert!(used(&within(40, "![a]")));
     }
 
     #[test]

@@ -29,17 +29,23 @@ impl Definitions {
         self.list.is_empty()
     }
 
-    /// The target and the title that a label names, with the label as it is
-    /// written between its brackets. The definition is from then on one that
-    /// a link or an image names.
-    pub(crate) fn get(&self, label: &str) -> Option<(&str, &str)> {
+    /// The definition that a label names, with the label as it is written
+    /// between its brackets: its place in the list, its target and its title.
+    pub(crate) fn get(&self, label: &str) -> Option<(usize, &str, &str)> {
         if label.len() > 4 * MAX_LABEL {
             return None;
         }
         let &at = self.first.get(&normalized(label))?;
-        self.named[at].set(true);
         let found = &self.list[at];
-        Some((&found.target, &found.title))
+        Some((at, &found.target, &found.title))
+    }
+
+    /// Says that a link or an image names the definition at this place of the
+    /// list, if it names one.
+    pub(crate) fn mark(&self, at: Option<usize>) {
+        if let Some(at) = at {
+            self.named[at].set(true);
+        }
     }
 
     /// The definitions that `text` starts with, where `text` is the lines of
@@ -251,7 +257,7 @@ mod tests {
         let mut definitions = Definitions::default();
         let text = "[Ab  c]: one\n[AB C]: two\n[ẞ]: three\n";
         assert_eq!(definitions.leading(text, 1), text.len());
-        let target = |label: &str| definitions.get(label).map(|(target, _)| target);
+        let target = |label: &str| definitions.get(label).map(|(_, target, _)| target);
         assert_eq!(target("ab c"), Some("one"));
         assert_eq!(target(" aB\n\tC "), Some("one"));
         assert_eq!(target("SS"), Some("three"));
@@ -262,8 +268,8 @@ mod tests {
         // The i without a dot is a letter of its own.
         let mut dotless = Definitions::default();
         dotless.leading("[ı]: one\n[I]: two", 1);
-        assert_eq!(dotless.get("ı").map(|found| found.0), Some("one"));
-        assert_eq!(dotless.get("i").map(|found| found.0), Some("two"));
+        assert_eq!(dotless.get("ı").map(|found| found.1), Some("one"));
+        assert_eq!(dotless.get("i").map(|found| found.1), Some("two"));
     }
 
     #[test]
@@ -271,8 +277,9 @@ mod tests {
         let mut definitions = Definitions::default();
         let text = "[a]: one\n[b]:\n  two\n  'title'\n[A]: three\n[c]: four\ntext";
         assert_eq!(definitions.leading(text, 7), text.len() - 4);
-        assert!(definitions.get("B").is_some());
-        assert!(definitions.get("d").is_none());
+        let place = |label: &str| definitions.get(label).map(|found| found.0);
+        definitions.mark(place("B"));
+        definitions.mark(place("d"));
         let list = definitions.into_list();
         let seen: Vec<_> = list
             .iter()
