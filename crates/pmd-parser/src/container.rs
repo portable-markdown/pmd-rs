@@ -9,11 +9,25 @@ const SUPPORTED: &str = "0.1";
 /// What a value is trimmed of: a space and a tab, and no other white space.
 const BLANKS: [char; 2] = [' ', '\t'];
 const ORDER: &str = "meta, body, style, asset…, layout, form, comments, signature, end";
+/// The names of the sections, in that order.
+const NAMES: [&str; 9] = [
+    "meta",
+    "body",
+    "style",
+    "asset",
+    "layout",
+    "form",
+    "comments",
+    "signature",
+    "end",
+];
 
 struct Section<'a> {
     /// Line of the section's marker.
     line: usize,
     name: &'a str,
+    /// The place of the name among [`NAMES`].
+    rank: usize,
     args: &'a str,
     content: &'a str,
     /// How many lines the content is. One empty line is not the same as none.
@@ -61,6 +75,10 @@ impl<'a> Sections<'a> {
             Some((name, args)) => (name, Some(args)),
             None => (spec, None),
         };
+        let Some(rank) = NAMES.iter().position(|known| *known == name) else {
+            let message = format!("unknown section `%PMD:{name}`");
+            return Err(Error::new(line, "unknown-section", message));
+        };
         let bare = ["meta", "body", "style", "layout", "form", "comments", "end"];
         let problem = match args {
             Some(args) if bare.contains(&name) => match args.trim().is_empty() {
@@ -84,6 +102,7 @@ impl<'a> Sections<'a> {
                     Ok(Section {
                         line,
                         name,
+                        rank,
                         args,
                         content: "",
                         lines: 0,
@@ -114,6 +133,7 @@ impl<'a> Sections<'a> {
         Ok(Section {
             line,
             name,
+            rank,
             args,
             content,
             lines,
@@ -283,25 +303,11 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
         let start = sections.pos;
         let section = sections.next()?;
         let mut text = &src[start..sections.pos];
-        let rank = match section.name {
-            "meta" => 0,
-            "body" => 1,
-            "style" => 2,
-            "asset" => 3,
-            "layout" => 4,
-            "form" => 5,
-            "comments" => 6,
-            "signature" => 7,
-            "end" => return Ok(doc),
-            other => {
-                return Err(Error::new(
-                    section.line,
-                    "unknown-section",
-                    format!("unknown section `%PMD:{other}`"),
-                ));
-            }
-        };
-        if rank < last || (rank == last && rank != 3) {
+        if section.name == "end" {
+            return Ok(doc);
+        }
+        // Only an asset can come after another of its name.
+        if section.rank < last || (section.rank == last && section.name != "asset") {
             return Err(Error::new(
                 section.line,
                 "section-order",
@@ -311,15 +317,15 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
                 ),
             ));
         }
-        last = rank;
-        match rank {
-            2 => {
+        last = section.rank;
+        match section.name {
+            "style" => {
                 doc.style = Some(Raw {
                     line: section.line,
                     text: section.content,
                 })
             }
-            3 => {
+            "asset" => {
                 let asset = parse_asset(&section)?;
                 if doc.asset(asset.id).is_some() {
                     return Err(Error::new(
@@ -333,19 +339,19 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
                 }
                 doc.assets.push(asset);
             }
-            4 => {
+            "layout" => {
                 doc.layout = Some(Raw {
                     line: section.line,
                     text: section.content,
                 })
             }
-            5 => {
+            "form" => {
                 doc.form = Some(Form {
                     line: section.line,
                     entries: parse_entries(&section, "bad-form")?,
                 })
             }
-            6 => {
+            "comments" => {
                 let (blocks, definitions) = block::parse_body(section.content, section.line + 1)?;
                 doc.comments = Some(Comments {
                     line: section.line,
@@ -804,10 +810,17 @@ mod tests {
             code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:style\n%PMD:style\n%PMD:end\n"),
             ("section-order", 5)
         );
-        assert_eq!(
-            code_of("%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:fonts\n%PMD:end\n"),
-            ("unknown-section", 4)
-        );
+        // It is unknown wherever it stands: after the body, where `meta` or
+        // `body` is due, and where the file ends.
+        for (src, line) in [
+            ("%PMD:meta\n%PMD:body\n%PMD:fonts\n%PMD:end\n", 4),
+            ("%PMD:Meta\n%PMD:body\n%PMD:end\n", 2),
+            ("%PMD:meta\n%PMD:text\n%PMD:end\n", 3),
+            ("%PMD:meta\n%PMD:body\n%PMD:END\n", 4),
+        ] {
+            let src = format!("%PMD-0.1\n{src}");
+            assert_eq!(code_of(&src), ("unknown-section", line), "{src}");
+        }
         assert_eq!(
             code_of("%PMD-0.1\n%PMD:meta\n%PMD:body x\n%PMD:end\n"),
             ("bad-marker", 3)
