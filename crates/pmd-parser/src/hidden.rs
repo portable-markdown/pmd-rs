@@ -383,7 +383,7 @@ mod tests {
         let file = "%PMD-0.1\n%PMD:meta\ntitle: A_\n%PMD:body\na _b\n_ c :field{name=d}\n\n\
             ```\ne\n_\n```\n\n[f _](g:_ \"_\") ![h [i](j:_)](asset:k)\n%PMD:style\nbody { }\n\
             /* _ */\n%PMD:asset k image/svg+xml utf8\n<svg>\n<!--_-->\n</svg>\n\
-            %PMD:asset l font/ttf base64\naGk=\n%PMD:asset m image/png_ base64\naGk=\n\
+            %PMD:asset l font/ttf base64\naGk=\n%PMD:asset m image/png base64\naGk=\n\
             %PMD:layout\nversion 1\nface l\npage 10 10 1\nfont 0 1000 000000\ntext 5 0 a_\n\
             %PMD:form\nd: _\n%PMD:comments\n\
             ::: comment {by=\"_\"}\nm_\n:::\n%PMD:signature _\n_\n%PMD:end\n";
@@ -397,7 +397,7 @@ mod tests {
             })
         };
         let expected: Vec<String> = (1..).zip(file.lines()).filter_map(line).collect();
-        assert_eq!(expected.len(), 14);
+        assert_eq!(expected.len(), 13);
         assert_eq!(errors(&file.replace('_', &tags("hi"))), expected);
         // A single character in each of the places is not hidden.
         assert_eq!(errors(&file.replace('_', "\u{200b}")), [""; 0]);

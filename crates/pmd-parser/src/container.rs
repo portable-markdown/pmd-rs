@@ -328,7 +328,7 @@ pub fn parse(src: &str) -> Result<Document<'_>, Error> {
                     ));
                 }
                 if asset.encoding == Encoding::Base64 {
-                    text = section.args;
+                    text = "";
                 }
                 doc.assets.push(asset);
             }
@@ -407,6 +407,14 @@ fn parse_entries<'a>(
     Ok(out)
 }
 
+/// Whether `s` can be one of the two names of a media type, by section 4.2 of
+/// RFC 6838: letters, digits and some marks of ASCII, 127 of them at most,
+/// and a letter or a digit first.
+fn is_media_name(s: &str) -> bool {
+    let of_name = |b: u8| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b);
+    s.starts_with(|c: char| c.is_ascii_alphanumeric()) && s.len() <= 127 && s.bytes().all(of_name)
+}
+
 fn parse_asset<'a>(section: &Section<'a>) -> Result<Asset<'a>, Error> {
     let bad = |message: &str| Error::new(section.line, "bad-asset", message);
     let mut args = section.args.split(' ');
@@ -429,11 +437,11 @@ fn parse_asset<'a>(section: &Section<'a>) -> Result<Asset<'a>, Error> {
             "asset ids use lowercase letters, digits, `-`, `_` and `.`",
         ));
     }
-    if !media_type
-        .split_once('/')
-        .is_some_and(|(kind, sub)| !kind.is_empty() && !sub.is_empty())
-    {
-        return Err(bad("the media type must look like `image/png`"));
+    let names = media_type.split_once('/');
+    if !names.is_some_and(|(kind, sub)| is_media_name(kind) && is_media_name(sub)) {
+        return Err(bad(
+            "the media type is two names with a slash between them, such as `image/png`",
+        ));
     }
     let encoding = match encoding {
         "utf8" => Encoding::Utf8,
@@ -705,6 +713,43 @@ mod tests {
         assert_eq!(args(&signature(" a")), "a");
         for wrong in [" ", "  ", " a ", "  a", " a  b"] {
             assert_eq!(code_of(&signature(wrong)), ("bad-marker", 10), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_media_type_is_two_names_with_a_slash_between_them() {
+        let asset = |media_type: &str| {
+            let marker = format!("%PMD:asset a {media_type} utf8\nx\n%PMD:end\n");
+            let src = MINIMAL.replace("%PMD:end\n", &marker);
+            parse(&src).map(|_| ()).map_err(|error| error.code)
+        };
+        let (longest, longer) = ("b".repeat(127), "b".repeat(128));
+        for good in [
+            "text/plain",
+            "video/AV1",
+            "image/vnd.a-b+xml",
+            "1/2!#$&^_.+-",
+            &format!("a/{longest}"),
+            &format!("{longest}/a"),
+        ] {
+            assert_eq!(asset(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "text",
+            "/plain",
+            "text/",
+            "a/b/c",
+            "text/plain;charset=utf-8",
+            "text/*",
+            ".a/b",
+            "a/-b",
+            "a/\u{e9}",
+            // A letter whose capital is one of ASCII.
+            "\u{131}mage/png",
+            &format!("a/{longer}"),
+            &format!("{longer}/a"),
+        ] {
+            assert_eq!(asset(bad), Err("bad-asset"), "{bad}");
         }
     }
 
