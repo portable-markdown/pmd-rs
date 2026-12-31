@@ -49,18 +49,29 @@ impl<'a> Sections<'a> {
             Some(i) => (&rest[..i], Some(self.pos + i + 1)),
             None => (rest, None),
         };
+        // One space stands before each argument, and nothing after the last,
+        // so a space with no argument after it is an error.
         let spec = &head[MARKER.len()..];
-        let (name, args) = spec
-            .split_once(' ')
-            .map_or((spec, ""), |(n, a)| (n, a.trim()));
+        let (name, args) = match spec.split_once(' ') {
+            Some((name, args)) => (name, Some(args)),
+            None => (spec, None),
+        };
         let bare = ["meta", "body", "style", "layout", "form", "comments", "end"];
-        if bare.contains(&name) && !args.is_empty() {
-            return Err(Error::new(
-                line,
-                "bad-marker",
-                format!("`%PMD:{name}` takes no arguments"),
-            ));
+        let problem = match args {
+            Some(args) if bare.contains(&name) => match args.trim().is_empty() {
+                true => Some("ends its line, with no space after it"),
+                false => Some("takes no arguments"),
+            },
+            Some(args) if name == "signature" && args.split(' ').any(str::is_empty) => {
+                Some("has one space before each argument, and nothing after the last")
+            }
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            let message = format!("`%PMD:{name}` {problem}");
+            return Err(Error::new(line, "bad-marker", message));
         }
+        let args = args.unwrap_or("");
         if name == "end" {
             return match after {
                 Some(p) if p == src.len() => {
@@ -394,11 +405,13 @@ fn parse_entries<'a>(
 
 fn parse_asset<'a>(section: &Section<'a>) -> Result<Asset<'a>, Error> {
     let bad = |message: &str| Error::new(section.line, "bad-asset", message);
-    let mut args = section.args.split(' ').filter(|a| !a.is_empty());
+    let mut args = section.args.split(' ');
     let (Some(id), Some(media_type), Some(encoding), None) =
         (args.next(), args.next(), args.next(), args.next())
     else {
-        return Err(bad("expected `%PMD:asset <id> <media-type> <encoding>`"));
+        let marker = "%PMD:asset <id> <media-type> <encoding>";
+        let message = format!("expected `{marker}`, with one space between two of them");
+        return Err(bad(&message));
     };
     let id_ok = id
         .as_bytes()
@@ -621,6 +634,39 @@ mod tests {
         );
         assert_eq!(code("%PMD:comments\n%PMD:form\n"), ("section-order", 5));
         assert_eq!(code("%PMD:comments x\n"), ("bad-marker", 4));
+    }
+
+    #[test]
+    fn a_marker_has_one_space_before_each_argument_and_nothing_after_the_last() {
+        let src = "%PMD-0.1\n%PMD:meta\n%PMD:body\n%PMD:style\n%PMD:asset a text/plain utf8\nx\n%PMD:layout\n%PMD:form\n%PMD:comments\n%PMD:signature a b\n%PMD:end\n";
+        assert!(parse(src).is_ok());
+        let markers = ["meta", "body", "style", "layout", "form", "comments", "end"];
+        for (name, line) in markers.into_iter().zip([2, 3, 4, 7, 8, 9, 11]) {
+            for after in [" ", "  ", " \t", " x"] {
+                let changed = src.replace(&format!(":{name}\n"), &format!(":{name}{after}\n"));
+                assert_eq!(code_of(&changed), ("bad-marker", line), "{name}{after:?}");
+            }
+        }
+        for args in [
+            "",
+            " ",
+            "a  text/plain utf8",
+            "a text/plain  utf8",
+            " a text/plain utf8",
+            "a text/plain utf8 ",
+            "a text/plain\tutf8",
+        ] {
+            let changed = src.replace("a text/plain utf8", args);
+            assert_eq!(code_of(&changed), ("bad-asset", 5), "{args:?}");
+        }
+        // The arguments of a signature may be left out, and the space with them.
+        let signature = |args: &str| src.replace("signature a b", &format!("signature{args}"));
+        let args = |src: &str| parse(src).unwrap().signature.unwrap().args.to_string();
+        assert_eq!(args(&signature("")), "");
+        assert_eq!(args(&signature(" a")), "a");
+        for wrong in [" ", "  ", " a ", "  a", " a  b"] {
+            assert_eq!(code_of(&signature(wrong)), ("bad-marker", 10), "{wrong:?}");
+        }
     }
 
     #[test]
