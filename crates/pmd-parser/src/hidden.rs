@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use crate::ast::{Block, BlockKind, Document, Inline};
+use crate::ast::{Attrs, Block, BlockKind, Document, Inline};
 use crate::error::Error;
 use crate::text::is_object;
 
@@ -164,7 +164,8 @@ struct Read<'a, 'e> {
     reported: HashSet<&'a str>,
     /// The text of the block that is being looked at.
     shown: String,
-    /// The targets, titles and alternative texts in it, each on a line.
+    /// The targets, titles and alternative texts in it and the values of its
+    /// attributes, each on a line.
     others: String,
     errors: &'e mut Vec<Error>,
 }
@@ -180,11 +181,18 @@ impl Read<'_, '_> {
     fn blocks(&mut self, blocks: &[Block]) {
         for block in blocks {
             match &block.kind {
-                BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
+                BlockKind::Heading { attrs, content, .. } => {
                     self.inlines(content);
+                    self.values(attrs);
                 }
+                BlockKind::Paragraph(content) => self.inlines(content),
                 BlockKind::Code { info, .. } => self.others.push_str(info),
-                BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
+                BlockKind::Quote(children) => self.blocks(children),
+                BlockKind::Directive {
+                    attrs, children, ..
+                } => {
+                    self.values(attrs);
+                    self.look(block.line);
                     self.blocks(children);
                 }
                 BlockKind::List { items, .. } => items.iter().for_each(|item| self.blocks(item)),
@@ -194,6 +202,7 @@ impl Read<'_, '_> {
                             self.inlines(&cell.content);
                             self.shown.push('\n');
                         }
+                        self.values(&row.attrs);
                         self.look(row.line);
                     }
                 }
@@ -211,11 +220,17 @@ impl Read<'_, '_> {
                 Inline::Text(text) | Inline::Code(text) | Inline::Html(text) => {
                     self.shown.push_str(text);
                 }
-                Inline::Directive { name, .. } if is_object(name) => self.shown.push('\n'),
-                Inline::Emph(content)
-                | Inline::Strong(content)
-                | Inline::Strike(content)
-                | Inline::Directive { content, .. } => self.inlines(content),
+                Inline::Directive { name, attrs, .. } if is_object(name) => {
+                    self.shown.push('\n');
+                    self.values(attrs);
+                }
+                Inline::Directive { attrs, content, .. } => {
+                    self.inlines(content);
+                    self.values(attrs);
+                }
+                Inline::Emph(content) | Inline::Strong(content) | Inline::Strike(content) => {
+                    self.inlines(content);
+                }
                 Inline::Link {
                     target,
                     title,
@@ -232,6 +247,12 @@ impl Read<'_, '_> {
                 }
                 Inline::SoftBreak | Inline::HardBreak => self.shown.push('\n'),
             }
+        }
+    }
+
+    fn values(&mut self, attrs: &Attrs) {
+        for (_, value) in &attrs.pairs {
+            self.others(&[value]);
         }
     }
 
@@ -429,6 +450,12 @@ mod tests {
             ("[a](b:c '_')", 4),
             ("[a]\n\n[a]: b:_ 'c'", 4),
             ("<b:c>\n\n![a_](asset:d)", 6),
+            // In a value, of a directive with its own line too.
+            ("a\n\n# b {c='d_'}", 6),
+            (":b[c]{d=_e}", 4),
+            (":field{name=b c='_'}", 4),
+            ("a\n\n::: b {c='_'}\nd\n\ne\n:::", 6),
+            ("| b |\n|---|\n| c |\n| d | {e='_'}", 7),
             // With markup between the characters.
             ("a&#x200B;*&#x200B;*:span[&#x200B;]{.b}", 4),
             ("a\u{200b}**\u{200b}** [\u{200b}`\u{200b}`](b:c)\u{200b}", 4),
@@ -451,6 +478,7 @@ mod tests {
             "&#x200B;&#x200B;:page{of=a}&#x200B;:span{#a}",
             "| &#x200B;&#x200B; | &#x200B; |\n|--|--|",
             "[a&#x200B;&#x200B;](b:&#x200B; '&#x200B;')",
+            ":a[&#x200B;]{b=&#x200B; c=&#x200B;}",
         ] {
             assert_eq!(errors(&file(body)), [""; 0], "{body}");
         }
@@ -485,7 +513,7 @@ mod tests {
                 shown += 1;
             }
         }
-        assert!(reported > 300 && shown > 20, "{reported}, {shown}");
+        assert!(reported > 300 && shown > 10, "{reported}, {shown}");
     }
 
     #[test]

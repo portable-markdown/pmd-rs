@@ -1,4 +1,5 @@
 use crate::ast::Attrs;
+use crate::entities::unescaped;
 use crate::unicode::is_letter_or_digit;
 
 /// Whether `text` can be an id, or a class: letters and digits of any script,
@@ -56,26 +57,18 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
             }
             i += 1;
             let value = if let Some(&quote @ (b'"' | b'\'')) = b.get(i) {
-                i += 1;
-                let mut value = String::new();
-                loop {
-                    match *b.get(i)? {
-                        ch if ch == quote => {
-                            i += 1;
-                            break;
-                        }
+                let from = i + 1;
+                i = from;
+                while *b.get(i)? != quote {
+                    i += match b[i] {
                         b'\n' => return None,
-                        b'\\' if matches!(b.get(i + 1), Some(b'"' | b'\'' | b'\\')) => {
-                            value.push(b[i + 1] as char);
-                            i += 2;
-                        }
-                        _ => {
-                            let c = s[i..].chars().next()?;
-                            value.push(c);
-                            i += c.len_utf8();
-                        }
-                    }
+                        // A quote after a backslash closes nothing.
+                        b'\\' if matches!(b.get(i + 1), Some(b'"' | b'\'' | b'\\')) => 2,
+                        _ => 1,
+                    };
                 }
+                let value = &s[from..i];
+                i += 1;
                 if !matches!(*b.get(i)?, b' ' | b'}') {
                     return None;
                 }
@@ -91,8 +84,11 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
                 if i == from {
                     return None;
                 }
-                s[from..i].to_string()
+                &s[from..i]
             };
+            // A value is one line. A line feed that is written by its name or
+            // its number is a space in it.
+            let value = unescaped(value).replace('\n', " ");
             attrs.pairs.push((word.to_string(), value));
         } else if let Some(id) = word.strip_prefix('#') {
             if !is_id(id) || attrs.id.is_some() {
@@ -224,6 +220,44 @@ mod tests {
             "{k='}",
         ] {
             assert_eq!(value(block), None, "{block}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_read_as_text_is() {
+        let value = |block: &str| {
+            let attrs = parse_attrs(block).unwrap_or_else(|| panic!("{block}"));
+            let [(_, value)] = &attrs.pairs[..] else {
+                panic!("{attrs:?}");
+            };
+            value.clone()
+        };
+        for (block, expected) in [
+            // A character by its name and by its number, with quotes or none.
+            (r#"{k="Smith &amp; Co"}"#, "Smith & Co"),
+            ("{k='&copy; &#169; &#xA9;'}", "© © ©"),
+            ("{k=a&#98;c}", "abc"),
+            // What it gives ends nothing, and is not read again.
+            (r#"{k="a&quot; &#125;"}"#, r#"a" }"#),
+            ("{k=a&#32;b}", "a b"),
+            ("{k=&#39;a}", "'a"),
+            ("{k=&amp;amp;}", "&amp;"),
+            // An ampersand that starts no name is one.
+            ("{k='a & b &x; &copy'}", "a & b &x; &copy"),
+            // A backslash before punctuation, and before anything else.
+            (r"{k='5 \* 3 \a \\'}", r"5 * 3 \a \"),
+            (r"{k=a\_b\\c\d}", r"a_b\c\d"),
+            (r"{k=\&amp;}", "&amp;"),
+            // It is one line.
+            ("{k='a&#10;b&NewLine;'}", "a b "),
+            ("{k=a&Tab;b}", "a\tb"),
+        ] {
+            assert_eq!(value(block), expected, "{block}");
+        }
+        // With no quotes around it, a value holds no space, quote or brace,
+        // not after a backslash either.
+        for block in [r"{k=a\ b}", r#"{k=a\"b}"#, r"{k=a\{b}", r"{k=a\}b}"] {
+            assert_eq!(parse_attrs(block), None, "{block}");
         }
     }
 

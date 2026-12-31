@@ -1078,12 +1078,16 @@ fn attributes(attrs: &Attrs) -> String {
         let bare = !value.is_empty()
             && !value.starts_with('\'')
             && !value.contains([' ', '"', '{', '}', '\\']);
-        if bare {
-            parts.push(format!("{key}={value}"));
-        } else {
-            let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");
-            parts.push(format!("{key}=\"{quoted}\""));
+        let quote = if bare { "" } else { "\"" };
+        let mut written = String::with_capacity(value.len());
+        for (at, ch) in value.char_indices() {
+            let named = ch == '&' && names_a_character(&value[at + 1..]);
+            if named || matches!(ch, '"' | '\\') {
+                written.push('\\');
+            }
+            written.push(ch);
         }
+        parts.push(format!("{key}={quote}{written}{quote}"));
     }
     if parts.is_empty() {
         String::new()

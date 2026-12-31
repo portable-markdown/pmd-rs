@@ -746,6 +746,10 @@ fn a_value_is_quoted_where_it_would_not_be_read_as_it_is() {
         ("b c", r#"{k="b c"}"#),
         (r#"say "no""#, r#"{k="say \"no\""}"#),
         ("}", r#"{k="}"}"#),
+        // A backslash, and what would be the name of a character.
+        (r"C:\new", r#"{k="C:\\new"}"#),
+        ("a&amp;b", r"{k=a\&amp;b}"),
+        ("a & b &#65; &", r#"{k="a & b \&#65; &"}"#),
     ] {
         assert_eq!(written(value), format!("# a {block}"));
     }
