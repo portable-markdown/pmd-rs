@@ -5,7 +5,7 @@ use crate::attrs::parse_attrs_at;
 use crate::definitions::{Definitions, label_at};
 use crate::entities::reference;
 use crate::html;
-use crate::unicode::{is_punctuation, is_whitespace};
+use crate::unicode::{is_letter_or_digit, is_punctuation, is_whitespace};
 
 /// Emphasis, struck text, links and directives nest this deep, counted from
 /// the outside. What nests deeper is the text it is written with.
@@ -304,7 +304,7 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                 let joined = src[..pos]
                     .chars()
                     .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || c == ':');
+                    .is_some_and(|c| is_letter_or_digit(c) || c == ':');
                 let after = pos + 1 + if joined { 0 } else { name_len(&b[pos + 1..]) };
                 let name = &src[pos + 1..after];
                 let leaf = match b.get(after) {
@@ -1151,6 +1151,31 @@ mod tests {
             r"\:a[x] \:a{.b}",
         ] {
             assert_eq!(parse_inlines(text), [t(&text.replace('\\', ""))], "{text}");
+        }
+        // A letter or a digit of any script joins it to the word, and so does
+        // an accent that is a character of its own.
+        for before in [
+            "\u{e9}", "\u{5b89}", "\u{663}", "\u{b2}", "e\u{301}", "\u{93f}", "\u{378}",
+        ] {
+            let text = format!("{before}:a[x]");
+            assert_eq!(parse_inlines(&text), [t(&text)]);
+        }
+        // Punctuation, a symbol and what is not seen do not.
+        for before in [
+            "_",
+            "-",
+            ")",
+            "\u{20ac}",
+            "\u{1f600}",
+            "\u{a0}",
+            "\u{200b}",
+            "\u{3002}",
+        ] {
+            let text = format!("{before}:a[x]");
+            assert_eq!(
+                parse_inlines(&text),
+                [t(before), directive("a", "{}", vec![t("x")])]
+            );
         }
         // An attribute block that is not one is text after the directive.
         assert_eq!(
