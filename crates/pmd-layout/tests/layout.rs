@@ -771,6 +771,15 @@ fn spaces_collapse_and_a_hard_break_ends_the_line() {
     assert_eq!(three.x, one.x);
     // 10.5pt at line-height 1.45 is 15.225pt, which is 15225 units.
     assert_eq!(three.baseline - one.baseline, 15_225);
+    // A space before the break takes no room, wherever the line is put.
+    for align in ["start", "center", "end", "justify"] {
+        let style = format!("p {{ text-align: {align}; }}");
+        assert_eq!(
+            runs(&lay("one two \\\nthree", &style)),
+            runs(&lay("one two\\\nthree", &style)),
+            "{align}"
+        );
+    }
 }
 
 #[test]

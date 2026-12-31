@@ -106,7 +106,9 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
         match b[pos] {
             b'\\' => match b.get(pos + 1) {
                 Some(b'\n') => {
-                    push_break(&mut nodes, &mut text, Inline::HardBreak);
+                    // What is before the backslash is text, spaces too.
+                    flush(&mut nodes, &mut text);
+                    nodes.push(Node::Inline(Inline::HardBreak, 0));
                     pos = skip_spaces(b, pos + 2);
                 }
                 Some(c) if c.is_ascii_punctuation() => {
@@ -423,6 +425,7 @@ fn flush(nodes: &mut Vec<Node<'_>>, text: &mut String) {
     }
 }
 
+/// Adds a line end, without the spaces and tabs before it.
 fn push_break(nodes: &mut Vec<Node<'_>>, text: &mut String, br: Inline) {
     text.truncate(text.trim_end_matches([' ', '\t']).len());
     flush(nodes, text);
@@ -1378,6 +1381,19 @@ mod tests {
                 t("d"),
                 SoftBreak,
                 t("e")
+            ]
+        );
+        // The spaces and tabs before the backslash of a hard break stay.
+        assert_eq!(
+            parse_inlines("a \t\\\n b*c* \\\nd"),
+            [
+                t("a \t"),
+                HardBreak,
+                t("b"),
+                Emph(vec![t("c")]),
+                t(" "),
+                HardBreak,
+                t("d")
             ]
         );
     }
