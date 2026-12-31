@@ -142,6 +142,10 @@ fn text_that_pmd_would_read_as_markup_is_escaped() {
             ":::\n:: note\n:x[y] :page{of=a}",
             "\\:::\n\\:: note\n\\:x[y] \\:page{of=a}",
         ),
+        (
+            "::\n::note\n> ::page-break{.x}\n\n- ::\n\na\\\n::",
+            "\\::\n\\::note\n\n> :\\:page-break{.x}\n\n- \\::\n\na\\\n\\::",
+        ),
         ("%PMD:end", "\\%PMD:end"),
         ("| a |\n|---|\n| < |", "| a |\n|---|\n| < |"),
         (

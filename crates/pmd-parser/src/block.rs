@@ -92,6 +92,8 @@ enum Start<'a> {
     /// A line of this many colons: the first or the last of a directive.
     Container(usize),
     Leaf(String, Attrs),
+    /// Two colons and nothing else.
+    TwoColons,
     Heading(u8, &'a str),
     Rule,
     /// HTML, and how its block ends.
@@ -463,6 +465,13 @@ impl<'a> Reader<'a> {
                         children: Vec::new(),
                     };
                     self.push(no, kind);
+                }
+                Start::TwoColons => {
+                    return Err(Error::new(
+                        no,
+                        "bad-directive",
+                        "two colons alone close nothing: `:::` closes a directive, and `\\::` is text",
+                    ));
                 }
                 Start::Heading(level, text) => {
                     self.close_leaf()?;
@@ -851,11 +860,13 @@ fn start_of(t: &str, in_paragraph: bool) -> Start<'_> {
     if colons >= 3 {
         return Start::Container(colons);
     }
-    if colons == 2
-        && t[2..].starts_with(' ')
-        && let Some((name, attrs)) = directive_head(&t[2..])
-    {
-        return Start::Leaf(name, attrs);
+    if colons == 2 {
+        if is_blank(&t[2..]) {
+            return Start::TwoColons;
+        }
+        if let Some((name, attrs)) = directive_head(&t[2..]) {
+            return Start::Leaf(name, attrs);
+        }
     }
     if let Some((level, rest)) = heading(t) {
         return Start::Heading(level, rest);
@@ -2751,6 +2762,76 @@ mod tests {
         }
         assert_eq!(kinds(":: note\t{.x}\t"), [note(vec![])]);
         assert_eq!(code_of("::: note\twords").0, "bad-directive");
+    }
+
+    #[test]
+    fn a_leaf_directive_needs_no_space_after_its_colons() {
+        let leaf = |classes: &[&str]| BlockKind::Directive {
+            name: "page-break".to_string(),
+            attrs: Attrs {
+                classes: classes.iter().map(ToString::to_string).collect(),
+                ..Attrs::default()
+            },
+            children: Vec::new(),
+        };
+        for line in [
+            ":: page-break",
+            "::page-break",
+            "::\tpage-break  ",
+            "   ::page-break",
+        ] {
+            assert_eq!(kinds(line), [leaf(&[])], "{line:?}");
+        }
+        for line in [
+            "::page-break{.x}",
+            "::page-break\t{ .x }",
+            ":: page-break{class=x} ",
+        ] {
+            assert_eq!(kinds(line), [leaf(&["x"])], "{line:?}");
+        }
+        // It ends a paragraph and a table, and a quote whose mark it lacks.
+        assert_eq!(
+            kinds("a\n::page-break\nb"),
+            [para("a"), leaf(&[]), para("b")]
+        );
+        assert_eq!(kinds("| a |\n|---|\n::page-break")[1], leaf(&[]));
+        assert_eq!(kinds("> a\n::page-break")[1], leaf(&[]));
+        assert_eq!(kinds("- ::page-break\n---")[1], BlockKind::Rule);
+        // What else two colons start is text.
+        for line in [
+            "::Page",
+            "::1",
+            "::page break",
+            "::page{.x} break",
+            "::page[break]{.x}",
+            "::before { content: \"a\" }",
+            "::a::b",
+            "::a:",
+            "\\::page-break",
+        ] {
+            let kinds = kinds(line);
+            assert!(matches!(&kinds[..], [BlockKind::Paragraph(_)]), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn two_colons_alone_close_nothing() {
+        for (body, line) in [
+            ("::", 1),
+            ("a\n\n   ::\t ", 3),
+            ("::note\na\n::", 3),
+            ("::: note\na\n::\n:::", 3),
+            ("a\n::", 2),
+            ("> ::", 1),
+            ("> a\n::", 2),
+            ("- ::", 1),
+            ("| a |\n|---|\n::", 3),
+        ] {
+            assert_eq!(code_of(body), ("bad-directive", line), "{body:?}");
+        }
+        for text in ["\\::", "a ::", "a\n    ::", "```\n::\n```", "    ::", ": :"] {
+            assert!(parse_body(text, 1).is_ok(), "{text:?}");
+        }
     }
 
     #[test]
