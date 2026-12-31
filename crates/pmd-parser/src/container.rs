@@ -6,6 +6,8 @@ const MAGIC: &str = "%PMD-";
 const MARKER: &str = "%PMD:";
 /// The version that this parser reads, as the first line writes it.
 const SUPPORTED: &str = "0.1";
+/// What a value is trimmed of: a space and a tab, and no other white space.
+const BLANKS: [char; 2] = [' ', '\t'];
 const ORDER: &str = "meta, body, style, asset…, layout, form, comments, signature, end";
 
 struct Section<'a> {
@@ -170,15 +172,16 @@ pub fn with_layout(src: &str, layout: Option<&str>) -> Result<String, Error> {
 /// The file `src` with `value` as what the form section gives the field
 /// `name`: in place of the entry the field has, or as a new entry, in a form
 /// section that is added if the file has none. With `None`, or with a value
-/// of nothing but spaces, the field is left with no entry, which is how an
-/// empty field is written.
+/// of nothing but spaces and tabs, the field is left with no entry, which is
+/// how an empty field is written.
 ///
 /// Nothing else in the file changes. Whether the body has such a field, and
 /// whether the value is one that the field can hold, is for [`crate::check`]
 /// to say.
 pub fn with_field(src: &str, name: &str, value: Option<&str>) -> Result<String, Error> {
     parse(src)?;
-    let value = value.map(str::trim).filter(|value| !value.is_empty());
+    let value = value.map(|value| value.trim_matches(BLANKS));
+    let value = value.filter(|value| !value.is_empty());
     let header_end = src.find('\n').unwrap_or(src.len());
     let mut sections = Sections {
         src,
@@ -383,7 +386,7 @@ fn parse_entries<'a>(
     for (i, line) in section.content.split('\n').take(section.lines).enumerate() {
         let entry = line
             .split_once(':')
-            .map(|(k, v)| (k, v.trim()))
+            .map(|(k, v)| (k, v.trim_matches(BLANKS)))
             .filter(|(k, v)| {
                 k.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                     && k.bytes()
@@ -475,6 +478,10 @@ mod tests {
         let emptied = with_field(FORM, "full-name", Some("  ")).unwrap();
         assert_eq!(emptied, FORM.replace("full-name: Ada\n", ""));
         assert_eq!(with_field(FORM, "terms", None).unwrap(), FORM);
+        // It is trimmed of what the parser trims it of, and keeps the rest.
+        let kept = with_field(FORM, "full-name", Some("\t\u{a0}Ada\u{3000} ")).unwrap();
+        let kept = parse(&kept).unwrap().form_value("full-name");
+        assert_eq!(kept, Some("\u{a0}Ada\u{3000}"));
     }
 
     #[test]
@@ -606,6 +613,21 @@ mod tests {
                 ("bad-form", line + 2),
                 "{lines:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_value_is_trimmed_of_spaces_and_tabs_and_of_nothing_else() {
+        let value = |written: &str| {
+            let src = MINIMAL.replace(" T", written);
+            let value = parse(&src).map(|doc| doc.meta[0].1.to_string());
+            value.map_err(|error| error.code)
+        };
+        assert_eq!(value(" \ta b\t "), Ok("a b".into()));
+        assert_eq!(value("a"), Ok("a".into()));
+        assert_eq!(value(" \t"), Err("bad-meta"));
+        for other in ["\u{a0}", "\u{3000}a\u{2028}"] {
+            assert_eq!(value(other), Ok(other.into()));
         }
     }
 
