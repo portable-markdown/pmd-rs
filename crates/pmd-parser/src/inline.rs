@@ -750,8 +750,10 @@ struct Tree {
 impl Tree {
     /// Marks the definitions that a link or an image of the tree names.
     fn of(read: Read<'_>, named: &Definitions) -> Vec<Inline> {
+        // Most texts are leaves alone, which this has room for and no more.
+        let most = read.pieces.len() + usize::from(!read.text.is_empty());
         let mut tree = Tree {
-            done: Vec::with_capacity(read.pieces.len() + 1),
+            done: Vec::with_capacity(most),
             ..Tree::default()
         };
         let mut runs = read.runs.into_iter();
