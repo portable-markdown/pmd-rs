@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use pmd_parser::Error;
+use pmd_parser::{Error, is_letter_or_digit};
 
 use crate::value::{
     Break, Direction, Features, Length, ListStyle, Rgb, SCALE, Side, TextAlign, Unit, Units,
@@ -266,17 +266,18 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn is_name(s: &str, first_lower: bool) -> bool {
-    let ok_first = s.as_bytes().first().is_some_and(|b| {
-        if first_lower {
-            b.is_ascii_lowercase()
-        } else {
-            b.is_ascii_alphanumeric() || *b == b'_'
-        }
-    });
-    ok_first
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+/// Whether `name` can be the name of an element.
+fn is_element(name: &str) -> bool {
+    let part = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(part)
+}
+
+/// Whether a selector can name the class or the id `name`: section 3.2 of
+/// `LAYOUT.md`. Every such name is one in CSS too.
+fn is_selected(name: &str) -> bool {
+    let part = |c: char| c == '_' || is_letter_or_digit(c);
+    name.starts_with(|c: char| part(c) && !c.is_ascii_digit())
+        && name.chars().all(|c| part(c) || c == '-')
 }
 
 fn parse_selector(text: &str) -> Result<Vec<Compound>, String> {
@@ -286,7 +287,7 @@ fn parse_selector(text: &str) -> Result<Vec<Compound>, String> {
         let first = part.find(['.', '#']).unwrap_or(part.len());
         if first > 0 {
             let name = &part[..first];
-            if !is_name(name, true) {
+            if !is_element(name) {
                 return Err(format!("`{part}` is not a supported selector"));
             }
             compound.name = Some(name.to_string());
@@ -296,8 +297,11 @@ fn parse_selector(text: &str) -> Result<Vec<Compound>, String> {
             let end = rest[1..].find(['.', '#']).map_or(rest.len(), |i| i + 1);
             let (piece, tail) = rest.split_at(end);
             let name = &piece[1..];
-            if !is_name(name, false) {
-                return Err(format!("`{part}` is not a supported selector"));
+            if !is_selected(name) {
+                return Err(format!(
+                    "`{part}` is not a supported selector: a class or an id in one is made of \
+                     letters, digits, `_` and `-`, and does not start with `0` to `9` or `-`"
+                ));
             }
             if piece.starts_with('#') {
                 if compound.id.is_some() {

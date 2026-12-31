@@ -541,6 +541,45 @@ mod tests {
     }
 
     #[test]
+    fn a_selector_names_a_class_and_an_id_as_css_can() {
+        let css = |name: &str| format!(".{name} {{ color: #111; }}\n#{name} {{ color: #222; }}");
+        for name in [
+            "col2",
+            "_2",
+            "a-1",
+            "gr\u{f6}\u{df}e",
+            "\u{5b89}\u{88c5}",
+            "e\u{301}",
+            "\u{663}x",
+        ] {
+            let sheet = sheet(&css(name));
+            let classes = [name.to_string()];
+            let color = |id, classes| {
+                let name = "p";
+                let element = Element { name, id, classes };
+                Cascade::new(&sheet).enter(element).color
+            };
+            let (of_class, of_id) = (color(None, &classes), color(Some(name), &[]));
+            assert_eq!(of_class, [0x11; 3], "{name}");
+            assert_eq!(of_id, [0x22; 3], "{name}");
+        }
+        // No name starts with a digit in CSS, and here none starts with a
+        // hyphen either. An escape is no part of the subset.
+        for name in [
+            "2col",
+            "2026-results",
+            "-wide",
+            "-",
+            "a:b",
+            "\\32 col",
+            "a\u{200b}b",
+            "a\u{20ac}",
+        ] {
+            assert_eq!(error(&css(name)), ("bad-style", 10), "{name}");
+        }
+    }
+
+    #[test]
     fn margin_boxes_hold_content_and_text_style() {
         let css = "body { font-size: 10pt; color: #333; }\n\
                    @page {\n  margin: 20mm;\n  @top-right { content: meta(title); font-size: 0.8em; }\n\
