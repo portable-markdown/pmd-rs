@@ -189,13 +189,17 @@ impl<'d> Checker<'d, '_> {
     /// Section 3.2: the attributes with a fixed meaning.
     fn attrs(&mut self, attrs: &Attrs, line: usize) {
         for (key, value) in &attrs.pairs {
-            if key == "lang" && !is_language_tag(value) {
-                self.errors.push(Error::new(
-                    line,
-                    "bad-attribute",
-                    format!("`{value}` is not a language tag such as `en` or `pt-BR`"),
-                ));
-            }
+            let message = match key.as_str() {
+                "lang" if !is_language_tag(value) => {
+                    format!("`{value}` is not a language tag such as `en` or `pt-BR`")
+                }
+                // Only an id or a class that is none is still among the pairs.
+                "id" if attrs.id.is_some() => "an attribute block has one id".to_string(),
+                "id" => format!("`{value}` is not an id such as `fig-1`"),
+                "class" => format!("`{value}` is not a class such as `wide`, or several"),
+                _ => continue,
+            };
+            self.errors.push(Error::new(line, "bad-attribute", message));
         }
     }
 
@@ -979,6 +983,25 @@ mod tests {
                 ("bad-attribute", 10)
             ]
         );
+    }
+
+    #[test]
+    fn an_id_attribute_is_an_id_and_a_class_attribute_holds_classes() {
+        let good = "# T {id=t class='a b'}\n\n[to](#t) :span{id=s} [to](#s)\n\n\
+                    ::: table\n:: column {class=num}\n| a |\n|---|\n| 1 | {id=r}\n:::\n\n[to](#r)";
+        assert_eq!(codes(good, ""), []);
+        let bad = "# T {id='a b'}\n\n# T {#x id=x}\n\n::: q {class='a.b'}\n:span{id=''}\n:::\n\n\
+                   ::: table\n:: column {class='a,b'}\n| a |\n|---|\n| 1 | {class=#c}\n:::";
+        assert_eq!(
+            codes(bad, ""),
+            [4, 6, 8, 9, 13, 16].map(|line| ("bad-attribute", line))
+        );
+        // It is one id, in whichever form.
+        let twice = "# T {id=t}\n\n# T {#t}";
+        assert_eq!(codes(twice, ""), [("duplicate-id", 6)]);
+        // A column has none.
+        let column = "::: table\n:: column {id=c}\n| a |\n|---|\n| 1 |\n:::";
+        assert_eq!(codes(column, ""), [("bad-column", 5)]);
     }
 
     #[test]

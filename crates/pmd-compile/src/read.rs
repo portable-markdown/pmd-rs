@@ -425,9 +425,22 @@ impl<'a> Reader<'a> {
             Tag::Heading { level, .. } => {
                 let mut content = self.inlines();
                 self.end();
+                let mut attrs = trailing_attrs(&mut content, &self.source[range]);
+                // An id that is none, a second one, and classes that are none
+                // are still under their key, where they are not valid.
+                let is_none = |pair: &mut (String, String)| matches!(&*pair.0, "id" | "class");
+                for (key, value) in attrs.pairs.extract_if(.., is_none) {
+                    let what = match key.as_str() {
+                        "id" if attrs.id.is_some() => "is a second id",
+                        "id" => "is not an id",
+                        _ => "holds what is not a class",
+                    };
+                    let text = format!("`{key}=\"{value}\"` {what}: it is left out");
+                    self.notes.push(Note { line, text });
+                }
                 BlockKind::Heading {
                     level: level as u8,
-                    attrs: trailing_attrs(&mut content, &self.source[range]),
+                    attrs,
                     content,
                 }
             }

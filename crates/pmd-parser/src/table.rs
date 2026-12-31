@@ -122,6 +122,8 @@ fn column<'d>(line: usize, attrs: &'d Attrs) -> Result<Column<'d>, Error> {
             "unit" if !value.is_empty() => unit = Some(value.as_str()),
             "unit" => return Err(bad("`unit` is not empty".into())),
             "is" => formula = Some(value.as_str()),
+            // A column may have classes. That these are none is found elsewhere.
+            "class" => {}
             _ => return Err(bad(format!("a column has no `{key}`"))),
         }
     }

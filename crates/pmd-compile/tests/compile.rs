@@ -1228,6 +1228,24 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
 }
 
 #[test]
+fn an_id_and_classes_are_read_by_their_keys_as_well() {
+    let markdown = "# A {id=x}\n\n[to](#x)\n\nB {class=\"a b\" .c}\n===";
+    assert_eq!(body(markdown), "# A {#x}\n\n[to](#x)\n\n# B {.a .b .c}");
+    assert!(notes(markdown).is_empty());
+    // One that is no id and no class would make the file not valid.
+    let markdown = "# A {id=\"a b\"}\n\n# B {#x id=y k=v}\n\nC {class=\"a b.\" .c}\n===";
+    assert_eq!(body(markdown), "# A\n\n# B {#x k=v}\n\n# C {.c}");
+    assert_eq!(
+        notes(markdown),
+        [
+            "1: `id=\"a b\"` is not an id: it is left out",
+            "3: `id=\"y\"` is a second id: it is left out",
+            "5: `class=\"a b.\"` holds what is not a class: it is left out",
+        ]
+    );
+}
+
+#[test]
 fn what_pmd_cannot_say_is_an_error_at_its_line() {
     let deep = format!("text\n\n{}a", "> ".repeat(33));
     let deep = compiled_with(&deep, None).unwrap_err();
@@ -1357,6 +1375,8 @@ fn scrambled(seed: &mut u64) -> String {
         ":::",
         ":note[",
         "{#a}",
+        "{id=a class='b c'}",
+        "{id='a b' class=.}",
         "{",
         "}",
         "|",

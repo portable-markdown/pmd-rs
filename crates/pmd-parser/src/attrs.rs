@@ -21,7 +21,8 @@ fn is_key(s: &str) -> bool {
 }
 
 /// Parses a whole `{#id .class key=value key="quoted value"}` block. A value
-/// between single quotes is quoted as well.
+/// between single quotes is quoted as well. `id=x` is `#x`, and `class="a b"`
+/// is `.a .b`.
 pub(crate) fn parse_attrs(s: &str) -> Option<Attrs> {
     let (attrs, end) = parse_attrs_at(s)?;
     (end == s.len()).then_some(attrs)
@@ -38,6 +39,8 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
         return None;
     }
     let mut attrs = Attrs::default();
+    // How many classes come before a `class` key.
+    let mut before = 0;
     let mut i = 1;
     loop {
         while b.get(i) == Some(&b' ') {
@@ -89,6 +92,9 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
             // A value is one line. A line feed that is written by its name or
             // its number is a space in it.
             let value = unescaped(value).replace('\n', " ");
+            if word == "class" {
+                before = attrs.classes.len();
+            }
             attrs.pairs.push((word.to_string(), value));
         } else if let Some(id) = word.strip_prefix('#') {
             if !is_id(id) || attrs.id.is_some() {
@@ -109,7 +115,30 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
     if keys.windows(2).any(|pair| pair[0] == pair[1]) {
         return None;
     }
+    take_names(&mut attrs, before);
     Some((attrs, i + 1))
+}
+
+/// Takes `id=x` as `#x`, and `class="a b"` as `.a .b`, after the first
+/// `before` classes. A value that is no id or no class stays among the pairs,
+/// and so does a second id: the check finds them there.
+fn take_names(attrs: &mut Attrs, before: usize) {
+    let find = |attrs: &Attrs, name| attrs.pairs.iter().position(|(key, _)| key == name);
+    if attrs.id.is_none()
+        && let Some(at) = find(attrs, "id")
+        && is_id(&attrs.pairs[at].1)
+    {
+        attrs.id = Some(attrs.pairs.remove(at).1);
+    }
+    if let Some(at) = find(attrs, "class") {
+        let names = attrs.pairs[at].1.split([' ', '\t']);
+        let names: Vec<_> = names.filter(|name| !name.is_empty()).collect();
+        if names.iter().all(|name| is_id(name)) {
+            let names: Vec<_> = names.into_iter().map(String::from).collect();
+            attrs.classes.splice(before..before, names);
+            attrs.pairs.remove(at);
+        }
+    }
 }
 
 /// Splits `Title {#id}` into its text and attributes. Text without a valid
@@ -257,6 +286,48 @@ mod tests {
         // With no quotes around it, a value holds no space, quote or brace,
         // not after a backslash either.
         for block in [r"{k=a\ b}", r#"{k=a\"b}"#, r"{k=a\{b}", r"{k=a\}b}"] {
+            assert_eq!(parse_attrs(block), None, "{block}");
+        }
+    }
+
+    #[test]
+    fn an_id_and_classes_have_keys_as_well() {
+        let read = |block: &str| {
+            let Attrs { id, classes, pairs } =
+                parse_attrs(block).unwrap_or_else(|| panic!("{block}"));
+            let pairs = pairs.iter().map(|(key, value)| format!("{key}={value}"));
+            let pairs: Vec<_> = pairs.collect();
+            (id.unwrap_or_default(), classes.join(" "), pairs.join(" "))
+        };
+        for (block, id, classes) in [
+            ("{id=x}", "x", ""),
+            ("{id='größe'}", "größe", ""),
+            ("{id=&#98;}", "b", ""),
+            ("{class=a}", "", "a"),
+            // Each class in its place.
+            ("{.d class='b c' .e id=x}", "x", "d b c e"),
+            ("{class=\" b\tc  \"}", "", "b c"),
+            ("{class=b&#32;c}", "", "b c"),
+            ("{class=''}", "", ""),
+            ("{class=' '}", "", ""),
+        ] {
+            let expected = (id.to_string(), classes.to_string(), String::new());
+            assert_eq!(read(block), expected, "{block}");
+        }
+        // What is no id and no class stays as it is, for the check.
+        for (block, id, pairs) in [
+            ("{id='a b'}", "", "id=a b"),
+            ("{id=''}", "", "id="),
+            ("{#x id=y}", "x", "id=y"),
+            ("{id=x #x}", "x", "id=x"),
+            ("{class='a b.'}", "", "class=a b."),
+            ("{class='a\u{a0}b'}", "", "class=a\u{a0}b"),
+            ("{ID=x Class=y}", "", "ID=x Class=y"),
+        ] {
+            let expected = (id.to_string(), String::new(), pairs.to_string());
+            assert_eq!(read(block), expected, "{block}");
+        }
+        for block in ["{id=x id=y}", "{class=a class=b}", "{id=x #a #b}"] {
             assert_eq!(parse_attrs(block), None, "{block}");
         }
     }
