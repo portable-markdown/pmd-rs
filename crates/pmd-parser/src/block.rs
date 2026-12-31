@@ -182,6 +182,15 @@ pub(crate) fn parse_body(
     content: &str,
     first_line: usize,
 ) -> Result<(Vec<Block>, Vec<Definition>), Error> {
+    // CommonMark reads U+0000 as U+FFFD. No valid file has one.
+    let replaced;
+    let content = match content.contains('\0') {
+        true => {
+            replaced = content.replace('\0', "\u{fffd}");
+            &replaced
+        }
+        false => content,
+    };
     let mut named = Definitions::default();
     if content.contains("]:") {
         // A body that is refused is refused below, for its first error.

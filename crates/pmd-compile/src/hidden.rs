@@ -1,30 +1,59 @@
-//! Leaves out hidden text, which a program reads and a person does not see:
-//! the rule in section 4 of `SPEC.md`.
+//! Leaves out hidden text, which a program reads and a person does not see,
+//! and writes `�` for a control character: the rule in section 4 of `SPEC.md`.
 
-use pmd_parser::{Attrs, Block, BlockKind, Inline, hidden_message, hidden_text};
+use pmd_parser::{
+    Attrs, Block, BlockKind, Inline, control_message, has_control, hidden_message, hidden_text,
+    is_control,
+};
 
 use crate::read::Note;
 
-/// Takes the hidden text out of blocks, with a note for each block and table
-/// row that had some. The note is on the first of its lines in the Markdown
-/// file that has hidden text, or on the line that it starts on if none has
-/// it as it is, as where it is written `&#x200B;`.
+/// What a text had that no page shows.
+#[derive(Default)]
+pub(crate) struct Taken {
+    /// The hidden text, which was taken out.
+    hidden: String,
+    /// The control characters, which `�` stands for now.
+    controls: String,
+}
+
+impl Taken {
+    fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.controls.is_empty()
+    }
+
+    /// What a message says of the control characters and of the hidden text,
+    /// if there were any: that they are `mended`, or that they are there.
+    pub fn messages(&self, mended: bool) -> [Option<String>; 2] {
+        let some = |text: &String| !text.is_empty();
+        [
+            some(&self.controls).then(|| control_message(&self.controls, mended)),
+            some(&self.hidden).then(|| hidden_message(&self.hidden, mended)),
+        ]
+    }
+}
+
+/// Takes the hidden text and the control characters out of blocks, with a
+/// note for each block and table row that had some. The note is on the first
+/// of its lines in the Markdown file that has them, or on the line that it
+/// starts on if none has them as they are, as where one is written
+/// `&#x200B;`.
 pub(crate) fn leave_out(blocks: &mut [Block], markdown: &str) -> Vec<Note> {
-    // Every character of ASCII is seen, and the name or the number of any
-    // other starts with a `&`.
-    if markdown.is_ascii() && !markdown.contains('&') {
+    // Every other character of ASCII is seen, and the name or the number of
+    // one that is not starts with a `&`.
+    if markdown.is_ascii() && !markdown.contains('&') && !has_control(markdown) {
         return Vec::new();
     }
     let mut taken = Vec::new();
     from_blocks(blocks, &mut taken);
-    if taken.iter().all(|(_, hidden)| hidden.is_empty()) {
+    if taken.iter().all(|(_, taken)| taken.is_empty()) {
         return Vec::new();
     }
     taken.sort_by_key(|(start, _)| *start);
     let lines: Vec<&str> = markdown.split('\n').collect();
     let mut notes = Vec::new();
-    for (index, (start, hidden)) in taken.iter().enumerate() {
-        if hidden.is_empty() {
+    for (index, (start, held)) in taken.iter().enumerate() {
+        if held.is_empty() {
             continue;
         }
         // A block or a row ends where the next one starts.
@@ -32,36 +61,44 @@ pub(crate) fn leave_out(blocks: &mut [Block], markdown: &str) -> Vec<Note> {
         let next = starts.find(|line| line > start);
         let end = next.map_or(lines.len(), |line| line - 1);
         let own = lines.get(start.saturating_sub(1)..end).unwrap_or_default();
-        let before = own.iter().position(|line| !hidden_text(line).is_empty());
-        notes.push(Note {
-            line: start + before.unwrap_or(0),
-            text: hidden_message(hidden, true),
-        });
+        let has: [fn(&str) -> bool; 2] = [has_control, |line| !hidden_text(line).is_empty()];
+        for (text, has) in held.messages(true).into_iter().zip(has) {
+            let Some(text) = text else { continue };
+            let before = own.iter().position(|line| has(line)).unwrap_or(0);
+            let line = start + before;
+            notes.push(Note { line, text });
+        }
     }
     notes
 }
 
-/// Takes the hidden text out of `text`, and gives it.
-pub(crate) fn take(text: &mut String) -> String {
-    let mut hidden = String::new();
-    from_text(text, &mut hidden);
-    hidden
+/// Takes the hidden text out of `text`, with `�` for each control character,
+/// and gives them.
+pub(crate) fn take(text: &mut String) -> Taken {
+    let mut taken = Taken::default();
+    take_into(text, &mut taken);
+    taken
 }
 
-/// Adds the line that each block and table row starts on, with the hidden
-/// text that was taken out of it.
-fn from_blocks(blocks: &mut [Block], taken: &mut Vec<(usize, String)>) {
+/// Does the same, and adds them to what was taken before.
+pub(crate) fn take_into(text: &mut String, taken: &mut Taken) {
+    from_pieces(&mut [Some(text)], taken);
+}
+
+/// Adds the line that each block and table row starts on, with what was taken
+/// out of it.
+fn from_blocks(blocks: &mut [Block], taken: &mut Vec<(usize, Taken)>) {
     for block in blocks {
-        let mut hidden = String::new();
+        let mut held = Taken::default();
         match &mut block.kind {
             BlockKind::Heading { attrs, content, .. } => {
-                from_inlines(content, &mut hidden);
-                from_attrs(attrs, &mut hidden);
+                from_inlines(content, &mut held);
+                from_attrs(attrs, &mut held);
             }
-            BlockKind::Paragraph(content) => from_inlines(content, &mut hidden),
+            BlockKind::Paragraph(content) => from_inlines(content, &mut held),
             BlockKind::Code { info, text, .. } => {
-                from_text(info, &mut hidden);
-                from_text(text, &mut hidden);
+                take_into(info, &mut held);
+                take_into(text, &mut held);
             }
             BlockKind::Quote(children) => from_blocks(children, taken),
             BlockKind::List { items, .. } => {
@@ -69,35 +106,35 @@ fn from_blocks(blocks: &mut [Block], taken: &mut Vec<(usize, String)>) {
             }
             BlockKind::Table { head, rows, .. } => {
                 for row in head.iter_mut().chain(rows) {
-                    let mut hidden = String::new();
+                    let mut held = Taken::default();
                     for cell in &mut row.cells {
-                        from_inlines(&mut cell.content, &mut hidden);
+                        from_inlines(&mut cell.content, &mut held);
                     }
-                    from_attrs(&mut row.attrs, &mut hidden);
-                    taken.push((row.line, hidden));
+                    from_attrs(&mut row.attrs, &mut held);
+                    taken.push((row.line, held));
                 }
             }
             BlockKind::Rule => {}
-            BlockKind::Html(text) => from_text(text, &mut hidden),
+            BlockKind::Html(text) => take_into(text, &mut held),
             BlockKind::Directive {
                 attrs, children, ..
             } => {
-                from_attrs(attrs, &mut hidden);
+                from_attrs(attrs, &mut held);
                 from_blocks(children, taken);
             }
         }
-        taken.push((block.line, hidden));
+        taken.push((block.line, held));
     }
 }
 
 /// Takes it out of the text that the inlines of a block or a cell show, in
 /// which markup parts no character from the next, and then out of each text
 /// that they hold besides.
-fn from_inlines(content: &mut [Inline], hidden: &mut String) {
+fn from_inlines(content: &mut [Inline], taken: &mut Taken) {
     let mut pieces = Vec::new();
     shown(content, &mut pieces);
-    from_pieces(&mut pieces, hidden);
-    from_others(content, hidden);
+    from_pieces(&mut pieces, taken);
+    from_others(content, taken);
 }
 
 /// Adds the pieces of the text that inlines show, and `None` for what parts
@@ -116,50 +153,51 @@ fn shown<'a>(content: &'a mut [Inline], pieces: &mut Vec<Option<&'a mut String>>
     }
 }
 
-fn from_others(content: &mut [Inline], hidden: &mut String) {
+fn from_others(content: &mut [Inline], taken: &mut Taken) {
     for inline in content {
         match inline {
             Inline::Text(_) | Inline::Code(_) | Inline::Html(_) => {}
             Inline::Emph(content) | Inline::Strong(content) | Inline::Strike(content) => {
-                from_others(content, hidden);
+                from_others(content, taken);
             }
             Inline::Link {
                 target,
                 title,
                 content,
             } => {
-                from_others(content, hidden);
-                from_text(target, hidden);
-                from_text(title, hidden);
+                from_others(content, taken);
+                take_into(target, taken);
+                take_into(title, taken);
             }
             Inline::Image {
                 target, title, alt, ..
             } => {
                 for text in [alt, target, title] {
-                    from_text(text, hidden);
+                    take_into(text, taken);
                 }
             }
             Inline::Directive { attrs, content, .. } => {
-                from_others(content, hidden);
-                from_attrs(attrs, hidden);
+                from_others(content, taken);
+                from_attrs(attrs, taken);
             }
             Inline::SoftBreak | Inline::HardBreak => {}
         }
     }
 }
 
-fn from_attrs(attrs: &mut Attrs, hidden: &mut String) {
+fn from_attrs(attrs: &mut Attrs, taken: &mut Taken) {
     for (_, value) in &mut attrs.pairs {
-        from_text(value, hidden);
+        take_into(value, taken);
     }
 }
 
-fn from_text(text: &mut String, hidden: &mut String) {
-    from_pieces(&mut [Some(text)], hidden);
-}
-
 /// Takes it out of one text, which is in pieces.
-fn from_pieces(pieces: &mut [Option<&mut String>], hidden: &mut String) {
+fn from_pieces(pieces: &mut [Option<&mut String>], taken: &mut Taken) {
+    for text in pieces.iter_mut().flatten().filter(|text| has_control(text)) {
+        let controls = text.chars().filter(|ch| is_control(*ch));
+        taken.controls.extend(controls);
+        **text = text.replace(is_control, "\u{fffd}");
+    }
     if pieces.iter().flatten().all(|text| text.is_ascii()) {
         return;
     }
@@ -171,7 +209,8 @@ fn from_pieces(pieces: &mut [Option<&mut String>], hidden: &mut String) {
     if found.is_empty() {
         return;
     }
-    hidden.extend(found.iter().map(|range| &whole[range.clone()]));
+    let hidden = found.iter().map(|range| &whole[range.clone()]);
+    taken.hidden.extend(hidden);
     let mut found = found.into_iter().peekable();
     let mut at = 0;
     for piece in pieces {

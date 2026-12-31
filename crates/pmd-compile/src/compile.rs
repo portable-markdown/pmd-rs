@@ -3,12 +3,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
-use pmd_parser::{Block, BlockKind, Inline, asset_id, hidden_message};
+use pmd_parser::{Block, BlockKind, Inline, asset_id};
 
 use crate::address::addresses;
+use crate::hidden::{self, Taken};
 use crate::places::{self, decoded};
 use crate::read::{self, Note};
-use crate::{front, hidden, look, missing, tidy, write};
+use crate::{front, look, missing, tidy, write};
 
 /// The file that a path is written in, and so what it is relative to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,19 +139,19 @@ impl Assets {
     }
 
     /// The id of the asset that holds the file at `path`, which is read and
-    /// added if this is the first time it is named, and the hidden text that
-    /// was then left out of it.
+    /// added if this is the first time it is named, and what was then taken
+    /// out of it.
     pub fn embed(
         &mut self,
         sources: &Sources<'_>,
         origin: Origin,
         path: &str,
         kind: Kind,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, Taken), String> {
         let key = (origin == Origin::Style, path.to_string());
-        let mut hidden = String::new();
+        let mut taken = Taken::default();
         if let Some(id) = self.paths.get(&key) {
-            return Ok((id.clone(), hidden));
+            return Ok((id.clone(), taken));
         }
         let bytes = (sources.load)(origin, path).map_err(|why| format!("`{path}`: {why}"))?;
         let (family, wanted) = match kind {
@@ -163,7 +164,7 @@ impl Assets {
         let data = if media_type == "image/svg+xml" {
             let text = std::str::from_utf8(&bytes).map_err(|_| format!("`{path}` is not UTF-8"))?;
             let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
-            hidden = hidden::take(&mut text);
+            taken = hidden::take(&mut text);
             // A line that starts as a section marker does cannot stand in
             // the file as text.
             if text.lines().any(|line| line.starts_with("%PMD:")) {
@@ -181,7 +182,7 @@ impl Assets {
             data,
         });
         self.paths.insert(key, id.clone());
-        Ok((id, hidden))
+        Ok((id, taken))
     }
 }
 
@@ -638,13 +639,12 @@ impl Targets<'_, '_> {
                         let embedded =
                             self.assets
                                 .embed(self.sources, Origin::Markdown, &path, Kind::Image);
-                        let (id, hidden) = embedded.map_err(|text| Error {
+                        let (id, taken) = embedded.map_err(|text| Error {
                             line: Some(line),
                             text: format!("image {text}"),
                         })?;
-                        if !hidden.is_empty() {
-                            let hidden = hidden_message(&hidden, true);
-                            self.note(line, format!("image `{path}`: {hidden}"));
+                        for text in taken.messages(true).into_iter().flatten() {
+                            self.note(line, format!("image `{path}`: {text}"));
                         }
                         out.push(Inline::Image {
                             target: format!("asset:{id}"),

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use pmd_font::{Sfnt, boxes, cut};
-use pmd_parser::{Block, BlockKind, Inline, hidden_message};
+use pmd_parser::{Block, BlockKind, Inline};
 
 use crate::compile::{Asset, Assets, Kind, Origin, Sources};
 use crate::hidden;
@@ -295,14 +295,10 @@ impl Needs {
 
     /// The font of the reserve that a character comes from which the font of
     /// the face lacks. The last to be asked is the font of code for the text,
-    /// and that of the text for code. A character that none has is in a box,
-    /// and so is every control character.
+    /// and that of the text for code. A character that none has is in a box.
     fn reserve(&self, face: usize, ch: char) -> Option<usize> {
         if is_refused(ch) {
             return None;
-        }
-        if ch.is_control() {
-            return Some(BOXES);
         }
         let first = (is_emoji(ch) || self.emoji.contains(&ch)).then_some(EMOJI);
         let last = if face == CODE { REGULAR } else { CODE };
@@ -461,9 +457,8 @@ pub(crate) fn given(
 ) -> Result<String, String> {
     let style = style.replace("\r\n", "\n").replace('\r', "\n");
     for (line, text) in (1..).zip(style.split('\n')) {
-        let hidden = hidden::take(&mut text.to_string());
-        if !hidden.is_empty() {
-            let hidden = hidden_message(&hidden, false);
+        let taken = hidden::take(&mut text.to_string());
+        if let Some(hidden) = taken.messages(false).into_iter().flatten().next() {
             return Err(format!("line {line} of the style sheet has {hidden}"));
         }
     }

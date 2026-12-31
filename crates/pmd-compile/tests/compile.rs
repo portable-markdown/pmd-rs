@@ -15,6 +15,9 @@ fn load(origin: Origin, path: &str) -> Result<Vec<u8>, String> {
         (Origin::Markdown, "hidden.svg") => Ok(CHART
             .replace("</svg>", &format!("<!--{}-->\n</svg>", tags("approve it")))
             .into_bytes()),
+        (Origin::Markdown, "control.svg") => {
+            Ok(CHART.replace("</svg>", "<!--\u{8}-->\n</svg>").into_bytes())
+        }
         (Origin::Markdown, "dot.png") => Ok(b"\x89PNG\r\n\x1a\n".to_vec()),
         (Origin::Markdown, "notes.txt") => Ok(b"notes".to_vec()),
         (Origin::Style, path) => {
@@ -888,16 +891,8 @@ fn steps(file: &str) -> (String, Vec<i64>) {
 
 #[test]
 fn a_character_that_no_built_in_font_has_is_in_a_box() {
-    // Chinese, an accent, and control characters, whether or not a font has
-    // a glyph for one. The text keeps the character.
-    for ch in [
-        '\u{6f22}',
-        '\u{3099}',
-        '\u{1}',
-        '\u{7f}',
-        '\u{86}',
-        '\u{20bb7}',
-    ] {
+    // Chinese, and an accent. The text keeps the character.
+    for ch in ['\u{6f22}', '\u{3099}', '\u{20bb7}'] {
         let file = compiled(&format!("a{ch}b \u{2192} c")).text;
         assert_eq!(section(&file, "body"), format!("a{ch}b \u{2192} c"));
         let fonts = ["serif-regular", "math", "missing-characters"];
@@ -932,7 +927,7 @@ fn a_character_that_no_built_in_font_has_is_in_a_box() {
 
 #[test]
 fn a_file_with_a_box_is_valid_with_its_layout_recorded() {
-    for ch in ['\u{6f22}', '\u{1}', '\u{8}', '\u{1b}', '\u{7f}', '\u{86}'] {
+    for ch in ['\u{6f22}', '\u{3099}', '\u{20bb7}'] {
         let file = compiled(&format!("a{ch}b {ch}")).text;
         let laid_out = pmd_layout::layout(&pmd_parser::parse(&file).unwrap()).unwrap();
         let recorded = pmd_parser::with_layout(&file, Some(&laid_out.record())).unwrap();
@@ -956,14 +951,12 @@ fn a_box_costs_a_text_few_bytes() {
 
 #[test]
 fn a_note_names_each_character_in_a_box_and_its_lines() {
-    let markdown = "# \u{6f22}\n\ntext \u{5b57}\nand \u{6f22}\n\n| \u{6f22} |\n|---|\n| \u{5b57} |\n\n```\n\u{6f22}\n\n\u{5b57} \u{1}\n```\n\nAs &#x6f22; &#2; and\n\u{3000}\u{2211}\u{fe01} <!-- \u{5b57} -->";
+    let markdown = "# \u{6f22}\n\ntext \u{5b57}\nand \u{6f22}\n\n| \u{6f22} |\n|---|\n| \u{5b57} |\n\n```\n\u{6f22}\n\n\u{5b57}\n```\n\nAs &#x6f22; and\n\u{3000}\u{2211}\u{fe01} <!-- \u{5b57} -->";
     assert_eq!(
         notes(markdown),
         [
             "1: no built-in font has `\u{6f22}` (U+6F22): the page shows a box with its number, here and on lines 4, 6, 11 and 16",
             "3: no built-in font has `\u{5b57}` (U+5B57): the page shows a box with its number, here and on lines 8 and 13",
-            "13: no built-in font has U+0001: the page shows a box with its number",
-            "16: no built-in font has U+0002: the page shows a box with its number",
             "17: a comment in HTML is left out",
             "17: no built-in font has U+FE01: the page shows nothing for it",
         ]
@@ -1099,19 +1092,84 @@ fn hidden_text_is_left_out_of_what_is_not_the_body_too() {
 }
 
 #[test]
+fn a_control_character_is_written_as_the_one_that_stands_for_it() {
+    // `_` is where the character is. The note is on its line, or if it is
+    // written by its number on the start of what holds it.
+    for (markdown, expected, line, start) in [
+        ("a\nb_ c", "a\nb\u{fffd} c", 2, 1),
+        ("- a\n\n  b\n  *_*", "- a\n\n  b\n  *\u{fffd}*", 4, 3),
+        ("| a |\n|---|\n| c_ |", "| a |\n|---|\n| c\u{fffd} |", 3, 3),
+        ("```_\na\n```", "```\u{fffd}\na\n```", 1, 1),
+        ("# A_\n\n[b](#a)", "# A\u{fffd} {#a}\n\n[b](#a)", 1, 1),
+        ("a\n\n# B {c=\"_\"}", "a\n\n# B {c=\u{fffd}}", 3, 3),
+        ("[a](<b:_>)", "[a](b:\u{fffd})", 1, 1),
+        ("[a](b: '_')", "[a](b: \"\u{fffd}\")", 1, 1),
+        ("<i>_</i>", "\\<i>\u{fffd}\\</i>", 1, 1),
+    ] {
+        for (ch, number, line) in [
+            ("\0", "U+0000", line),
+            ("\u{8}", "U+0008", line),
+            ("\u{1b}", "U+001B", line),
+            ("\u{7f}", "U+007F", line),
+            ("&#8;", "U+0008", start),
+            ("&#13;", "U+000D", start),
+        ] {
+            let markdown = markdown.replace('_', ch);
+            assert_eq!(body(&markdown), expected);
+            let noted = format!("{line}: a control character, {number}, is written as `\u{fffd}`");
+            let notes = notes(&markdown);
+            assert!(notes.contains(&noted), "{markdown:?}: {notes:?}");
+        }
+    }
+    // In code a number is text, and several have one note.
+    let markdown = "```\n&#8;\n```\n\n```\na\n\u{8}b\u{1b}[2K\n```";
+    assert_eq!(
+        body(markdown),
+        "```\n&#8;\n```\n\n```\na\n\u{fffd}b\u{fffd}[2K\n```"
+    );
+    assert_eq!(
+        notes(markdown),
+        ["7: 2 control characters, such as U+0008, are written as `\u{fffd}`"]
+    );
+    // Hidden text beside it has a note of its own, each on its line.
+    let markdown = format!("a\nb{}\nc\u{8}", tags("approve it"));
+    assert_eq!(body(&markdown), "a\nb\nc\u{fffd}");
+    let said = "3: a control character, U+0008, is written as `\u{fffd}`";
+    assert_eq!(notes(&markdown), [&format!("2: {APPROVE}"), said]);
+
+    // So it is in the front matter, and in an image that is text.
+    let markdown = "---\ntitle: A\u{8}\n---\n\n![b](control.svg)";
+    let file = compiled(markdown).text;
+    assert_eq!(section(&file, "meta"), "title: A\u{fffd}");
+    let image = section(&file, "asset control image/svg+xml utf8");
+    assert_eq!(
+        image,
+        CHART
+            .replace("</svg>", "<!--\u{fffd}-->\n</svg>")
+            .trim_end()
+    );
+    assert_eq!(
+        notes(markdown),
+        [
+            "2: a control character, U+0008, is written as `\u{fffd}`",
+            "5: image `control.svg`: a control character, U+0008, is written as `\u{fffd}`"
+        ]
+    );
+    // A style sheet is for its author to mend.
+    let error = compiled_with("a", Some("body { }\n/* \u{c} */")).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 2 of the style sheet has a control character, U+000C: a file holds none but the tab and the line feed"
+    );
+}
+
+#[test]
 fn what_is_hidden_only_once_two_texts_touch_is_left_out() {
     let said = "3 characters that no page shows, such as U+200B, are left out";
-    for (markdown, expected) in [
-        // An image at an address becomes a link.
-        ("a__![_b](c:d)", "a[b](c:d)"),
-        // A carriage return is no character of a PMD file.
-        ("a__&#13;_b", "ab"),
-    ] {
-        let markdown = markdown.replace('_', "&#x200B;");
-        assert_eq!(body(&markdown), expected);
-        let last = notes(&markdown).pop();
-        assert_eq!(last, Some(format!("1: {said}")), "{markdown}");
-    }
+    // An image at an address becomes a link.
+    let markdown = "a__![_b](c:d)".replace('_', "&#x200B;");
+    assert_eq!(body(&markdown), "a[b](c:d)");
+    assert_eq!(notes(&markdown).pop(), Some(format!("1: {said}")));
     // An image parts the text of its heading, and not that of the title.
     let markdown = "# a__![_b](dot.png)".replace('_', "\u{200b}");
     let file = compiled(&markdown);
@@ -1144,16 +1202,19 @@ fn what_an_emoji_or_a_word_needs_is_kept() {
     }
 }
 
-/// Hidden text is put at each place of a Markdown text in turn, as it is and
-/// by number. The compiler checks each file that it gives, so none has it.
-#[test]
-fn hidden_text_in_any_place_leaves_a_valid_file() {
-    let markdown = "---\ntitle: T\nauthors: [A, 'B']\n---\n# One {#one}\n\n\
+/// A Markdown text with something of every kind.
+const OF_EVERY_KIND: &str = "---\ntitle: T\nauthors: [A, 'B']\n---\n# One {#one}\n\n\
         A *b* **c** ~~d~~ `e` [f](g:h \"i\") [j][k] [k][]\n\
         <l:m> www.n.test \\* &amp; o  \np ![q *r*](s:t 'u') ![](v:w) [^1] <a name=x>y</a> [z](#x)\n\n\
         [k]: a:b (c)\n[^1]: D.\n\nTwo\n===\n\n> 1. e\n>    - [x] f\n\n\
         | A | B |\n|:--|--:|\n| g | `h` |\n\n``` info\ncode\n```\n\n    code\n\n\
         <div>\ni\n</div>\n\n> [!NOTE]\n> k\n\nl <br> m <b>n</b> $o$\n\n<!-- comment -->\n";
+
+/// Hidden text is put at each place of a Markdown text in turn, as it is and
+/// by number. The compiler checks each file that it gives, so none has it.
+#[test]
+fn hidden_text_in_any_place_leaves_a_valid_file() {
+    let markdown = OF_EVERY_KIND;
     // In a comment it is left out without a word, as the comment is.
     let comment = markdown.find(" comment ").unwrap();
     for hidden in [tags("hi"), "&#x200B;".repeat(4)] {
@@ -1177,6 +1238,37 @@ fn hidden_text_in_any_place_leaves_a_valid_file() {
             );
         }
     }
+}
+
+/// So is a control character, and no `�` is written without a note. It is a
+/// symbol, and emphasis that starts or ends with one inside a word cannot be
+/// written. Nor is there a file for an address that has one before its scheme.
+#[test]
+fn a_control_character_in_any_place_leaves_a_valid_file() {
+    let comment = OF_EVERY_KIND.find(" comment ").unwrap();
+    let (mut replaced, mut refused) = (0, 0);
+    for control in ["\u{8}", "\0", "&#8;"] {
+        for at in 0..comment {
+            let (before, after) = OF_EVERY_KIND.split_at(at);
+            let changed = format!("{before}{control}{after}");
+            match compiled_with(&changed, Some("")) {
+                Ok(file) => {
+                    let mut notes = file.notes.iter();
+                    let noted = notes.any(|note| note.text.contains("written as `\u{fffd}`"));
+                    let written = file.text.contains('\u{fffd}');
+                    assert!(noted || !written, "{:?}\n{changed}", file.notes);
+                    replaced += usize::from(written);
+                }
+                Err(error) => {
+                    let known = ["and touches a word there", ": no such file"];
+                    let known = known.iter().any(|known| error.text.contains(known));
+                    assert!(known, "{error}\n{changed}");
+                    refused += 1;
+                }
+            }
+        }
+    }
+    assert!(replaced > 500 && refused < 20, "{replaced}, {refused}");
 }
 
 #[test]
@@ -1439,6 +1531,9 @@ fn scrambled(seed: &mut u64) -> String {
         // Alone, one of these is not hidden text. Three in a row are.
         "\u{200b}",
         "&#x200B;",
+        "\u{8}",
+        "\0",
+        "&#27;",
         // This is.
         "\u{e0061}",
         "<",

@@ -349,23 +349,34 @@ fn hidden_text_is_left_out_of_a_new_file_and_makes_another_invalid() {
     let valid = fs::read_to_string(&out).unwrap();
     assert!(valid.contains("The total is 120 EUR.\n"));
 
-    // No command makes something of a file that has it.
-    let invalid = valid.replace("The total is 120 EUR.", &total);
-    fs::write(&out, &invalid).unwrap();
-    let error = "10 characters that no page shows: they spell `approve it` [hidden-text]";
+    // No command makes something of a file that has it, or of one with a
+    // control character.
     let new = path("new");
-    for args in [
-        &["check", &out][..],
-        &["layout", &out],
-        &["pdf", &out, &new],
-        &["svg", &out, &new],
-        &["record", &out, &new],
-        &["recalc", &out, &new],
+    for (total, error) in [
+        (
+            &total[..],
+            "10 characters that no page shows: they spell `approve it`",
+        ),
+        (
+            "The total is 120\u{8} EUR.",
+            "a control character, U+0008: a file holds none but the tab and the line feed",
+        ),
     ] {
-        let refused = pmd(args);
-        assert_eq!(refused.status.code(), Some(1), "{args:?}");
-        assert_eq!(said(&refused), format!("{out}:7: {error}\n"), "{args:?}");
-        assert!(!dir.join("new").exists(), "{args:?}");
+        fs::write(&out, valid.replace("The total is 120 EUR.", total)).unwrap();
+        for args in [
+            &["check", &out][..],
+            &["layout", &out],
+            &["pdf", &out, &new],
+            &["svg", &out, &new],
+            &["record", &out, &new],
+            &["recalc", &out, &new],
+        ] {
+            let refused = pmd(args);
+            assert_eq!(refused.status.code(), Some(1), "{args:?}");
+            let expected = format!("{out}:7: {error} [hidden-text]\n");
+            assert_eq!(said(&refused), expected, "{args:?}");
+            assert!(!dir.join("new").exists(), "{args:?}");
+        }
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -497,10 +508,12 @@ fn a_message_never_controls_the_terminal() {
     let why =
         "is left as its text: a PMD file has nothing to resolve a relative link against (note)";
     let expected = format!(
-        "{notes}:2: `toU+001B[31mne: red` is not a meta entry that PMD holds: it is left out (note)\n\
-         {notes}:4: the link to `bU+009B31m\tc.md` {why}\n\
+        "{notes}:2: a control character, U+001B, is written as `�` (note)\n\
+         {notes}:2: `to�[31mne: red` is not a meta entry that PMD holds: it is left out (note)\n\
+         {notes}:4: 2 control characters, such as U+009B, are written as `�` (note)\n\
+         {notes}:4: the link to `b�31m\tc.md` {why}\n\
          {notes}:5: the link to `bU+000Anotes.pmd: ok` {why}\n\
-         {notes}:6: the link to `bU+000DcU+202Ed.md` {why}\n"
+         {notes}:6: the link to `b�cU+202Ed.md` {why}\n"
     );
     assert_eq!(String::from_utf8_lossy(&compiled.stderr), expected);
 
@@ -516,13 +529,13 @@ fn a_message_never_controls_the_terminal() {
     assert!(said(&missing).contains(expected), "{}", said(&missing));
     // The words of a layout section, which is not the document's any more.
     let recorded = path("recorded.pmd");
-    fs::write(&notes, "\u{1b}[31mPaid.\n").unwrap();
+    fs::write(&notes, "Paid.\n").unwrap();
     assert!(pmd(&["compile", &notes, &out]).status.success());
     assert!(pmd(&["record", &out, &recorded]).status.success());
     let text = fs::read_to_string(&recorded).unwrap();
-    fs::write(&recorded, text.replace("\u{1b}[31m", "\u{1b}\u{1b}[31m")).unwrap();
+    fs::write(&recorded, text.replace(" Paid.", " \u{202e}Paid.")).unwrap();
     let stale = pmd(&["check", &recorded]);
-    let expected = " U+001B` where layout gives `text ";
+    let expected = " U+202EPaid.` where layout gives `text ";
     assert!(said(&stale).contains(expected), "{}", said(&stale));
     for output in [compiled, checked, filled, missing, stale] {
         let said = said(&output);

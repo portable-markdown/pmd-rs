@@ -1,7 +1,5 @@
 //! Reads the block at the top of a Markdown file as meta entries.
 
-use pmd_parser::hidden_message;
-
 use crate::hidden;
 use crate::read::Note;
 
@@ -394,9 +392,10 @@ fn add(
     notes: &mut Vec<Note>,
 ) {
     let (mut key, mut value) = (key.to_string(), value.to_string());
-    let hidden = hidden::take(&mut key) + &hidden::take(&mut value);
-    if !hidden.is_empty() {
-        note(notes, line, &hidden_message(&hidden, true));
+    let mut taken = hidden::take(&mut key);
+    hidden::take_into(&mut value, &mut taken);
+    for text in taken.messages(true).into_iter().flatten() {
+        notes.push(Note { line, text });
     }
     let (key, value) = (key.trim(), value.trim());
     let key = match key.to_ascii_lowercase().replace('_', "-").as_str() {

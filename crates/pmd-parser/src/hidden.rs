@@ -51,6 +51,42 @@ pub(crate) fn turns_text(ch: char) -> bool {
     )
 }
 
+/// Whether a character is a control character other than the tab and the line
+/// feed, which are the two that a file may hold.
+pub fn is_control(ch: char) -> bool {
+    ch.is_control() && !matches!(ch, '\t' | '\n')
+}
+
+/// Whether `text` holds one. In UTF-8 those above U+007F are the byte C2 and
+/// one from 80 to 9F. Every byte is looked at, with no way out before the end,
+/// which a compiler makes many times faster than a search.
+pub fn has_control(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let low = |byte: u8| (byte < 0x20) & (byte != b'\t') & (byte != b'\n') | (byte == 0x7f);
+    let high = |lead: u8, byte: u8| (lead == 0xc2) & (byte < 0xa0);
+    let pairs = || bytes.iter().zip(bytes.get(1..).unwrap_or_default());
+    bytes.iter().fold(false, |found, &byte| found | low(byte))
+        || !text.is_ascii() && pairs().fold(false, |found, (&lead, &byte)| found | high(lead, byte))
+}
+
+/// What a message says of `controls`, the control characters of a text: how
+/// many they are, and which is the first. If `�` stands for them in what is
+/// written, it says so.
+pub fn control_message(controls: &str, replaced: bool) -> String {
+    let first = controls.chars().next().map_or(0, u32::from);
+    let (what, are) = match controls.chars().count() {
+        1 => (format!("a control character, U+{first:04X}"), "is"),
+        count => (
+            format!("{count} control characters, such as U+{first:04X}"),
+            "are",
+        ),
+    };
+    match replaced {
+        true => format!("{what}, {are} written as `�`"),
+        false => format!("{what}: a file holds none but the tab and the line feed"),
+    }
+}
+
 /// Whether a character is a tag. Most of them stand for the character of
 /// ASCII whose number is U+E0000 less.
 fn is_tag(ch: char) -> bool {
@@ -133,10 +169,10 @@ pub fn hidden_message(hidden: &str, left_out: bool) -> String {
     format!("{count} {characters} that no page shows{left}: {they_spell} `{spelled}`")
 }
 
-/// Adds an error for each line of the file that holds hidden text as it is
-/// written, and for each block and table row whose text holds it as it is
-/// read, when `&#x200B;` is the character of that number and no markup is
-/// left between two characters.
+/// Adds an error for each line of the file that holds hidden text or a control
+/// character as it is written, and for each block and table row whose text
+/// holds it as it is read, when `&#x200B;` is the character of that number and
+/// no markup is left between two characters.
 pub(crate) fn check(doc: &Document<'_>, errors: &mut Vec<Error>) {
     let mut read = Read {
         reported: HashSet::new(),
@@ -144,6 +180,14 @@ pub(crate) fn check(doc: &Document<'_>, errors: &mut Vec<Error>) {
         others: String::new(),
         errors,
     };
+    for (start, text) in doc.written.iter().filter(|(_, text)| has_control(text)) {
+        for (line, text) in (*start..).zip(text.split('\n')) {
+            let found = stretches(text, is_control).map(|range| &text[range]);
+            let controls: Vec<&str> = found.collect();
+            read.control(line, &controls.concat());
+            read.reported.extend(controls);
+        }
+    }
     for (start, text) in doc.written.iter().filter(|(_, text)| !text.is_ascii()) {
         for (line, text) in (*start..).zip(text.split('\n')) {
             let found = hidden_text(text).into_iter().map(|range| &text[range]);
@@ -160,7 +204,8 @@ pub(crate) fn check(doc: &Document<'_>, errors: &mut Vec<Error>) {
 
 /// Looks for hidden text in blocks as they are read.
 struct Read<'a, 'e> {
-    /// The hidden text of the file as it is written, which has its error.
+    /// The hidden text and the control characters of the file as it is
+    /// written, which have their errors.
     reported: HashSet<&'a str>,
     /// The text of the block that is being looked at.
     shown: String,
@@ -171,6 +216,13 @@ struct Read<'a, 'e> {
 }
 
 impl Read<'_, '_> {
+    fn control(&mut self, line: usize, controls: &str) {
+        if !controls.is_empty() {
+            let message = control_message(controls, false);
+            self.errors.push(Error::new(line, "hidden-text", message));
+        }
+    }
+
     fn error(&mut self, line: usize, hidden: &str) {
         if !hidden.is_empty() {
             let message = hidden_message(hidden, false);
@@ -266,11 +318,16 @@ impl Read<'_, '_> {
     /// Looks for hidden text in what was gathered of the block or table row
     /// that starts on `line`.
     fn look(&mut self, line: usize) {
-        let mut hidden = String::new();
+        let (mut hidden, mut controls) = (String::new(), String::new());
         for text in [&self.shown, &self.others] {
+            if has_control(text) {
+                let found = stretches(text, is_control).map(|range| &text[range]);
+                controls.extend(found.filter(|text| !self.reported.contains(text)));
+            }
             let found = hidden_text(text).into_iter().map(|range| &text[range]);
             hidden.extend(found.filter(|text| !self.reported.contains(text)));
         }
+        self.control(line, &controls);
         self.error(line, &hidden);
         self.shown.clear();
         self.others.clear();
@@ -484,6 +541,109 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_control_character_is_any_but_the_tab_and_the_line_feed() {
+        let controls: Vec<char> = ('\0'..='\u{ffff}').filter(|ch| is_control(*ch)).collect();
+        let expected = ('\0'..='\u{1f}').chain('\u{7f}'..='\u{9f}');
+        let expected = expected.filter(|ch| !matches!(ch, '\t' | '\n'));
+        assert_eq!(controls, expected.collect::<Vec<_>>());
+        for ch in '\0'..='\u{ffff}' {
+            let texts = [format!("{ch}"), format!("a{ch}"), format!("é{ch}b")];
+            let found = texts.map(|text| has_control(&text));
+            assert_eq!(found, [is_control(ch); 3], "{ch:?}");
+        }
+        // The bytes of others that have one of those bytes in them.
+        assert!(!has_control("\u{c2}\u{80a0}\u{2085}\u{10ffff}"));
+        assert!(!has_control(""));
+        let said = |controls: &str| [false, true].map(|done| control_message(controls, done));
+        assert_eq!(
+            said("\u{8}"),
+            [
+                "a control character, U+0008: a file holds none but the tab and the line feed",
+                "a control character, U+0008, is written as `�`"
+            ]
+        );
+        assert_eq!(
+            said("\u{1b}\u{85}"),
+            [
+                "2 control characters, such as U+001B: a file holds none but the tab and the line feed",
+                "2 control characters, such as U+001B, are written as `�`"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_control_character_is_reported_on_its_line_in_every_section() {
+        let file = "%PMD-0.1\n%PMD:meta\ntitle: A_\n%PMD:body\na _b\n_ c :field{name=d}\n\n\
+            ```\ne\n_\n```\n\n[f _](<g:_> \"_\") ![h](asset:k)\n%PMD:style\nbody { }\n\
+            /* _ */\n%PMD:asset k image/svg+xml utf8\n<svg>\n<!--_-->\n</svg>\n\
+            %PMD:asset l font/ttf base64\naGk=\n%PMD:layout\nversion 1\nface l\n\
+            page 10 10 1\nfont 0 1000 000000\ntext 5 0 a_\n%PMD:form\nd: _\n%PMD:comments\n\
+            ::: comment {by=\"_\"}\nm_\n:::\n%PMD:signature _\n_\n%PMD:end\n";
+        for ch in [
+            '\0', '\u{1}', '\u{8}', '\u{b}', '\u{c}', '\u{1b}', '\u{7f}', '\u{80}', '\u{9f}',
+        ] {
+            let found = errors(&file.replace('_', &ch.to_string()));
+            let expected: Vec<String> = (1..)
+                .zip(file.lines())
+                .filter(|(_, text)| text.contains('_'))
+                .map(|(line, text)| {
+                    let mut controls = String::new();
+                    controls.extend(text.matches('_').map(|_| ch));
+                    format!(
+                        "{line}: {} [hidden-text]",
+                        control_message(&controls, false)
+                    )
+                })
+                .collect();
+            assert_eq!(expected.len(), 13);
+            assert_eq!(found, expected, "{ch:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_character_by_its_number_is_reported_as_the_body_is_read() {
+        let error = "a control character, U+0008: a file holds none but the tab and the line feed [hidden-text]";
+        for (body, line) in [
+            ("a\nb_", 4),
+            ("a\n\n# _b", 6),
+            ("| b |\n|---|\n| c |\n| _ |", 7),
+            ("~~~ a_\nb\n~~~", 4),
+            ("[a](b:c_)", 4),
+            ("[a](b:c '_')", 4),
+            ("[a]\n\n[a]: b:_ 'c'", 4),
+            ("<b:c>\n\n![a_](asset:d)", 6),
+            ("a\n\n# b {c='d_'}", 6),
+            (":field{name=b c='_'}", 4),
+            ("a\n\n::: b {c='_'}\nd\n\ne\n:::", 6),
+        ] {
+            let tail = "%PMD:asset d image/png base64\naGk=\n%PMD:end\n";
+            let src = file(&body.replace('_', "&#8;")).replace("%PMD:end\n", tail);
+            assert_eq!(errors(&src), [format!("{line}: {error}")], "{body}");
+        }
+        // A carriage return can stand in no other way in a file.
+        assert_eq!(errors(&file("a&#13;b")).len(), 1);
+        // The number zero is U+FFFD, a tab and a line end are none, and in
+        // code a number is text.
+        for body in [
+            "a&#0;b",
+            "a&#9;b&Tab;c&#10;d&NewLine;",
+            "`&#8;`\n\n    &#8;",
+            "\\&#8;",
+        ] {
+            assert_eq!(errors(&file(body)), [""; 0], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_body_has_the_character_that_stands_for_another_where_it_has_none() {
+        let doc = file("a\0b [\0](c:\0) `\0`\n\n\0");
+        let doc = parse(&doc).unwrap();
+        let replaced = file("a\u{fffd}b [\u{fffd}](c:\u{fffd}) `\u{fffd}`\n\n\u{fffd}");
+        assert_eq!(doc.body, parse(&replaced).unwrap().body);
+        assert_eq!(check(&doc).len(), 2);
+    }
+
     /// Four characters by number are put at each place of a body in turn:
     /// after a backslash one of them is text, which leaves three. Wherever
     /// they are read as characters, the file is not valid.
@@ -525,6 +685,9 @@ mod tests {
             "\u{1f3f4}\u{e0067}",
             "\u{200b}*\u{200b}*",
             "- \u{e0061}\n",
+            "\u{8}a\u{c}b\n",
+            "&#8;",
+            "&#8;a&#12;",
         ] {
             in_line_with_length(
                 12_000,
