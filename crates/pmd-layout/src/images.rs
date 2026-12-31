@@ -1,6 +1,6 @@
 //! Embedded images and their sizes: section 5 of `LAYOUT.md`.
 
-use pmd_parser::Document;
+use pmd_parser::{Document, asset_id};
 use pmd_style::{Style, Units, div_round};
 
 use crate::text::{Paint, Placed, Problem};
@@ -12,6 +12,7 @@ const PX: i64 = 750;
 pub struct Image {
     /// The id of its asset.
     pub id: String,
+    /// In small letters.
     pub media_type: String,
     pub bytes: Vec<u8>,
     /// Its intrinsic size.
@@ -49,7 +50,7 @@ impl Images {
         style: &Style,
         available: Units,
     ) -> Result<Placed, Problem> {
-        let Some(id) = target.strip_prefix("asset:") else {
+        let Some(id) = asset_id(target) else {
             return Err((
                 "external-image",
                 format!("image `{target}` is not an embedded asset"),
@@ -88,14 +89,15 @@ fn load(doc: &Document<'_>, id: &str) -> Result<Image, Problem> {
         .asset(id)
         .ok_or_else(|| ("unknown-asset", format!("no asset has the id `{id}`")))?;
     let bytes = asset.bytes().map_err(|e| (e.code, e.message))?;
-    let size = match asset.media_type {
+    let media_type = asset.kind();
+    let size = match media_type.as_str() {
         "image/png" => png_size(&bytes).map(|(w, h)| (i64::from(w) * PX, i64::from(h) * PX)),
         "image/jpeg" => jpeg_size(&bytes).map(|(w, h)| (i64::from(w) * PX, i64::from(h) * PX)),
         "image/svg+xml" => std::str::from_utf8(&bytes).ok().and_then(svg_size),
-        other => {
+        _ => {
             return Err(bad(
                 id,
-                &format!("is `{other}`, not a PNG, JPEG or SVG image"),
+                &format!("is `{}`, not a PNG, JPEG or SVG image", asset.media_type),
             ));
         }
     };
@@ -105,7 +107,7 @@ fn load(doc: &Document<'_>, id: &str) -> Result<Image, Problem> {
     }
     Ok(Image {
         id: id.to_string(),
-        media_type: asset.media_type.to_string(),
+        media_type,
         bytes,
         width,
         height,

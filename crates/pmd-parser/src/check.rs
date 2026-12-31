@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Attrs, Block, BlockKind, Definition, Document, Inline};
+use crate::ast::{Attrs, Block, BlockKind, Definition, Document, Inline, asset_id};
 use crate::error::Error;
 use crate::hidden;
 use crate::recorded::{Record, Recorded};
@@ -443,10 +443,10 @@ impl<'d> Checker<'d, '_> {
             Ok(recorded) => recorded,
             Err(error) => return self.errors.push(error),
         };
-        let kind = |id: &str| self.doc.asset(id).map(|asset| asset.media_type);
+        let kind = |id: &str| self.doc.asset(id).map(|asset| asset.kind());
         let mut problems = Vec::new();
         for (index, face) in recorded.faces.iter().enumerate() {
-            if !matches!(kind(face), Some("font/ttf" | "font/otf")) {
+            if !matches!(kind(face).as_deref(), Some("font/ttf" | "font/otf")) {
                 let message = format!("face {index}: no font asset has the id `{face}`");
                 problems.push((raw.line + 2 + index, message));
             }
@@ -595,7 +595,7 @@ impl<'d> Checker<'d, '_> {
     }
 
     fn target(&mut self, target: &str, image: bool, line: usize) {
-        let problem = if let Some(id) = target.strip_prefix("asset:") {
+        let problem = if let Some(id) = asset_id(target) {
             self.doc
                 .asset(id)
                 .is_none()
@@ -771,6 +771,11 @@ mod tests {
             [("bad-layout", 12)]
         );
         assert_eq!(codes("a", &layout("page 10 10")), [("bad-layout", 11)]);
+        // A media type is the same in capital letters.
+        let good = good
+            .replace("font/ttf", "Font/TTF")
+            .replace("image/png", "IMAGE/png");
+        assert_eq!(codes("a", &good), []);
         assert_eq!(
             codes("a", "%PMD:layout\nversion 7\n"),
             [("unsupported-layout", 6)]
@@ -781,6 +786,18 @@ mod tests {
     fn valid_references_pass() {
         let body = "# A {#a}\n\n[up](#a) [out](https://example.com) [mail](mailto:a@example.com) ![pic](asset:p) [file](asset:p)\n\n:span[here]{#b} and [there](#b)";
         assert_eq!(codes(body, "%PMD:asset p image/png base64\naGk=\n"), []);
+    }
+
+    #[test]
+    fn the_case_of_letters_counts_in_an_asset_id_and_not_before_it() {
+        let asset = "%PMD:asset p image/png base64\naGk=\n";
+        let good = "![a](ASSET:p) [b](Asset:p) ![c][d]\n\n[d]: aSSeT:p";
+        assert_eq!(codes(good, asset), []);
+        let bad = "![a](ASSET:P)\n\n[b](asset:P)\n\n![c](ASSET:)\n\n[d](ASSET:x)";
+        assert_eq!(
+            codes(bad, asset),
+            [4, 6, 8, 10].map(|line| ("unknown-asset", line))
+        );
     }
 
     #[test]

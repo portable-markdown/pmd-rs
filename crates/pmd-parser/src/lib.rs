@@ -35,7 +35,7 @@ mod unicode;
 
 pub use ast::{
     Align, Asset, Attrs, Block, BlockKind, Cell, Comment, Comments, Definition, Document, Encoding,
-    Field, Form, Heading, Inline, Join, Raw, Signature, TableRow, ticked,
+    Field, Form, Heading, Inline, Join, Raw, Signature, TableRow, asset_id, ticked,
 };
 pub use attrs::{is_id, split_trailing_attrs};
 pub use check::{check, is_language_tag};

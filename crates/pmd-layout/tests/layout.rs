@@ -1642,6 +1642,26 @@ fn an_image_must_be_an_embedded_image() {
     assert_eq!(code_of("![x](asset:serif-regular)", ""), "bad-image");
 }
 
+#[test]
+fn capital_letters_change_no_media_type_and_no_scheme() {
+    let small = document("![x](asset:box) [y](asset:wide) text", "");
+    let capital = small
+        .replace("![x](asset:", "![x](ASSET:")
+        .replace("[y](asset:", "[y](Asset:")
+        .replace("image/svg+xml", "Image/SVG+xml")
+        .replace("font/ttf", "FONT/ttf");
+    assert_ne!(small, capital);
+    let [small, capital] = [&small, &capital].map(|src| {
+        let doc = pmd_parser::parse(src).unwrap();
+        assert_eq!(pmd_parser::check(&doc), []);
+        let layout = layout(&doc).unwrap();
+        (layout.page_svg(0), layout.pdf(&doc).unwrap().len())
+    });
+    // The page keeps the target of the link as it is written.
+    assert_eq!(small.0, capital.0.replace("Asset:wide", "asset:wide"));
+    assert_eq!(small.1, capital.1);
+}
+
 fn page_texts(layout: &Layout, index: usize) -> Vec<&str> {
     layout.pages[index]
         .iter()

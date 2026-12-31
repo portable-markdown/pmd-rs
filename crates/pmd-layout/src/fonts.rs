@@ -37,7 +37,7 @@ fn face(doc: &Document<'_>, id: &str, line: usize) -> Result<Face, Error> {
         let message = format!("no asset has the id `{id}`");
         Error::new(line, "unknown-asset", message)
     })?;
-    if !matches!(asset.media_type, "font/ttf" | "font/otf") {
+    if !matches!(asset.kind().as_str(), "font/ttf" | "font/otf") {
         return Err(bad(format!(
             "asset `{}` is `{}`, not `font/ttf` or `font/otf`",
             asset.id, asset.media_type

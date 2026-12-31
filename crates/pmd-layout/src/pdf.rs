@@ -29,7 +29,7 @@ use std::collections::btree_map::Entry;
 use std::fmt::Write;
 
 use pmd_font::{Sfnt, i16_at, subset, u16_at, u32_at};
-use pmd_parser::{Block, BlockKind, Comment, Document, Error, Heading, text_of};
+use pmd_parser::{Block, BlockKind, Comment, Document, Error, Heading, asset_id, text_of};
 use pmd_style::{Rgb, Units, div_round};
 
 use crate::drawing::{self, Drawing, Refusal, number};
@@ -1675,7 +1675,7 @@ fn link_action(target: &str) -> Option<String> {
     if let Some(id) = target.strip_prefix('#') {
         return Some(format!("/Dest {}", text_string(id)));
     }
-    if target.starts_with("asset:") {
+    if asset_id(target).is_some() {
         return None;
     }
     // A URL is written in ASCII, with any other byte as its number.
@@ -2727,6 +2727,7 @@ mod tests {
             "/A << /S /URI /URI (https://example.org/a%20\\(b\\)?q=caf%C3%A9) >>"
         );
         assert_eq!(link_action("asset:chart"), None);
+        assert_eq!(link_action("ASSET:chart"), None);
     }
 
     #[test]

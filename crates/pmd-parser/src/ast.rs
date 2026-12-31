@@ -267,7 +267,26 @@ pub struct Asset<'a> {
     pub data: &'a str,
 }
 
+/// The id of the asset that a target such as `asset:logo` names. The case of
+/// the letters does not count in a scheme, and does in the id (section 2.2 of
+/// `SPEC.md`).
+///
+/// ```
+/// assert_eq!(pmd_parser::asset_id("ASSET:logo"), Some("logo"));
+/// assert_eq!(pmd_parser::asset_id("https://example.org"), None);
+/// ```
+pub fn asset_id(target: &str) -> Option<&str> {
+    let (scheme, id) = target.split_at_checked("asset:".len())?;
+    scheme.eq_ignore_ascii_case("asset:").then_some(id)
+}
+
 impl Asset<'_> {
+    /// The media type in small letters, which is the one to compare with: the
+    /// case of its letters does not count (section 2.2 of `SPEC.md`).
+    pub fn kind(&self) -> String {
+        self.media_type.to_ascii_lowercase()
+    }
+
     /// The asset's bytes, decoding base64 if needed.
     pub fn bytes(&self) -> Result<Vec<u8>, Error> {
         match self.encoding {

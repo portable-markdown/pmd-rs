@@ -595,6 +595,12 @@ fn an_image_in_a_file_is_embedded() {
     );
     assert_eq!(section(&file, "asset dot image/png base64"), "iVBORw0KGgo=");
 
+    // One that names an asset is no name of a file.
+    let missing = compiled_with("text\n\n![x](ASSET:x)", None).unwrap_err();
+    assert_eq!(
+        missing.to_string(),
+        "3: no asset has the id `x` [unknown-asset]"
+    );
     // One that is elsewhere is a link, and one that cannot be read is an error.
     let markdown = "text\n\n![Remote](https://x.test/a.png) ![](https://x.test/b.png)";
     assert_eq!(

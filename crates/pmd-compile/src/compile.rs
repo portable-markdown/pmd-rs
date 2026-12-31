@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
-use pmd_parser::{Block, BlockKind, Inline, hidden_message};
+use pmd_parser::{Block, BlockKind, Inline, asset_id, hidden_message};
 
 use crate::address::addresses;
 use crate::places::{self, decoded};
@@ -606,7 +606,7 @@ impl Targets<'_, '_> {
                     html,
                 } => {
                     let line = self.line(&target).unwrap_or(at.line);
-                    if target.starts_with("asset:") {
+                    if asset_id(&target).is_some() {
                         out.push(Inline::Image {
                             target,
                             title,
