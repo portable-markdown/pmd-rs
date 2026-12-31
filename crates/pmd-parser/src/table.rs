@@ -186,10 +186,19 @@ impl<'d> Table<'d> {
         let mut caption = None;
         for child in children {
             match &child.kind {
-                BlockKind::Directive { name, attrs, .. } if name == "column" => {
+                BlockKind::Directive {
+                    name,
+                    attrs,
+                    children,
+                } if name == "column" => {
+                    let bad = |message: &str| Error::new(child.line, "bad-column", message);
                     if table.is_some() || caption.is_some() {
-                        let message = "the `column` lines come first in a `table` directive";
-                        return Err(Error::new(child.line, "bad-column", message));
+                        return Err(bad("the `column` lines come first in a `table` directive"));
+                    }
+                    if !children.is_empty() {
+                        return Err(bad(
+                            "a `column` line holds nothing, so two colons are enough",
+                        ));
                     }
                     let column = column(child.line, attrs)?;
                     if column.name.is_some() && columns.iter().any(|c| c.name == column.name) {

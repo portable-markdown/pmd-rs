@@ -1064,6 +1064,10 @@ mod tests {
         // A column line after the table or the caption is too late.
         let late = "::: table\nCaption.\n\n:: column\n\n| a |\n|--|\n:::";
         assert_eq!(codes(late, ""), [("bad-column", 7)]);
+        // With three colons it can hold something, and is an error then.
+        let holds = |text: &str| format!("::: table\n::: column\n{text}:::\n| a |\n|--|\n:::");
+        assert_eq!(codes(&holds(""), ""), []);
+        assert_eq!(codes(&holds("b\n"), ""), [("bad-column", 5)]);
     }
 
     #[test]
