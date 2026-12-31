@@ -215,16 +215,16 @@ impl<'a> Recorded<'a> {
             let rest: Vec<&str> = words.collect();
             if index == 0 {
                 let version = match (name, rest.as_slice()) {
-                    ("version", [version]) => count(version),
+                    ("version", [version]) => number(version).filter(|&version| version >= 0),
                     _ => None,
                 };
-                let version = version.and_then(|version| u32::try_from(version).ok());
-                recorded.version =
+                let version =
                     version.ok_or_else(|| bad("the layout section starts with `version <n>`"))?;
-                if recorded.version != LAYOUT_VERSION {
-                    let message = format!("layout version {} is not supported", recorded.version);
+                if version != i64::from(LAYOUT_VERSION) {
+                    let message = format!("layout version {version} is not supported");
                     return Err(Error::new(line, "unsupported-layout", message));
                 }
+                recorded.version = LAYOUT_VERSION;
                 continue;
             }
             if name == "face" {
@@ -614,9 +614,10 @@ mod tests {
         let page = "version 1\nface f\npage 10 10 1\n";
         for (records, line) in [
             ("", 21),
-            ("version 2", 21),
             ("version 1", 20),
+            ("version -1\npage 10 10 1", 21),
             ("version 01\npage 10 10 1", 21),
+            ("version 1234567890123456\npage 10 10 1", 21),
             ("version 1\nrect 0 0 1 1 000000", 22),
             ("version 1\npage 10 10 1\nface f", 23),
             ("version 1\npage 10 10", 22),
@@ -624,13 +625,16 @@ mod tests {
             ("version 1\npage 10 10 1\n", 23),
         ] {
             let error = read(records).unwrap_err();
-            assert_eq!(error.line, line, "{records:?}");
-            let code = if records == "version 2" {
-                "unsupported-layout"
-            } else {
-                "bad-layout"
-            };
-            assert_eq!(error.code, code, "{records:?}");
+            assert_eq!(
+                (error.code, error.line),
+                ("bad-layout", line),
+                "{records:?}"
+            );
+        }
+        // A number has at most 15 digits, and so has a version.
+        for version in ["0", "2", "4294967296", "123456789012345"] {
+            let error = read(&format!("version {version}\npage 10 10 1")).unwrap_err();
+            assert_eq!((error.code, error.line), ("unsupported-layout", 21));
         }
         for record in [
             "rect 0 0 1 1 FFFFFF",
