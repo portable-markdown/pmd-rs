@@ -380,7 +380,6 @@ impl Table<'_> {
     }
 }
 
-/// The value of `key` in the attribute block that ends `row`.
 /// What a cell should hold to agree with its formula.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Fix {
@@ -392,6 +391,7 @@ pub(crate) struct Fix {
     pub value: String,
 }
 
+/// The value of `key` in the attribute block that ends `row`.
 fn pair<'d>(row: &'d TableRow, key: &str) -> Option<&'d str> {
     let found = row.attrs.pairs.iter().find(|(k, _)| k == key);
     found.map(|(_, value)| value.as_str())

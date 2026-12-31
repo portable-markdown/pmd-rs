@@ -1027,10 +1027,6 @@ fn directive_head(rest: &str) -> Option<(String, Attrs)> {
     Some((name.to_string(), attrs))
 }
 
-/// A list marker at the start of `t`, which a space, a tab or the end of
-/// the line follows: its character, which is the one after the digits if it
-/// has a number, the number, and its width. Items are of one list as long as
-/// their markers have the same character.
 /// The box that the content of a list item starts with, as GitHub Flavored
 /// Markdown writes it: `[ ]`, or `[x]` or `[X]` for one that is ticked, and
 /// then a space, a tab or the end of the line. Gives whether it is ticked,
@@ -1048,6 +1044,10 @@ fn task_box(t: &str) -> Option<(bool, &str)> {
     follows.then(|| (ticked, t[3..].trim_start_matches(BLANKS)))
 }
 
+/// A list marker at the start of `t`, which a space, a tab or the end of
+/// the line follows: its character, which is the one after the digits if it
+/// has a number, the number, and its width. Items are of one list as long as
+/// their markers have the same character.
 fn list_marker(t: &str) -> Option<(u8, Option<u64>, usize)> {
     let b = t.as_bytes();
     let ends = |at: usize| matches!(b.get(at), None | Some(b' ' | b'\t'));
