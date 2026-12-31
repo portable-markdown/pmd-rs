@@ -721,6 +721,37 @@ fn a_heading_keeps_a_brace_as_text() {
 }
 
 #[test]
+fn a_value_is_quoted_where_it_would_not_be_read_as_it_is() {
+    let written = |value: &str| {
+        let attrs = Attrs {
+            pairs: vec![("k".to_string(), value.to_string())],
+            ..Attrs::default()
+        };
+        let level = 1;
+        let content = vec![text("a")];
+        let heading = block(BlockKind::Heading {
+            level,
+            attrs,
+            content,
+        });
+        let written = body(std::slice::from_ref(&heading)).unwrap();
+        assert_eq!(read(&written), [heading], "{written}");
+        written
+    };
+    for (value, block) in [
+        ("b", "{k=b}"),
+        ("O'Brien", "{k=O'Brien}"),
+        ("'90s", r#"{k="'90s"}"#),
+        ("", r#"{k=""}"#),
+        ("b c", r#"{k="b c"}"#),
+        (r#"say "no""#, r#"{k="say \"no\""}"#),
+        ("}", r#"{k="}"}"#),
+    ] {
+        assert_eq!(written(value), format!("# a {block}"));
+    }
+}
+
+#[test]
 fn tidying_makes_a_tree_that_can_be_written() {
     let emph = |content: Vec<Inline>| Inline::Emph(content);
     let strong = |content: Vec<Inline>| Inline::Strong(content);
@@ -849,7 +880,7 @@ impl Dice {
             "a", "b", "word", " ", " ", " ", "*", "**", "`", "```", "[", "]", "(", ")", "!", ":",
             "::", ":::", "note", "{", "}", "{#a}", "|", "\\", "#", "# ", "> ", "- ", "+ ", "1. ",
             "12.", "-", "---", "%PMD:", "<", "^", "_", "~~", "~", "é", "\u{a0}", "\t", "=", "\"",
-            ".", "&", "&amp;", "&#", "1;", ";", "[ ]", "[x]",
+            "'", ".", "&", "&amp;", "&#", "1;", ";", "[ ]", "[x]",
         ];
         let count = 1 + self.roll(6);
         (0..count).map(|_| self.pick(PIECES)).collect()

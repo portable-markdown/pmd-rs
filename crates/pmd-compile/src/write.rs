@@ -1075,7 +1075,9 @@ fn attributes(attrs: &Attrs) -> String {
     parts.extend(attrs.id.iter().map(|id| format!("#{id}")));
     parts.extend(attrs.classes.iter().map(|class| format!(".{class}")));
     for (key, value) in &attrs.pairs {
-        let bare = !value.is_empty() && !value.contains([' ', '"', '{', '}', '\\']);
+        let bare = !value.is_empty()
+            && !value.starts_with('\'')
+            && !value.contains([' ', '"', '{', '}', '\\']);
         if bare {
             parts.push(format!("{key}={value}"));
         } else {

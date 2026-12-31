@@ -19,7 +19,8 @@ fn is_key(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// Parses a whole `{#id .class key=value key="quoted value"}` block.
+/// Parses a whole `{#id .class key=value key="quoted value"}` block. A value
+/// between single quotes is quoted as well.
 pub(crate) fn parse_attrs(s: &str) -> Option<Attrs> {
     let (attrs, end) = parse_attrs_at(s)?;
     (end == s.len()).then_some(attrs)
@@ -54,17 +55,17 @@ pub(crate) fn parse_attrs_at(s: &str) -> Option<(Attrs, usize)> {
                 return None;
             }
             i += 1;
-            let value = if b.get(i) == Some(&b'"') {
+            let value = if let Some(&quote @ (b'"' | b'\'')) = b.get(i) {
                 i += 1;
                 let mut value = String::new();
                 loop {
                     match *b.get(i)? {
-                        b'"' => {
+                        ch if ch == quote => {
                             i += 1;
                             break;
                         }
                         b'\n' => return None,
-                        b'\\' if matches!(b.get(i + 1), Some(b'"' | b'\\')) => {
+                        b'\\' if matches!(b.get(i + 1), Some(b'"' | b'\'' | b'\\')) => {
                             value.push(b[i + 1] as char);
                             i += 2;
                         }
@@ -187,6 +188,43 @@ mod tests {
         let (attrs, end) = parse_attrs_at("{.a k=v} and more}").unwrap();
         assert_eq!((attrs.classes.len(), attrs.pairs.len(), end), (1, 1, 8));
         assert_eq!(parse_attrs_at("x{.a}"), None);
+    }
+
+    #[test]
+    fn a_value_is_between_double_or_single_quotes() {
+        let value = |block: &str| {
+            let attrs = parse_attrs(block)?;
+            let [(key, value)] = &attrs.pairs[..] else {
+                panic!("{attrs:?}");
+            };
+            assert_eq!(key, "k");
+            Some(value.clone())
+        };
+        for (block, expected) in [
+            ("{k='a b'}", "a b"),
+            ("{k='a'}", "a"),
+            ("{k=''}", ""),
+            ("{k='}' .c}", "}"),
+            // The other quote is a character like any other.
+            (r#"{k='say "no"'}"#, r#"say "no""#),
+            (r#"{k="it's"}"#, "it's"),
+            ("{k=O'Brien}", "O'Brien"),
+            // Either one after a backslash closes nothing.
+            (r"{k='it\'s \\ b'}", r"it's \ b"),
+            (r#"{k="\'\""}"#, r#"'""#),
+        ] {
+            assert_eq!(value(block).as_deref(), Some(expected), "{block}");
+        }
+        for block in [
+            "{k='90s}",
+            "{k='a\"}",
+            "{k='a'b}",
+            "{k='a'.b}",
+            "{k='a\nb'}",
+            "{k='}",
+        ] {
+            assert_eq!(value(block), None, "{block}");
+        }
     }
 
     #[test]
