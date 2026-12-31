@@ -1,6 +1,7 @@
 //! Changes to the text of a file that a tool makes for its writer.
 
 use crate::attrs::parse_attrs;
+use crate::block::parts_cells;
 use crate::check::fixes;
 use crate::container::parse;
 use crate::error::Error;
@@ -46,40 +47,35 @@ pub fn recalculated(src: &str) -> Result<String, Error> {
 /// of a cell, and neither is a pipe in the attribute block that ends the row.
 fn with_cell(line: &str, column: usize, value: &str) -> Option<String> {
     let bytes = line.as_bytes();
-    let mut start = line.find('|')? + 1;
-    let mut cell = 0;
-    let mut at = start;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\\' => at += 2,
-            b'|' if cell == column => {
-                let held = &line[start..at];
-                let after = held.len() - held.trim_end().len();
-                // The number keeps its right edge, and the cell its width.
-                let after = if held.trim().is_empty() {
-                    1
-                } else {
-                    after.max(1)
-                };
-                let before = held.len().saturating_sub(after + value.len()).max(1);
-                let mut out = String::with_capacity(line.len() + value.len());
-                out.push_str(&line[..start]);
-                out.extend(std::iter::repeat_n(' ', before));
-                out.push_str(value);
-                out.extend(std::iter::repeat_n(' ', after));
-                out.push_str(&line[at..]);
-                return Some(out);
-            }
-            b'|' => {
-                cell += 1;
-                start = at + 1;
-                at += 1;
-                // The row ends here, short of the cell that was asked for.
-                if parse_attrs(line[start..].trim_matches([' ', '\t'])).is_some() {
-                    return None;
-                }
-            }
-            _ => at += 1,
+    let first = line.find('|')? + 1;
+    let (mut start, mut cell) = (first, 0);
+    for at in first..bytes.len() {
+        if !parts_cells(bytes, at) {
+            continue;
+        }
+        if cell == column {
+            let held = &line[start..at];
+            let after = held.len() - held.trim_end().len();
+            // The number keeps its right edge, and the cell its width.
+            let after = if held.trim().is_empty() {
+                1
+            } else {
+                after.max(1)
+            };
+            let before = held.len().saturating_sub(after + value.len()).max(1);
+            let mut out = String::with_capacity(line.len() + value.len());
+            out.push_str(&line[..start]);
+            out.extend(std::iter::repeat_n(' ', before));
+            out.push_str(value);
+            out.extend(std::iter::repeat_n(' ', after));
+            out.push_str(&line[at..]);
+            return Some(out);
+        }
+        cell += 1;
+        start = at + 1;
+        // The row ends here, short of the cell that was asked for.
+        if parse_attrs(line[start..].trim_matches([' ', '\t'])).is_some() {
+            return None;
         }
     }
     None

@@ -1372,15 +1372,24 @@ fn what_pmd_cannot_say_is_an_error_at_its_line() {
     let deep = compiled_with(&deep, None).unwrap_err();
     assert_eq!(deep.line, Some(3));
     assert!(deep.text.ends_with("[too-deep]"), "{deep}");
-    // A code span with a backslash before a pipe in a table is the one
-    // thing that is changed: the cell would read the backslash as the
-    // pipe's own.
-    let markdown = "| a |\n|---|\n| `b\\\\|c` |";
-    assert_eq!(body(markdown), "| a |\n|---|\n| b\\\\\\|c |");
-    assert_eq!(
-        notes(markdown),
-        ["3: a code span with `\\|` in a table cell is written as text"]
-    );
+}
+
+#[test]
+fn a_pipe_in_a_cell_is_written_as_it_is_read() {
+    // As GitHub reads them, a pipe with a backslash before it ends no cell,
+    // whatever is before the backslash.
+    for (cell, expected) in [
+        ("b \\| c", "b \\| c"),
+        ("b \\\\| c", "b \\| c"),
+        ("b \\\\\\| c", "b \\\\\\| c"),
+        ("`b\\|c`", "`b\\|c`"),
+        ("`b\\\\|c`", "`b\\\\|c`"),
+        ("b\\\\ | c", "b\\\\"),
+    ] {
+        let markdown = format!("| a |\n|---|\n| {cell} |");
+        assert_eq!(body(&markdown), format!("| a |\n|---|\n| {expected} |"));
+        assert!(notes(&markdown).iter().all(|note| !note.contains("code")));
+    }
 }
 
 #[test]

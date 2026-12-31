@@ -1076,6 +1076,14 @@ struct Row<'a> {
     pipes: bool,
     /// Whether it is without a pipe at its start, at its end, or at both.
     bare: bool,
+    /// Whether a cell of it has a pipe that is written `\|`.
+    piped: bool,
+}
+
+/// Whether the byte of a row at `at` is a pipe that starts or ends a cell. One
+/// with a backslash before it does not, whatever is before the backslash.
+pub(crate) fn parts_cells(row: &[u8], at: usize) -> bool {
+    row[at] == b'|' && (at == 0 || row[at - 1] != b'\\')
 }
 
 /// Splits `| a | b |` into trimmed cells. `\|` does not split. An attribute
@@ -1091,30 +1099,27 @@ fn split_row(t: &str) -> Row<'_> {
     let b = t.as_bytes();
     let opened = b.first() == Some(&b'|');
     let mut cells = Vec::new();
-    let mut start = usize::from(opened);
-    let mut pipes = opened;
-    let mut i = start;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'|' => {
-                cells.push(t[start..i].trim_matches(BLANKS));
-                pipes = true;
-                start = i + 1;
-                i += 1;
-                let rest = t[start..].trim_start_matches(BLANKS);
-                if rest.starts_with('{')
-                    && let Some(attrs) = parse_attrs(rest)
-                {
-                    return Row {
-                        cells,
-                        attrs,
-                        pipes,
-                        bare: !opened,
-                    };
-                }
-            }
-            _ => i += 1,
+    let first = usize::from(opened);
+    let (mut start, mut pipes, mut piped) = (first, opened, false);
+    for i in first..b.len() {
+        if !parts_cells(b, i) {
+            piped |= b[i] == b'|';
+            continue;
+        }
+        cells.push(t[start..i].trim_matches(BLANKS));
+        pipes = true;
+        start = i + 1;
+        let rest = t[start..].trim_start_matches(BLANKS);
+        if rest.starts_with('{')
+            && let Some(attrs) = parse_attrs(rest)
+        {
+            return Row {
+                cells,
+                attrs,
+                pipes,
+                bare: !opened,
+                piped,
+            };
         }
     }
     // What is after the last pipe is a cell that no pipe ends.
@@ -1127,6 +1132,7 @@ fn split_row(t: &str) -> Row<'_> {
         attrs: Attrs::default(),
         pipes,
         bare: !(opened && closed && b.len() > 1),
+        piped,
     }
 }
 
@@ -1165,9 +1171,14 @@ fn delimiter_row(t: &str) -> Option<(Vec<Align>, bool)> {
     Some((align?, row.bare))
 }
 
-fn cell(text: &str, named: &Definitions) -> Cell {
-    let mut content = parse_inlines(text, named);
-    pipes_in_code(&mut content);
+/// Reads the text of a cell. If its row has some, `piped`, each `\|` is a
+/// pipe before anything else is read, as in GitHub Flavored Markdown: in a code
+/// span, in an address and in the name of a definition too.
+fn cell(text: &str, piped: bool, named: &Definitions) -> Cell {
+    let content = match piped {
+        true => parse_inlines(&text.replace("\\|", "|"), named),
+        false => parse_inlines(text, named),
+    };
     let plain = match content.as_slice() {
         [] => true,
         [Inline::Text(read)] => read == text,
@@ -1177,23 +1188,6 @@ fn cell(text: &str, named: &Definitions) -> Cell {
         content,
         plain,
         join: None,
-    }
-}
-
-/// In a cell, `\|` is a pipe in a code span too. The row was split at the
-/// pipes with no backslash before them, so a code span has no other way to
-/// hold one.
-fn pipes_in_code(content: &mut [Inline]) {
-    for inline in content {
-        match inline {
-            Inline::Code(code) => *code = code.replace("\\|", "|"),
-            Inline::Emph(content)
-            | Inline::Strong(content)
-            | Inline::Strike(content)
-            | Inline::Link { content, .. }
-            | Inline::Directive { content, .. } => pipes_in_code(content),
-            _ => {}
-        }
     }
 }
 
@@ -1221,16 +1215,20 @@ fn parse_table(lines: &[Line<'_>], named: &Definitions) -> BlockKind {
     // that have no column. The cells that are left out are not read.
     let row = |l: Line<'_>, columns: Option<usize>| -> TableRow {
         let Row {
-            cells, attrs, bare, ..
+            cells,
+            attrs,
+            bare,
+            piped,
+            ..
         } = split_row(l.text);
         let written = cells.len();
         let columns = columns.unwrap_or(written);
         let mut cells: Vec<Cell> = cells
             .into_iter()
             .take(columns)
-            .map(|text| cell(text, named))
+            .map(|text| cell(text, piped, named))
             .collect();
-        cells.resize_with(columns, || cell("", named));
+        cells.resize_with(columns, || cell("", false, named));
         TableRow {
             line: l.no,
             attrs,
@@ -2397,14 +2395,77 @@ mod tests {
         );
         // One backslash goes with each pipe, and the others stay.
         assert_eq!(
-            cells("| a |\n|--|\n| `\\\\\\|` `\\n` |"),
-            [vec![code("\\\\|"), t(" "), code("\\n")]]
+            cells("| a |\n|--|\n| `\\\\\\|` `\\\\|` `\\n` |"),
+            [vec![
+                code("\\\\|"),
+                t(" "),
+                code("\\|"),
+                t(" "),
+                code("\\n")
+            ]]
         );
         // Outside a table a backslash in a code span is part of the code.
         assert_eq!(
             kinds("`a\\|b`"),
             [BlockKind::Paragraph(vec![code("a\\|b")])]
         );
+    }
+
+    #[test]
+    fn a_pipe_with_a_backslash_is_one_before_a_cell_is_read() {
+        // What GitHub makes of each of them.
+        let cell = |text: &str| {
+            let BlockKind::Table { rows, .. } =
+                kinds(&format!("| a |\n|---|\n| {text} |\n\n[b|c]: d:e")).remove(0)
+            else {
+                panic!("{text}")
+            };
+            assert_eq!(rows[0].cells.len(), 1, "{text}");
+            assert!(!rows[0].bare && rows[0].written.is_none(), "{text}");
+            rows[0].cells[0].content.clone()
+        };
+        let link = |target: &str, title: &str, text: &str| Inline::Link {
+            target: target.to_string(),
+            title: title.to_string(),
+            content: vec![t(text)],
+        };
+        assert_eq!(cell("b \\| c"), [t("b | c")]);
+        // Whatever is before the backslash: a second one makes no text of it.
+        assert_eq!(cell("b \\\\| c"), [t("b | c")]);
+        assert_eq!(cell("b \\\\\\| c"), [t("b \\| c")]);
+        assert_eq!(cell("b \\\\ \\| c"), [t("b \\ | c")]);
+        assert_eq!(cell("<bc:\\|d>"), [link("bc:|d", "", "bc:|d")]);
+        assert_eq!(cell("<b\\|c@d.e>"), [link("mailto:b|c@d.e", "", "b|c@d.e")]);
+        assert_eq!(cell("[b\\|c]"), [link("d:e", "", "b|c")]);
+        assert_eq!(cell("[b](d:\\|e 'f\\|g')"), [link("d:|e", "f|g", "b")]);
+        assert_eq!(
+            cell("![`b\\|c`](d:e)"),
+            [Inline::Image {
+                target: "d:e".to_string(),
+                title: String::new(),
+                alt: "b|c".to_string(),
+                html: false,
+            }]
+        );
+        assert_eq!(
+            cell(":b{c=\"d\\|e\" f=\\|g}"),
+            [Inline::Directive {
+                name: "b".to_string(),
+                attrs: Attrs {
+                    pairs: [("c", "d|e"), ("f", "|g")]
+                        .map(|(key, value)| (key.to_string(), value.to_string()))
+                        .into(),
+                    ..Attrs::default()
+                },
+                content: Vec::new(),
+            }]
+        );
+        // The pipe that such a one is for ends no cell, and neither does it
+        // count as one of a header row.
+        let blocks = kinds("| a \\\\| b |\n|---|---|");
+        assert!(matches!(&blocks[..], [BlockKind::Paragraph(_)]));
+        let blocks = kinds("| a \\\\|\n|---|");
+        assert!(matches!(&blocks[..], [BlockKind::Table { head, .. }] if head[0].bare));
     }
 
     #[test]

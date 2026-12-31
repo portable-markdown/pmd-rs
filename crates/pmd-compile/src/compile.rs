@@ -565,13 +565,6 @@ impl Targets<'_, '_> {
                     attrs,
                     content: self.inlines(content, at)?,
                 }),
-                // In a cell a pipe in a code span is written `\|`, so the
-                // span cannot hold a backslash and then a pipe.
-                Inline::Code(text) if at.cell && text.replace("\\\\", "").contains("\\|") => {
-                    let note = "a code span with `\\|` in a table cell is written as text";
-                    self.note(at.line, note.to_string());
-                    out.push(Inline::Text(text));
-                }
                 Inline::Link {
                     target,
                     title,

@@ -133,17 +133,16 @@ pub fn bare(blocks: &[Block]) -> Vec<Block> {
 /// Why a block was not read back: one of the causes that are known, or
 /// what the parser said of its text.
 fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
-    /// Calls `found` with each run of inlines of the blocks, and with
-    /// whether the run is in a table cell.
-    fn runs(blocks: &[Block], found: &mut dyn FnMut(&[Inline], bool)) {
+    /// Calls `found` with each run of inlines of the blocks.
+    fn runs(blocks: &[Block], found: &mut dyn FnMut(&[Inline])) {
         for block in blocks {
             match &block.kind {
                 BlockKind::Heading { content, .. } | BlockKind::Paragraph(content) => {
-                    found(content, false);
+                    found(content);
                 }
                 BlockKind::Table { head, rows, .. } => {
                     let cells = head.iter().chain(rows).flat_map(|row| &row.cells);
-                    cells.for_each(|cell| found(&cell.content, true));
+                    cells.for_each(|cell| found(&cell.content));
                 }
                 BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
                     runs(children, found);
@@ -166,12 +165,6 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
                 }
         })
     }
-    // In a cell, a pipe in a code span has a backslash of its own, and
-    // the backslashes before that one are read in pairs.
-    let piped = |inline: &Inline| match inline {
-        Inline::Code(text) => text.replace("\\\\", "").contains("\\|"),
-        _ => false,
-    };
     let emphasis = |inline: &Inline| matches!(inline, Inline::Emph(_) | Inline::Strong(_));
     let nested = |inline: &Inline| match inline {
         Inline::Emph(content) | Inline::Strong(content) => any(content, &emphasis),
@@ -241,16 +234,13 @@ fn reason(block: &Block, invalid: Option<pmd_parser::Error>) -> String {
         })
     }
     let one = std::slice::from_ref(block);
-    let (mut pipe, mut nest, mut beside, mut struck) = (false, false, false, false);
-    runs(one, &mut |inlines, cell| {
-        pipe |= cell && any(inlines, &piped);
+    let (mut nest, mut beside, mut struck) = (false, false, false);
+    runs(one, &mut |inlines| {
         nest |= any(inlines, &nested);
         beside |= stuck(inlines, None, None, None, false);
         struck |= stuck(inlines, None, None, None, true);
     });
-    if pipe {
-        "a code span in a table cell holds `\\|`, which a cell reads as a pipe alone".to_string()
-    } else if beside {
+    if beside {
         "emphasis starts or ends with punctuation and touches a word there, where asterisks \
          open and close nothing"
             .to_string()

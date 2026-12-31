@@ -1027,33 +1027,6 @@ impl Dice {
     }
 }
 
-/// Whether the tree holds what the text of a body cannot say: in a table
-/// cell, a code span with a backslash and then a pipe. The pipe is written
-/// with a backslash of its own, and the ones before it are read in pairs.
-fn beyond_words(blocks: &[Block]) -> bool {
-    fn piped(inlines: &[Inline]) -> bool {
-        inlines.iter().any(|inline| match inline {
-            Inline::Code(text) => text.replace("\\\\", "").contains("\\|"),
-            Inline::Emph(content)
-            | Inline::Strong(content)
-            | Inline::Strike(content)
-            | Inline::Link { content, .. } => piped(content),
-            _ => false,
-        })
-    }
-    blocks.iter().any(|block| match &block.kind {
-        BlockKind::Table { head, rows, .. } => {
-            let mut cells = head.iter().chain(rows).flat_map(|row| &row.cells);
-            cells.any(|cell| piped(&cell.content))
-        }
-        BlockKind::Quote(children) | BlockKind::Directive { children, .. } => {
-            beyond_words(children)
-        }
-        BlockKind::List { items, .. } => items.iter().any(|item| beyond_words(item)),
-        _ => false,
-    })
-}
-
 #[test]
 fn any_tidy_tree_is_written_as_it_is_read() {
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
@@ -1063,10 +1036,6 @@ fn any_tidy_tree_is_written_as_it_is_read() {
     let (mut boxed, mut bracketed) = (0, 0);
     for round in 0..4000 {
         let blocks = tidy(dice.blocks(2));
-        if beyond_words(&blocks) {
-            assert!(body(&blocks).is_err(), "round {round}");
-            continue;
-        }
         match body(&blocks) {
             Ok(text) => {
                 assert_eq!(read(&text), bare(&blocks), "round {round}:\n{text}");
@@ -1293,13 +1262,11 @@ fn what_the_text_cannot_say_is_refused_with_its_cause() {
             },
         }
     };
-    // In a cell a pipe has a backslash before it, in a code span too, and
-    // the backslashes before that one are read in pairs.
+    // In a cell a pipe has a backslash before it, in a code span too,
+    // whatever is before the pipe.
     assert_eq!(body(&[table("a|b")]).unwrap(), "| `a\\|b` |\n|---|");
+    assert_eq!(body(&[table("a\\|b")]).unwrap(), "| `a\\\\|b` |\n|---|");
     assert_eq!(body(&[table("a\\\\|b")]).unwrap(), "| `a\\\\\\|b` |\n|---|");
-    let error = body(&[table("a\\|b")]).unwrap_err();
-    assert_eq!(error.line, 7);
-    assert!(error.reason.contains("code span"), "{}", error.reason);
 
     // What the parser says of the text is the cause, where no other is known.
     let mut deep = paragraph(vec![text("a")]);
