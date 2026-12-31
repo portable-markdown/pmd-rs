@@ -4,9 +4,10 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-use pmd_parser::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow};
+use pmd_parser::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow, split_trailing_attrs};
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, RefDefs, Tag,
+    TagEnd,
 };
 
 use crate::{front, hidden, places};
@@ -303,6 +304,60 @@ impl<'a> Reader<'a> {
         self.at += 1;
     }
 
+    /// Takes the attribute block that ends a heading, by the rule of PMD, out
+    /// of the events that are left of it. The event at `end` is the end of the
+    /// heading, and takes the place of the block.
+    ///
+    /// The block is looked for in the source: what is Markdown in the text is
+    /// none in a value, and there is no telling a brace from one that has a
+    /// backslash before it in the text.
+    fn trailing_attrs(&mut self, end: usize) -> Attrs {
+        let none = Attrs::default();
+        let events = &self.events[self.at..end];
+        let (Some((_, first)), Some((_, last))) = (events.first(), events.last()) else {
+            return none;
+        };
+        // The last line of the text, without the marks and the spaces before
+        // it. The first event may come after a backslash.
+        let (source, to) = (self.source, last.end);
+        let line = source[..to].rfind('\n').map_or(0, |at| at + 1);
+        let first = first.start - usize::from(source[..first.start].ends_with('\\'));
+        let marks = source[line..to].trim_start_matches([' ', '\t', '>']);
+        let from = if line > first {
+            to - marks.len()
+        } else {
+            first
+        };
+        let whole = source[from..to].trim_end_matches([' ', '\t']);
+        let (text, attrs) = split_trailing_attrs(whole);
+        // A block that has the last line to itself is text, and so are braces
+        // with nothing between them, which a heading such as `# Set {}` ends in.
+        let no_block = whole[text.len()..]
+            .trim_matches([' ', '\t', '{', '}'])
+            .is_empty();
+        if no_block || text.is_empty() && line > first {
+            return none;
+        }
+        let cut = from + text.len();
+        let Some(mut at) = (self.at..end).find(|&at| self.events[at].1.end > cut) else {
+            return none;
+        };
+        let (event, range) = &mut self.events[at];
+        if range.start < cut {
+            match event {
+                Event::Text(text) if **text == source[range.clone()] => {
+                    *text = source[range.start..cut].into();
+                    range.end = cut;
+                    at += 1;
+                }
+                // Marks before the block go with marks in it, as in `*a {k="b*"}`.
+                _ => return none,
+            }
+        }
+        self.events.swap(at, end);
+        attrs
+    }
+
     /// The text of the events up to the end of what was being read.
     fn raw(&mut self) -> String {
         let mut text = String::new();
@@ -423,9 +478,12 @@ impl<'a> Reader<'a> {
                 BlockKind::Paragraph(content)
             }
             Tag::Heading { level, .. } => {
-                let mut content = self.inlines();
-                self.end();
-                let mut attrs = trailing_attrs(&mut content, &self.source[range]);
+                let is_end = |event: &Event| matches!(event, Event::End(TagEnd::Heading(_)));
+                let rest = self.events[self.at..].iter();
+                let end = self.at + rest.take_while(|(event, _)| !is_end(event)).count();
+                let mut attrs = self.trailing_attrs(end);
+                let content = self.inlines();
+                self.at = end + 1;
                 // An id that is none, a second one, and classes that are none
                 // are still under their key, where they are not valid.
                 let is_none = |pair: &mut (String, String)| matches!(&*pair.0, "id" | "class");
@@ -850,45 +908,6 @@ fn only_names(html: &str) -> Option<Vec<String>> {
     (!names.is_empty()).then_some(names)
 }
 
-/// Takes the attribute block that ends a heading out of its content, by
-/// the rule of PMD: after a space or a tab, in the syntax of section 3.2 of
-/// `SPEC.md`. `source` is the heading as the Markdown has it, where a brace
-/// after a backslash starts no block.
-fn trailing_attrs(content: &mut [Inline], source: &str) -> Attrs {
-    let none = Attrs::default();
-    let Some(Inline::Text(text)) = content.last_mut() else {
-        return none;
-    };
-    if !text.ends_with('}') {
-        return none;
-    }
-    // The block starts at the first brace from which the parser reads one.
-    let read = |block: &str| {
-        let written = source.lines().any(|line| {
-            let before = line.trim_end().strip_suffix(block);
-            before.is_some_and(|before| before.ends_with([' ', '\t']))
-        });
-        let file = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n# - {block}\n%PMD:end\n");
-        let heading = pmd_parser::parse(&file).ok()?.body.into_iter().next()?;
-        match heading.kind {
-            BlockKind::Heading { attrs, content, .. } => {
-                let whole = content == [Inline::Text("-".to_string())];
-                (written && whole && attrs != none).then_some(attrs)
-            }
-            _ => None,
-        }
-    };
-    let mut braces = text.match_indices('{').map(|(at, _)| at);
-    let found = braces.find_map(|open| Some((open, read(&text[open..])?)));
-    match found {
-        Some((open, attrs)) => {
-            text.truncate(open);
-            attrs
-        }
-        None => none,
-    }
-}
-
 /// Whether the tag starts a block.
 fn is_block(tag: &Tag<'_>) -> bool {
     !matches!(
@@ -952,9 +971,9 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use pmd_parser::{Block, BlockKind};
+    use pmd_parser::{Attrs, Block, BlockKind};
 
-    use super::read;
+    use super::{plain, read};
 
     /// Numbers to pick from, one after another, the same on every run.
     struct Dice(u64);
@@ -966,6 +985,98 @@ mod tests {
             self.0 ^= self.0 << 17;
             (self.0 % sides as u64) as usize
         }
+    }
+
+    /// What a heading is made of, but for marks that start before a block and
+    /// end in it, which a reader of PMD takes for text.
+    const OF_A_HEADING: [&str; 24] = [
+        "a",
+        "a",
+        "*a*",
+        "`a`",
+        " ",
+        " ",
+        "\t",
+        "\n",
+        "{",
+        "}",
+        "\"",
+        "'",
+        "\\",
+        "\\\"",
+        "&amp;",
+        "&#32;",
+        "{#x}",
+        " {#x}",
+        "\t{.a\t.b}",
+        " {k=\"",
+        "\"}",
+        " {k='",
+        "'}",
+        " {k=v ",
+    ];
+
+    /// The attributes of a heading, and the text before them, are those that
+    /// a reader of PMD finds in the same lines. Braces with nothing between
+    /// them are no block here.
+    #[test]
+    fn a_heading_has_the_attributes_that_pmd_reads_in_it() {
+        let heading = |blocks: &[Block]| match &blocks.first()?.kind {
+            BlockKind::Heading { attrs, content, .. } => {
+                Some((attrs.clone(), plain(content).trim().to_string()))
+            }
+            _ => None,
+        };
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+        let (mut read_both, mut with_attrs) = (0, 0);
+        for _ in 0..40_000 {
+            let count = 1 + dice.roll(9);
+            let pieces = (0..count).map(|_| OF_A_HEADING[dice.roll(OF_A_HEADING.len())]);
+            let text: String = pieces.collect();
+            let body = match dice.roll(3) {
+                0 => format!("a{text}\n==="),
+                1 => format!("> a{}\n> ===", text.replace('\n', "\n> ")),
+                _ => format!("# {}", text.replace('\n', " ")),
+            };
+            let file = format!("%PMD-0.1\n%PMD:meta\n%PMD:body\n{body}\n%PMD:end\n");
+            let Ok(document) = pmd_parser::parse(&file) else {
+                continue;
+            };
+            let markdown = read(&body);
+            let (read, expected) = match (&markdown.blocks[..], &document.body[..]) {
+                (
+                    [
+                        Block {
+                            kind: BlockKind::Quote(read),
+                            ..
+                        },
+                    ],
+                    [
+                        Block {
+                            kind: BlockKind::Quote(expected),
+                            ..
+                        },
+                    ],
+                ) => (heading(read), heading(expected)),
+                (read, expected) => (heading(read), heading(expected)),
+            };
+            read_both += usize::from(expected.is_some());
+            match expected {
+                Some((attrs, _)) if attrs == Attrs::default() => {
+                    assert_eq!(read.map(|(attrs, _)| attrs), Some(attrs), "{body:?}");
+                }
+                expected => {
+                    with_attrs += usize::from(expected.is_some());
+                    assert_eq!(read, expected, "{body:?}");
+                }
+            }
+        }
+        // Enough of them are headings, and have attributes, for this to say
+        // something.
+        assert!(
+            read_both > 30_000 && with_attrs > 4_000,
+            "{read_both}, {with_attrs}"
+        );
     }
 
     /// What a line starts with: the marks of quotes and of list items, and

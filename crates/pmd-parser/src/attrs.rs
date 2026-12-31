@@ -141,9 +141,15 @@ fn take_names(attrs: &mut Attrs, before: usize) {
     }
 }
 
-/// Splits `Title {#id}` into its text and attributes. Text without a valid
-/// trailing attribute block is returned whole.
-pub(crate) fn split_trailing_attrs(s: &str) -> (&str, Attrs) {
+/// Splits the text of a heading as it is written, `Title {#id}`, into what the
+/// heading says and the attributes of the block that ends it (section 3.2 of
+/// `SPEC.md`). Text that no such block ends is returned whole.
+///
+/// ```
+/// let (text, attrs) = pmd_parser::split_trailing_attrs("Sets {a, b} {#sets}");
+/// assert_eq!((text, attrs.id.as_deref()), ("Sets {a, b}", Some("sets")));
+/// ```
+pub fn split_trailing_attrs(s: &str) -> (&str, Attrs) {
     if !s.ends_with('}') {
         return (s, Attrs::default());
     }

@@ -1220,6 +1220,20 @@ fn what_markdown_says_in_another_way_is_written_in_the_way_of_pmd() {
         body("## Sets {#sets k=\"a {b} c\"}\n\n## GET /users/{id} {.get}"),
         "## Sets {#sets k=\"a {b} c\"}\n\n## GET /users/\\{id} {.get}"
     );
+    // In a value a backslash and the name of a character are read, and marks
+    // are characters like any other.
+    let markdown =
+        "# A {t=\"say \\\"no\\\"\"}\n\n# B {t=\"C &amp; D\"} \n\n# *E* {t=\"*f* <x:y>\"}";
+    assert_eq!(
+        body(markdown),
+        "# A {t=\"say \\\"no\\\"\"}\n\n# B {t=\"C & D\"}\n\n# *E* {t=\"*f* <x:y>\"}"
+    );
+    // Braces with nothing in them are text, and so is a block on a line of
+    // its own, or after a backslash.
+    assert_eq!(
+        body("# A {}\n\nB\n{#b}\n===\n\n# C \\{#c}"),
+        "# A \\{}\n\n# B \\{#b}\n\n# C \\{#c}"
+    );
     // A tab before the block, and one in it, is a space.
     assert_eq!(
         body("# A\t{#a\t.b}\n\nB\t{\t#b }\n---"),
