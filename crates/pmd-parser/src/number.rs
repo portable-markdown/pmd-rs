@@ -44,8 +44,6 @@ fn ten_to(exponent: u32) -> i128 {
 }
 
 impl Number {
-    pub const ZERO: Number = Number { num: 0, den: 1 };
-
     /// `num / den` in lowest terms. `den` is not zero.
     fn new(num: i128, den: i128) -> Result<Number, TooLarge> {
         let divisor = gcd_wide(num.unsigned_abs(), den.unsigned_abs()) as i128;
@@ -176,6 +174,27 @@ impl Number {
     }
 }
 
+/// What the cells of a column add up to. Only the total is held to the limit
+/// of a `Number`, not what it comes to on the way.
+///
+/// It is counted in the smallest parts that a cell can write. A cell is less
+/// than ten to the twenty-seventh of them, so an `i128` has room for more
+/// cells than a file can hold.
+#[derive(Debug, Default)]
+pub(crate) struct Sum(i128);
+
+impl Sum {
+    /// Adds the number of a cell.
+    pub fn add(&mut self, cell: Number) {
+        debug_assert_eq!(ten_to(MAX_DECIMALS) % cell.den, 0);
+        self.0 += cell.num * (ten_to(MAX_DECIMALS) / cell.den);
+    }
+
+    pub fn total(self) -> Result<Number, TooLarge> {
+        Number::new(self.0, ten_to(MAX_DECIMALS))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,7 +212,7 @@ mod tests {
     fn a_cell_has_one_way_of_writing_each_number() {
         assert_eq!(Number::cell("1238.00", 2), Some(n("1238")));
         assert_eq!(Number::cell("-0.05", 2), Some(n("-0.05")));
-        assert_eq!(Number::cell("0", 0), Some(Number::ZERO));
+        assert_eq!(Number::cell("0", 0), Some(Number::whole(0)));
         assert_eq!(Number::cell("12", 0), Some(n("12")));
         for (text, decimals) in [
             ("1238", 2),
@@ -229,12 +248,34 @@ mod tests {
         assert_eq!(third.mul(Number::whole(3)), Ok(Number::whole(1)));
         let sum = n("0.1").add(n("0.2")).unwrap();
         assert_eq!(sum, n("0.3"));
-        assert_eq!(sum.sub(n("0.3")), Ok(Number::ZERO));
+        assert_eq!(sum.sub(n("0.3")), Ok(Number::whole(0)));
         assert_eq!(n("4.50").mul(n("12")), Ok(n("54")));
         assert_eq!(n("1").div(n("-4")), Ok(n("-0.25")));
         assert!(n("-0.25").less_than(n("0.1")));
         assert!(!n("0.1").less_than(n("0.10")));
         assert_eq!(n("-2.5").abs(), n("2.5"));
+    }
+
+    #[test]
+    fn a_sum_is_held_to_the_limit_once_it_is_whole() {
+        let total = |cells: &[&str]| {
+            let mut sum = Sum::default();
+            for cell in cells {
+                sum.add(n(cell));
+            }
+            sum.total()
+        };
+        let large = "999999999999999999";
+        assert_eq!(total(&[]), Ok(Number::whole(0)));
+        assert_eq!(total(&["0.1", "0.2", "-0.000000001"]), Ok(n("0.299999999")));
+        assert_eq!(total(&[large, "1"]), Err(TooLarge));
+        assert_eq!(total(&[large, "1", "-1"]), Ok(n(large)));
+        // In parts of ten to the ninth, this numerator is too large.
+        assert_eq!(
+            total(&["999999999", "0.999999999"]),
+            Ok(n("999999999.999999999"))
+        );
+        assert_eq!(total(&["1000000000", "0.000000001"]), Err(TooLarge));
     }
 
     #[test]

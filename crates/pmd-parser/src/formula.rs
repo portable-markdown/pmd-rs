@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::number::{MAX_DECIMALS, Number, TooLarge};
+use crate::number::{MAX_DECIMALS, Number, Sum, TooLarge};
 
 /// A formula is at most this many bytes long.
 pub(crate) const MAX_LENGTH: usize = 255;
@@ -358,6 +358,7 @@ impl Formula {
 /// An aggregate of the numbers above. Empty cells are left out.
 fn above(aggregate: Aggregate, source: &impl Source) -> Result<Option<Number>, Stop> {
     let mut count = 0i64;
+    let mut sum = Sum::default();
     let mut found: Option<Number> = None;
     for input in source.above() {
         let number = match input {
@@ -365,17 +366,16 @@ fn above(aggregate: Aggregate, source: &impl Source) -> Result<Option<Number>, S
             Input::Number(number) => number,
             Input::Unreadable => return Err(Stop::Unreadable),
         };
-        count += 1;
-        found = Some(match (found, aggregate) {
-            (None, _) => number,
-            (Some(sum), Aggregate::Sum) => sum.add(number)?,
-            (Some(least), Aggregate::Min) if number.less_than(least) => number,
-            (Some(most), Aggregate::Max) if most.less_than(number) => number,
-            (Some(kept), _) => kept,
-        });
+        match aggregate {
+            Aggregate::Sum => sum.add(number),
+            Aggregate::Count => count += 1,
+            Aggregate::Min if found.is_some_and(|least| !number.less_than(least)) => {}
+            Aggregate::Max if found.is_some_and(|most| !most.less_than(number)) => {}
+            Aggregate::Min | Aggregate::Max => found = Some(number),
+        }
     }
     Ok(match aggregate {
-        Aggregate::Sum => Some(found.unwrap_or(Number::ZERO)),
+        Aggregate::Sum => Some(sum.total()?),
         Aggregate::Count => Some(Number::whole(count)),
         Aggregate::Min | Aggregate::Max => found,
     })
@@ -512,6 +512,25 @@ mod tests {
         assert_eq!(run("min(above)", &[]), Ok(None));
         assert_eq!(run("sum(above) / count(above)", &[]), Ok(None));
         assert_eq!(run("sum(above)", &["1", "?"]), Err(Stop::Unreadable));
+    }
+
+    #[test]
+    fn a_sum_is_one_value() {
+        let run = |text: &str, above: &[&str]| {
+            let formula = parse(text, true).unwrap();
+            let value = formula.value(&sheet(CELLS, above), &mut Vec::new());
+            value.map(|value| value.map(|number| number.write(0).unwrap()))
+        };
+        let large = "999999999999999999";
+        let mut above = [large, "1", "-999999999999999999"];
+        // What the cells come to on the way may be too large, in any order.
+        assert_eq!(run("sum(above)", &above), Ok(Some("1".into())));
+        above.reverse();
+        assert_eq!(run("sum(above)", &above), Ok(Some("1".into())));
+        assert_eq!(run("sum(above)", &above[1..]), Err(Stop::TooLarge));
+        // The other values in the middle of a formula may not.
+        let formula = "999999999999999999 + 1 - 999999999999999999";
+        assert_eq!(run(formula, &[]), Err(Stop::TooLarge));
     }
 
     #[test]
@@ -767,6 +786,7 @@ mod tests {
     }
 
     const TEN_18: i128 = 1_000_000_000_000_000_000;
+    const TEN_9: i128 = 1_000_000_000;
 
     /// `top / bottom`, if both of its parts are below ten to the eighteenth
     /// in lowest terms. `bottom` is not zero.
@@ -842,15 +862,8 @@ mod tests {
             Expr::Cell(_, row, column) => held(cells[*row][*column])?,
             Expr::Above(aggregate) => {
                 let mut numbers = Vec::new();
-                let mut sum = said("0");
                 for text in above {
-                    if let Some(number) = held(text)? {
-                        numbers.push(number);
-                        if *aggregate == Aggregate::Sum {
-                            let top = sum.top * number.bottom + number.top * sum.bottom;
-                            sum = fraction(top, sum.bottom * number.bottom)?;
-                        }
-                    }
+                    numbers.extend(held(text)?);
                 }
                 let less = |a: &Fraction, b: &Fraction| a.top * b.bottom < b.top * a.bottom;
                 let best = |wanted: bool| {
@@ -864,7 +877,11 @@ mod tests {
                     best
                 };
                 match aggregate {
-                    Aggregate::Sum => Some(sum),
+                    Aggregate::Sum => {
+                        // No cell has more than nine decimals.
+                        let parts = |number: &Fraction| number.top * (TEN_9 / number.bottom);
+                        Some(fraction(numbers.iter().map(parts).sum(), TEN_9)?)
+                    }
                     Aggregate::Count => Some(fraction(numbers.len() as i128, 1)?),
                     Aggregate::Min => best(true),
                     Aggregate::Max => best(false),
