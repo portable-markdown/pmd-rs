@@ -381,9 +381,10 @@ impl<'a> Reader<'a> {
             let t = after.text;
             if spaces >= 4 {
                 // With four, the line is text of the paragraph that is
-                // open, and with none open it starts a code block.
+                // open, and with none open it starts a code block. It is no
+                // delimiter row of a table.
                 if in_paragraph {
-                    self.text(Line::new(no, t));
+                    self.add_text(Line::new(no, t));
                 } else {
                     self.leaf = Leaf::Indented(no, vec![indented(rest)]);
                 }
@@ -542,17 +543,24 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Adds a line to the paragraph that is open, or opens one.
+    fn add_text(&mut self, line: Line<'a>) {
+        match &mut self.leaf {
+            Leaf::Paragraph(lines) => lines.push(line),
+            leaf => *leaf = Leaf::Paragraph(vec![line]),
+        }
+    }
+
     /// Adds a line of text to the paragraph that is open, or opens one. A
     /// delimiter row under a line that has as many cells as it has makes a
     /// table of them, and what the paragraph has above them stays a
     /// paragraph. With no such line above it, a delimiter row is a line of
     /// the paragraph.
     fn text(&mut self, line: Line<'a>) {
+        self.add_text(line);
         let Leaf::Paragraph(lines) = &mut self.leaf else {
-            self.leaf = Leaf::Paragraph(vec![line]);
             return;
         };
-        lines.push(line);
         if lines.len() < 2 || !may_delimit(line.text) {
             return;
         }
@@ -2515,6 +2523,20 @@ mod tests {
         // Only the first delimiter row is one. A later one is a row of dashes.
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].cells[0].content, [t("---")]);
+
+        // One that is indented as code is a line of text, as on GitHub. A
+        // header row may be.
+        for (src, table) in [
+            ("| a |\n    |---|", false),
+            ("| a |\n\t|---|", false),
+            ("| a |\n   |---|", true),
+            ("- | a |\n      |---|", false),
+            ("- | a |\n     |---|", true),
+            ("text\n      | a |\n|---|", true),
+        ] {
+            let read = format!("{:?}", kinds(src));
+            assert_eq!(read.contains("Table"), table, "{src:?}");
+        }
 
         // A first row may look like a delimiter row, and is a header row.
         let blocks = kinds("|---|\n|---|\n");
