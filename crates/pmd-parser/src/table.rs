@@ -1060,12 +1060,14 @@ mod tests {
         }
 
         // Without column lines there is nothing for a formula to be about.
-        let bare = "| a |\n|--|\n| 1 | {for=a is=\"sum(above)\"}";
-        assert_eq!(codes(bare), [("bad-formula", 6)]);
-        assert_eq!(
-            codes(&format!("::: table\n{bare}\n:::")),
-            [("bad-formula", 7)]
-        );
+        for attrs in ["for=a is=\"sum(above)\"", "is=1", "for=a"] {
+            let bare = format!("| a |\n|--|\n| 1 | {{{attrs}}}");
+            assert_eq!(codes(&bare), [("bad-formula", 6)], "{attrs}");
+            let table = format!("::: table\n{bare}\n:::");
+            assert_eq!(codes(&table), [("bad-formula", 7)], "{attrs}");
+        }
+        // A name has no meaning there, and is no error.
+        assert_eq!(codes("| a | {name=b}\n|--|\n| 1 | {name=b}"), []);
     }
 
     #[test]

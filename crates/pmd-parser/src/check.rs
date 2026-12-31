@@ -220,9 +220,11 @@ impl<'d> Checker<'d, '_> {
             } else if let BlockKind::Table { head, rows, .. } = &block.kind
                 && !self.in_table
             {
-                // Section 3.5: a formula needs a `table` directive around its table.
+                // Section 3.5: a formula needs a `table` directive around its
+                // table, and `for` is a part of one.
                 let with_formula = |row: &&crate::ast::TableRow| {
-                    row.attrs.pairs.iter().any(|(key, _)| key == "is")
+                    let mut keys = row.attrs.pairs.iter().map(|(key, _)| key.as_str());
+                    keys.any(|key| matches!(key, "is" | "for"))
                 };
                 for row in head.iter().chain(rows).filter(with_formula) {
                     let message = "a formula needs a `table` directive with `column` lines";
