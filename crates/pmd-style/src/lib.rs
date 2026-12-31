@@ -541,6 +541,27 @@ mod tests {
     }
 
     #[test]
+    fn a_selector_names_a_directive_in_any_script() {
+        for name in ["note", "gr\u{f6}\u{df}e", "\u{6ce8}\u{610f}", "\u{663}x"] {
+            let sheet = sheet(&format!("{name} p {{ color: #111; }}"));
+            let mut cascade = Cascade::new(&sheet);
+            let element = |name| Element {
+                name,
+                id: None,
+                classes: &[],
+            };
+            assert_eq!(cascade.enter(element("p")).color, [0; 3], "{name}");
+            cascade.leave();
+            cascade.enter(element(name));
+            assert_eq!(cascade.enter(element("p")).color, [0x11; 3], "{name}");
+        }
+        for name in ["Gr\u{f6}\u{df}e", "2\u{6ce8}", "\u{ff01}", "a\u{200b}"] {
+            let css = format!("{name} {{ color: #111; }}");
+            assert_eq!(error(&css), ("bad-style", 10), "{name}");
+        }
+    }
+
+    #[test]
     fn a_selector_names_a_class_and_an_id_as_css_can() {
         let css = |name: &str| format!(".{name} {{ color: #111; }}\n#{name} {{ color: #222; }}");
         for name in [

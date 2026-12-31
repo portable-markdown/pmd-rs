@@ -7,6 +7,7 @@ use crate::entities::unescaped;
 use crate::error::Error;
 use crate::html;
 use crate::inline::parse_inlines;
+use crate::unicode::is_letter_or_digit;
 
 /// Quotes, list items and directives nested deeper than this are an error.
 const MAX_DEPTH: usize = 32;
@@ -451,9 +452,8 @@ impl<'a> Reader<'a> {
                     self.push(line, kind);
                 }
                 Start::Container(n) => {
-                    let (name, attrs) = directive_head(&t[n..]).ok_or_else(|| {
-                        Error::new(no, "bad-directive", "expected `::: name {attributes}`")
-                    })?;
+                    let (name, attrs) = directive_head(&t[n..])
+                        .ok_or_else(|| Error::new(no, "bad-directive", no_head(&t[n..])))?;
                     self.close_leaf()?;
                     self.hold(Holding::Directive(name, attrs), no)?;
                 }
@@ -975,15 +975,47 @@ fn without_closing(text: &str) -> &str {
     }
 }
 
+/// Whether `name` can be the name of a directive that is a block: letters and
+/// digits of any script but `A` to `Z`, and `-`. It does not start with `0`
+/// to `9` or with `-` (section 3.1 of `SPEC.md`).
+///
+/// ```
+/// use pmd_parser::is_directive_name;
+/// assert!(["page-break", "größe", "注意"].into_iter().all(is_directive_name));
+/// assert!(!["Note", "2col", "my_box"].into_iter().any(is_directive_name));
+/// ```
+pub fn is_directive_name(name: &str) -> bool {
+    let letter = |c: char| c.is_ascii_lowercase() || !c.is_ascii() && is_letter_or_digit(c);
+    let part = |c: char| letter(c) || c.is_ascii_digit() || c == '-';
+    name.starts_with(letter) && name.chars().all(part)
+}
+
+/// The word that follows a directive's colons, which should be its name, and
+/// what follows that on the line.
+fn head_parts(rest: &str) -> (&str, &str) {
+    let rest = rest.trim_matches(BLANKS);
+    rest.split_at(rest.find([' ', '\t', '{']).unwrap_or(rest.len()))
+}
+
+/// Why three colons and `rest` open no directive.
+fn no_head(rest: &str) -> String {
+    match head_parts(rest) {
+        ("", _) => "a directive has a name before its attributes: `::: name {attributes}`".into(),
+        (name, _) if is_directive_name(name) => format!(
+            "nothing but an attribute block can stand after the name of a directive: \
+             `::: {name} {{attributes}}`"
+        ),
+        (name, _) => format!(
+            "`{name}` is not a name for a directive: one is made of letters, digits and `-`, \
+             without `A` to `Z`, and does not start with `0` to `9` or `-`"
+        ),
+    }
+}
+
 /// Parses the `name {attributes}` that follows a directive's colons.
 fn directive_head(rest: &str) -> Option<(String, Attrs)> {
-    let rest = rest.trim_matches(BLANKS);
-    let (name, tail) = rest.split_at(rest.find([' ', '\t', '{']).unwrap_or(rest.len()));
-    let b = name.as_bytes();
-    let valid = b.first().is_some_and(u8::is_ascii_lowercase)
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
-    if !valid {
+    let (name, tail) = head_parts(rest);
+    if !is_directive_name(name) {
         return None;
     }
     let tail = tail.trim_matches(BLANKS);
@@ -2811,6 +2843,93 @@ mod tests {
         ] {
             let kinds = kinds(line);
             assert!(matches!(&kinds[..], [BlockKind::Paragraph(_)]), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_directive_has_a_name_in_any_script() {
+        let directive = |name: &str, children| BlockKind::Directive {
+            name: name.to_string(),
+            attrs: Attrs::default(),
+            children,
+        };
+        for name in [
+            "a",
+            "page-break",
+            "h2-",
+            "gr\u{f6}\u{df}e",
+            "gro\u{308}\u{df}e",
+            "\u{301}a",
+            "\u{41f}\u{440}\u{438}\u{441}\u{43f}\u{456}\u{432}",
+            "\u{5ea}\u{5d6}\u{5db}\u{5d5}\u{5e8}\u{5ea}",
+            "\u{e17}\u{e35}\u{e48}",
+            "\u{6ce8}2-\u{610f}",
+            "\u{20bb7}",
+            "\u{663}x",
+            "\u{e000}",
+            "\u{378}",
+        ] {
+            assert!(is_directive_name(name), "{name}");
+            let open = format!(":::{name}\na\n:::");
+            assert_eq!(kinds(&open), [directive(name, vec![block(2, para("a"))])]);
+            assert_eq!(kinds(&format!("::{name}")), [directive(name, vec![])]);
+        }
+        for name in [
+            "Note",
+            "noTe",
+            "2col",
+            "-a",
+            "my_box",
+            "a.b",
+            "a:b",
+            "Gr\u{f6}\u{df}e",
+            "\u{6ce8}\u{610f}\u{ff01}",
+            "\u{20ac}",
+            "a\u{a0}b",
+            "a\u{200b}b",
+            "\u{202e}a",
+        ] {
+            assert!(!is_directive_name(name), "{name}");
+            let error = parse_body(&format!("a\n:::{name} {{.x}}\n:::"), 1).unwrap_err();
+            assert_eq!((error.code, error.line), ("bad-directive", 2), "{name}");
+            assert!(
+                error
+                    .message
+                    .starts_with(&format!("`{name}` is not a name"))
+            );
+            let leaf = kinds(&format!("::{name}"));
+            assert!(matches!(&leaf[..], [BlockKind::Paragraph(_)]), "{name}");
+        }
+        assert!(!is_directive_name(""));
+        // One in a line is in ASCII, so what is before a bracket is text.
+        assert_eq!(kinds(":gr\u{f6}\u{df}e[a]"), [para(":gr\u{f6}\u{df}e[a]")]);
+    }
+
+    #[test]
+    fn a_line_that_opens_no_directive_says_why() {
+        for (line, why) in [
+            (
+                "::: {.note}",
+                "a directive has a name before its attributes: `::: name {attributes}`",
+            ),
+            (
+                "::: Note",
+                "`Note` is not a name for a directive: one is made of letters, digits and `-`, \
+                 without `A` to `Z`, and does not start with `0` to `9` or `-`",
+            ),
+            (
+                "::: note some words",
+                "nothing but an attribute block can stand after the name of a directive: \
+                 `::: note {attributes}`",
+            ),
+            (
+                ":::note{x}",
+                "nothing but an attribute block can stand after the name of a directive: \
+                 `::: note {attributes}`",
+            ),
+        ] {
+            let error = parse_body(line, 1).unwrap_err();
+            assert_eq!((error.code, &error.message[..]), ("bad-directive", why));
         }
     }
 

@@ -38,6 +38,7 @@ pub use ast::{
     Field, Form, Heading, Inline, Join, Raw, Signature, TableRow, asset_id, ticked,
 };
 pub use attrs::{is_id, split_trailing_attrs};
+pub use block::is_directive_name;
 pub use check::{check, is_language_tag};
 pub use container::{parse, with_field, with_layout};
 pub use edit::recalculated;

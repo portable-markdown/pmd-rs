@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use pmd_parser::{Error, is_letter_or_digit};
+use pmd_parser::{Error, is_directive_name, is_letter_or_digit};
 
 use crate::value::{
     Break, Direction, Features, Length, ListStyle, Rgb, SCALE, Side, TextAlign, Unit, Units,
@@ -266,10 +266,11 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Whether `name` can be the name of an element.
+/// Whether `name` can be the name of an element, which that of a directive is.
 fn is_element(name: &str) -> bool {
     let part = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
-    name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(part)
+    let ascii = name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(part);
+    ascii || is_directive_name(name)
 }
 
 /// Whether a selector can name the class or the id `name`: section 3.2 of
