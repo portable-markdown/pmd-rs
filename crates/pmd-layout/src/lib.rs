@@ -564,7 +564,7 @@ fn lay_out_once(
     let mut found = Vec::with_capacity(wanted.len());
     for (id, line) in wanted {
         let Some(&index) = places.get(id.as_str()) else {
-            let message = format!("nothing in the document has the id `{id}`");
+            let message = format!("nothing in the body has the id `{id}`");
             return Err(Error::new(line, "unknown-id", message));
         };
         found.push((id, labels[index].clone(), line));

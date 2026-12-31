@@ -25,7 +25,8 @@ fn examine(doc: &Document<'_>) -> (Vec<Error>, Vec<Fix>) {
     let mut ids = HashSet::new();
     collect_ids(&doc.body, &mut ids, &mut errors);
     if let Some(comments) = &doc.comments {
-        collect_ids(&comments.blocks, &mut ids, &mut errors);
+        // No two ids of a file are the same, but a link leads to the body.
+        collect_ids(&comments.blocks, &mut ids.clone(), &mut errors);
     }
     let mut checker = Checker {
         doc,
@@ -129,6 +130,7 @@ enum Field<'d> {
 
 struct Checker<'d, 'a> {
     doc: &'d Document<'a>,
+    /// The ids of the body, which links and page references name.
     ids: HashSet<&'d str>,
     /// The form fields of the body, by name.
     fields: HashMap<&'d str, Field<'d>>,
@@ -568,7 +570,7 @@ impl<'d> Checker<'d, '_> {
             Some((_, id)) if content.is_empty() => (!self.ids.contains(id.as_str())).then(|| {
                 (
                     "unknown-id",
-                    format!("nothing in the document has the id `{id}`"),
+                    format!("nothing in the body has the id `{id}`"),
                 )
             }),
             _ => Some((
@@ -596,7 +598,7 @@ impl<'d> Checker<'d, '_> {
             (!self.ids.contains(id)).then(|| {
                 (
                     "unknown-id",
-                    format!("nothing in the document has the id `{id}`"),
+                    format!("nothing in the body has the id `{id}`"),
                 )
             })
         } else {
@@ -1170,6 +1172,23 @@ mod tests {
         assert_eq!(
             comment_codes("::: comment {by=A}\n[x](#nowhere)\n:::"),
             [("unknown-id", 21)]
+        );
+    }
+
+    #[test]
+    fn no_link_leads_to_the_id_of_a_comment() {
+        // Neither from the body nor from a comment, nor does a page
+        // reference: a comment is no part of the document's pages.
+        let comments = "%PMD:comments\n::: comment {#c by=A}\n:span[b]{#d} [e](#c)\n:::\n";
+        assert_eq!(codes("text", comments), [("unknown-id", 7)]);
+        assert_eq!(
+            codes("[a](#c) :page{of=d}", &comments.replace("[e](#c)", "")),
+            [("unknown-id", 4), ("unknown-id", 4)]
+        );
+        // The ids of both are counted together.
+        assert_eq!(
+            codes("# A {#c}", &comments.replace("[e](#c)", "")),
+            [("duplicate-id", 6)]
         );
     }
 
