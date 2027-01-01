@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
+use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShapePlan, ShaperFont, Tag};
 use pmd_font::named;
 use pmd_parser::Error;
 use pmd_style::{Features, Rgb, Style, TextAlign, Units, div_round};
@@ -26,6 +26,11 @@ const RANDOM: &[u8; 4] = b"rand";
 /// The features that the shaping library turns on by itself and that are not
 /// in the list of section 6.4.
 const NOT_ON: [&[u8; 4]; 6] = [RANDOM, b"trak", b"Harf", b"HARF", b"Buzz", b"BUZZ"];
+/// How many plans of the shaping library are kept. A document needs one for
+/// each face, script and set of font features, which is seldom more than 15.
+/// A plan can take 1.5 MB in a font that is made for it, and a style can have
+/// a set of features for every word.
+const MAX_PLANS: usize = 16;
 
 /// A stretch of text inside one element.
 pub(crate) struct Span {
@@ -415,10 +420,17 @@ impl Shaped {
     }
 }
 
+/// The font features as the shaping library takes them, and its plan: which
+/// lookups of a face apply to a script with these features.
+type Plan = (Vec<Feature>, ShapePlan);
+
 /// Shapes strings and remembers the results, since words repeat.
 #[derive(Default)]
 pub(crate) struct Shaper {
     cache: HashMap<(usize, Features), HashMap<String, Rc<Shaped>>>,
+    /// By face, font features and script. They are the same for every word,
+    /// so they are not made again for each.
+    plans: HashMap<(usize, Features, Option<Script>), Plan>,
     buffer: Buffer,
     /// The characters that were refused, each once, if all of them are
     /// looked for. If not, the first one ends the layout.
@@ -545,29 +557,39 @@ impl Shaper {
         if let Some(shaped) = self.cache.get(&key).and_then(|strings| strings.get(text)) {
             return Ok(shaped.clone());
         }
-        let off = NOT_ON.map(|tag| Feature::new(Tag::new(tag), 0, ..));
-        let set = features.iter().map(|(tag, value)| {
-            // A style names a glyph by its number. For 255 the library would
-            // choose one at random.
-            let highest = if tag == RANDOM { 254 } else { u32::MAX };
-            Feature::new(Tag::new(tag), (*value).min(highest), ..)
+        let font = &fonts.faces[face].font;
+        let script = text.chars().find_map(strong_script);
+        let wanted = (face, features.clone(), script);
+        if self.plans.len() == MAX_PLANS && !self.plans.contains_key(&wanted) {
+            self.plans.clear();
+        }
+        let (features, plan) = self.plans.entry(wanted).or_insert_with(|| {
+            let off = NOT_ON.map(|tag| Feature::new(Tag::new(tag), 0, ..));
+            let set = features.iter().map(|(tag, value)| {
+                // A style names a glyph by its number. For 255 the library
+                // would choose one at random.
+                let highest = if tag == RANDOM { 254 } else { u32::MAX };
+                Feature::new(Tag::new(tag), (*value).min(highest), ..)
+            });
+            let features: Vec<Feature> = off.into_iter().chain(set).collect();
+            let script = script.and_then(|script| {
+                let mut tag = [0; 4];
+                tag.copy_from_slice(script.short_name().as_bytes());
+                harfrust::Script::from_iso15924_tag(Tag::new(&tag))
+            });
+            let plan = ShapePlan::new(font, Direction::LeftToRight, script, None, &features);
+            (features, plan)
         });
-        let features: Vec<Feature> = off.into_iter().chain(set).collect();
 
         let buffer = &mut self.buffer;
         buffer.reset();
         buffer.push_str(text);
-        buffer.set_direction(Direction::LeftToRight);
-        if let Some(script) = text.chars().find_map(strong_script) {
-            let mut tag = [0; 4];
-            tag.copy_from_slice(script.short_name().as_bytes());
-            buffer.set_script(harfrust::Script::from_iso15924_tag(Tag::new(&tag)));
-        }
-        let shaper_font = ShaperFont::new(&fonts.faces[face].font);
+        buffer.set_direction(plan.direction());
+        buffer.set_script(plan.script());
         harfrust::shape(
-            &shaper_font,
+            &ShaperFont::new(font),
             buffer,
-            ShapeOptions::new().features(&features),
+            ShapeOptions::new().plan(Some(plan)).features(features),
         )
         .map_err(|e| ("bad-font", format!("could not shape `{text}`: {e:?}")))?;
 
@@ -1197,5 +1219,31 @@ impl Prepared {
         }
         painted.append(&mut items);
         painted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pmd_style::Stylesheet;
+
+    #[test]
+    fn a_plan_is_kept_for_the_next_word_but_not_any_number_of_them() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/samples/report.pmd");
+        let src = std::fs::read_to_string(path).unwrap();
+        let doc = pmd_parser::parse(&src).unwrap();
+        let fonts = Fonts::load(&doc, &Stylesheet::new(doc.style).unwrap()).unwrap();
+        let mut shaper = Shaper::default();
+        let mut kept = |features: &[([u8; 4], u32)]| {
+            for word in ["office", "one", "two,", "3", "4.5"] {
+                shaper.shape(&fonts, 0, &features.into(), word).unwrap();
+            }
+            shaper.plans.len()
+        };
+        // One for Latin, and one for the numbers, which have no script.
+        assert_eq!(kept(&[]), 2);
+        assert_eq!(kept(&[(*b"liga", 0)]), 4);
+        let most = (0..100).map(|value| kept(&[(*b"ss01", value)])).max();
+        assert_eq!(most, Some(MAX_PLANS));
     }
 }

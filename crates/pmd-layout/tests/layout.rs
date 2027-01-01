@@ -792,19 +792,21 @@ fn features_can_be_turned_off() {
     assert_eq!(run(&layout, "office").glyphs.len(), 6);
 }
 
-/// A font file in which `a` is glyph 1. Its one feature has three other
-/// glyphs for it, 2 to 4, and the value of the feature says which.
-fn font_with_alternates(feature: &[u8; 4]) -> Vec<u8> {
+/// A font file in which `a` and `α` are glyph 1. Its one feature has three
+/// other glyphs for them, 2 to 4, and the value of the feature says which. It
+/// is there for one script, or for all with `DFLT`.
+fn font_with_alternates(feature: &[u8; 4], script: &[u8; 4]) -> Vec<u8> {
     let (mut head, mut hhea) = (vec![0; 27], vec![0; 18]);
     (head[0], head[6], head[7], head[9]) = (1, 0x5f0f, 0x3cf5, 1000);
     (hhea[0], hhea[2], hhea[17]) = (1, 800, 1);
-    let scripts = [1, 0x4446, 0x4c54, 8, 4, 0, 0, 0xffff, 1, 0];
-    let [a, b, c, d] = feature.map(u16::from);
-    let features = [1, a << 8 | b, c << 8 | d, 8, 0, 1, 0];
+    let tag = |[a, b, c, d]: [u8; 4]| [[a, b], [c, d]].map(u16::from_be_bytes);
+    let (script, feature) = (tag(*script), tag(*feature));
+    let scripts = [1, script[0], script[1], 8, 4, 0, 0, 0xffff, 1, 0];
+    let features = [1, feature[0], feature[1], 8, 0, 1, 0];
     let lookups = [1, 4, 3, 0, 1, 8, 1, 16, 1, 8, 3, 2, 3, 4, 1, 1, 1];
     let gsub = [&[1, 0, 10, 30, 44][..], &scripts, &features, &lookups].concat();
     let cmap = [
-        0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1, 0, 97, 0, 97, 0, 1,
+        0, 1, 3, 10, 0, 12, 12, 0, 0, 40, 0, 0, 0, 2, 0, 97, 0, 97, 0, 1, 0, 945, 0, 945, 0, 1,
     ];
     let tables: [(&[u8; 4], Vec<u16>); 6] = [
         (b"GSUB", gsub),
@@ -830,30 +832,62 @@ fn font_with_alternates(feature: &[u8; 4]) -> Vec<u8> {
     file
 }
 
-/// The glyphs of `aaa` in such a font, if the style has these settings for
-/// font features.
-fn glyphs_with(feature: &[u8; 4], settings: &str) -> Vec<u32> {
+/// The glyphs of each word of a body. The style can name these fonts `F0`,
+/// `F1` and so on, and the body is set in the first one.
+fn glyphs_in(fonts: Vec<Vec<u8>>, body: &str, style: &str) -> Vec<Vec<u32>> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut font = font_with_alternates(feature);
-    font.resize(font.len().next_multiple_of(3), 0);
-    let base64: String = font
-        .chunks(3)
-        .map(|chunk| {
-            chunk
-                .iter()
-                .fold(0, |all, &byte| all << 8 | usize::from(byte))
-        })
-        .flat_map(|all| [18, 12, 6, 0].map(|place| char::from(ALPHABET[all >> place & 63])))
-        .collect();
+    let (mut faces, mut assets) = (String::new(), String::new());
+    for (i, mut font) in fonts.into_iter().enumerate() {
+        font.resize(font.len().next_multiple_of(3), 0);
+        let base64: String = font
+            .chunks(3)
+            .map(|bytes| {
+                bytes
+                    .iter()
+                    .fold(0, |all, byte| all << 8 | usize::from(*byte))
+            })
+            .flat_map(|all| [18, 12, 6, 0].map(|place| char::from(ALPHABET[all >> place & 63])))
+            .collect();
+        faces += &format!(
+            "@font-face {{ font-family: \"F{i}\"; src: url(asset:f{i}); font-weight: 400; font-style: normal; }}\n"
+        );
+        assets += &format!("%PMD:asset f{i} font/ttf base64\n{base64}\n");
+    }
     let src = format!(
-        "%PMD-0.1\n%PMD:meta\ntitle: Test\n%PMD:body\naaa\n%PMD:style\n\
-         @font-face {{ font-family: \"F\"; src: url(asset:f); font-weight: 400; font-style: normal; }}\n\
-         body {{ font-family: \"F\"; font-feature-settings: {settings}; }}\n\
-         %PMD:asset f font/ttf base64\n{base64}\n%PMD:end\n"
+        "%PMD-0.1\n%PMD:meta\ntitle: Test\n%PMD:body\n{body}\n%PMD:style\n\
+         {faces}body {{ font-family: \"F0\"; }}\n{style}\n{assets}%PMD:end\n"
     );
     let layout = try_layout(&src).unwrap();
-    let glyphs = &run(&layout, "aaa").glyphs;
-    glyphs.iter().map(|glyph| glyph.id).collect()
+    let words = runs(&layout).into_iter();
+    words
+        .map(|word| word.glyphs.iter().map(|glyph| glyph.id).collect())
+        .collect()
+}
+
+/// The glyphs of `aaa` in a font with such a feature, if the style has these
+/// settings for font features.
+fn glyphs_with(feature: &[u8; 4], settings: &str) -> Vec<u32> {
+    let font = font_with_alternates(feature, b"DFLT");
+    let style = format!("p {{ font-feature-settings: {settings}; }}");
+    glyphs_in(vec![font], "aaa", &style).remove(0)
+}
+
+#[test]
+fn a_word_is_shaped_for_its_own_font_script_and_features() {
+    // The feature is there for Greek in the first font, for every script in
+    // the second.
+    let fonts = [b"grek", b"DFLT"].map(|script| font_with_alternates(b"liga", script));
+    let words = glyphs_in(
+        fonts.into(),
+        "aaa\n\nααα\n\n:span[ααα]{.off}\n\n\
+         :span[aaa]{.second}\n\n:span[ααα]{.second}\n\n:span[aaa]{.second .off}\n\na\n\nα",
+        ".off { font-feature-settings: \"liga\" 0; }\n.second { font-family: \"F1\"; }",
+    );
+    let first: [&[u32]; 3] = [&[1; 3], &[2; 3], &[1; 3]];
+    let second: [&[u32]; 3] = [&[2; 3], &[2; 3], &[1; 3]];
+    assert_eq!(words[..3], first);
+    assert_eq!(words[3..6], second);
+    assert_eq!(words[6..], [[1], [2]], "the first font again");
 }
 
 #[test]
