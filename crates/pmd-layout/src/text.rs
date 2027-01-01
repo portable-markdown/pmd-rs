@@ -1,7 +1,6 @@
 //! Text layout: sections 6.1 to 6.8 of `LAYOUT.md`, for left-to-right text.
 
 use std::collections::{HashMap, HashSet};
-use std::iter;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -22,6 +21,11 @@ const SOFT_HYPHEN: char = '\u{ad}';
 const OBJECT: char = '\u{fffc}';
 /// A width no line reaches, for laying text out on one line.
 const UNBOUNDED: Units = Units::MAX / 4;
+/// The feature with the glyphs that a program may choose from at random.
+const RANDOM: &[u8; 4] = b"rand";
+/// The features that the shaping library turns on by itself and that are not
+/// in the list of section 6.4.
+const NOT_ON: [&[u8; 4]; 6] = [RANDOM, b"trak", b"Harf", b"HARF", b"Buzz", b"BUZZ"];
 
 /// A stretch of text inside one element.
 pub(crate) struct Span {
@@ -541,17 +545,14 @@ impl Shaper {
         if let Some(shaped) = self.cache.get(&key).and_then(|strings| strings.get(text)) {
             return Ok(shaped.clone());
         }
-        // By itself the library turns `rand` on as well, with its highest
-        // value, 255, for which it chooses a glyph at random. Section 6.4
-        // does not turn it on, and a style that does names a glyph by its
-        // number.
-        let random = Tag::new(b"rand");
+        let off = NOT_ON.map(|tag| Feature::new(Tag::new(tag), 0, ..));
         let set = features.iter().map(|(tag, value)| {
-            let tag = Tag::new(tag);
-            let highest = if tag == random { 254 } else { u32::MAX };
-            Feature::new(tag, (*value).min(highest), ..)
+            // A style names a glyph by its number. For 255 the library would
+            // choose one at random.
+            let highest = if tag == RANDOM { 254 } else { u32::MAX };
+            Feature::new(Tag::new(tag), (*value).min(highest), ..)
         });
-        let features: Vec<Feature> = iter::once(Feature::new(random, 0, ..)).chain(set).collect();
+        let features: Vec<Feature> = off.into_iter().chain(set).collect();
 
         let buffer = &mut self.buffer;
         buffer.reset();

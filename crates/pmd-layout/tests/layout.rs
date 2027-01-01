@@ -792,14 +792,15 @@ fn features_can_be_turned_off() {
     assert_eq!(run(&layout, "office").glyphs.len(), 6);
 }
 
-/// A font file in which `a` is glyph 1. Its feature `rand` has three other
-/// glyphs for it, 2 to 4, of which a program may choose one at random.
-fn font_with_alternates() -> Vec<u8> {
+/// A font file in which `a` is glyph 1. Its one feature has three other
+/// glyphs for it, 2 to 4, and the value of the feature says which.
+fn font_with_alternates(feature: &[u8; 4]) -> Vec<u8> {
     let (mut head, mut hhea) = (vec![0; 27], vec![0; 18]);
     (head[0], head[6], head[7], head[9]) = (1, 0x5f0f, 0x3cf5, 1000);
     (hhea[0], hhea[2], hhea[17]) = (1, 800, 1);
     let scripts = [1, 0x4446, 0x4c54, 8, 4, 0, 0, 0xffff, 1, 0];
-    let features = [1, 0x7261, 0x6e64, 8, 0, 1, 0];
+    let [a, b, c, d] = feature.map(u16::from);
+    let features = [1, a << 8 | b, c << 8 | d, 8, 0, 1, 0];
     let lookups = [1, 4, 3, 0, 1, 8, 1, 16, 1, 8, 3, 2, 3, 4, 1, 1, 1];
     let gsub = [&[1, 0, 10, 30, 44][..], &scripts, &features, &lookups].concat();
     let cmap = [
@@ -829,10 +830,11 @@ fn font_with_alternates() -> Vec<u8> {
     file
 }
 
-#[test]
-fn no_glyph_is_chosen_at_random() {
+/// The glyphs of `aaa` in such a font, if the style has these settings for
+/// font features.
+fn glyphs_with(feature: &[u8; 4], settings: &str) -> Vec<u32> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut font = font_with_alternates();
+    let mut font = font_with_alternates(feature);
     font.resize(font.len().next_multiple_of(3), 0);
     let base64: String = font
         .chunks(3)
@@ -843,23 +845,49 @@ fn no_glyph_is_chosen_at_random() {
         })
         .flat_map(|all| [18, 12, 6, 0].map(|place| char::from(ALPHABET[all >> place & 63])))
         .collect();
-    let glyphs = |settings: &str| -> Vec<u32> {
-        let src = format!(
-            "%PMD-0.1\n%PMD:meta\ntitle: Test\n%PMD:body\naaa\n%PMD:style\n\
-             @font-face {{ font-family: \"F\"; src: url(asset:f); font-weight: 400; font-style: normal; }}\n\
-             body {{ font-family: \"F\"; font-feature-settings: {settings}; }}\n\
-             %PMD:asset f font/ttf base64\n{base64}\n%PMD:end\n"
-        );
-        let layout = try_layout(&src).unwrap();
-        let glyphs = &run(&layout, "aaa").glyphs;
-        glyphs.iter().map(|glyph| glyph.id).collect()
-    };
-    assert_eq!(glyphs("normal"), [1, 1, 1]);
+    let src = format!(
+        "%PMD-0.1\n%PMD:meta\ntitle: Test\n%PMD:body\naaa\n%PMD:style\n\
+         @font-face {{ font-family: \"F\"; src: url(asset:f); font-weight: 400; font-style: normal; }}\n\
+         body {{ font-family: \"F\"; font-feature-settings: {settings}; }}\n\
+         %PMD:asset f font/ttf base64\n{base64}\n%PMD:end\n"
+    );
+    let layout = try_layout(&src).unwrap();
+    let glyphs = &run(&layout, "aaa").glyphs;
+    glyphs.iter().map(|glyph| glyph.id).collect()
+}
+
+#[test]
+fn only_the_features_that_section_6_4_names_are_on() {
+    let on = [
+        "rvrn", "ccmp", "locl", "rlig", "rclt", "liga", "clig", "calt", "kern", "dist", "curs",
+        "abvm", "blwm", "mark", "mkmk", "ltra", "ltrm",
+    ];
+    for feature in on {
+        let tag = feature.as_bytes().try_into().unwrap();
+        assert_eq!(glyphs_with(tag, "normal"), [2, 2, 2], "{feature}");
+        let off = format!("\"{feature}\" 0");
+        assert_eq!(glyphs_with(tag, &off), [1, 1, 1], "{feature}");
+    }
+    // The last six are on in the shaping library.
+    let off = [
+        "rtla", "rtlm", "frac", "numr", "dnom", "ljmo", "vert", "dlig", "smcp", "rand", "trak",
+        "Harf", "HARF", "Buzz", "BUZZ",
+    ];
+    for feature in off {
+        let tag = feature.as_bytes().try_into().unwrap();
+        assert_eq!(glyphs_with(tag, "normal"), [1, 1, 1], "{feature}");
+        let on = format!("\"{feature}\"");
+        assert_eq!(glyphs_with(tag, &on), [2, 2, 2], "{feature}");
+    }
+}
+
+#[test]
+fn no_glyph_is_chosen_at_random() {
     // A style can name one of them by its number, and no number stands for
     // any of them.
-    assert_eq!(glyphs("\"rand\" 2"), [3, 3, 3]);
-    assert_eq!(glyphs("\"rand\" 255"), [1, 1, 1]);
-    assert_eq!(glyphs("\"rand\" 4294967295"), [1, 1, 1]);
+    assert_eq!(glyphs_with(b"rand", "\"rand\" 2"), [3, 3, 3]);
+    assert_eq!(glyphs_with(b"rand", "\"rand\" 255"), [1, 1, 1]);
+    assert_eq!(glyphs_with(b"rand", "\"rand\" 4294967295"), [1, 1, 1]);
 }
 
 #[test]
