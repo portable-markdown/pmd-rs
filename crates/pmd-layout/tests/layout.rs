@@ -792,6 +792,76 @@ fn features_can_be_turned_off() {
     assert_eq!(run(&layout, "office").glyphs.len(), 6);
 }
 
+/// A font file in which `a` is glyph 1. Its feature `rand` has three other
+/// glyphs for it, 2 to 4, of which a program may choose one at random.
+fn font_with_alternates() -> Vec<u8> {
+    let (mut head, mut hhea) = (vec![0; 27], vec![0; 18]);
+    (head[0], head[6], head[7], head[9]) = (1, 0x5f0f, 0x3cf5, 1000);
+    (hhea[0], hhea[2], hhea[17]) = (1, 800, 1);
+    let scripts = [1, 0x4446, 0x4c54, 8, 4, 0, 0, 0xffff, 1, 0];
+    let features = [1, 0x7261, 0x6e64, 8, 0, 1, 0];
+    let lookups = [1, 4, 3, 0, 1, 8, 1, 16, 1, 8, 3, 2, 3, 4, 1, 1, 1];
+    let gsub = [&[1, 0, 10, 30, 44][..], &scripts, &features, &lookups].concat();
+    let cmap = [
+        0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1, 0, 97, 0, 97, 0, 1,
+    ];
+    let tables: [(&[u8; 4], Vec<u16>); 6] = [
+        (b"GSUB", gsub),
+        (b"cmap", cmap.to_vec()),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", vec![500, 0, 0, 0, 0, 0]),
+        (b"maxp", vec![0, 0x5000, 5]),
+    ];
+    let bytes = |words: &[u16]| -> Vec<u8> {
+        let words = words.iter();
+        words.flat_map(|word| word.to_be_bytes()).collect()
+    };
+    let (mut file, mut rest) = (bytes(&[1, 0, 6, 64, 2, 32]), Vec::new());
+    for (tag, mut words) in tables {
+        let place = (12 + 16 * 6 + rest.len()) as u16;
+        file.extend(tag);
+        file.extend(bytes(&[0, 0, 0, place, 0, 2 * words.len() as u16]));
+        words.resize(words.len().next_multiple_of(2), 0);
+        rest.extend(bytes(&words));
+    }
+    file.extend(rest);
+    file
+}
+
+#[test]
+fn no_glyph_is_chosen_at_random() {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut font = font_with_alternates();
+    font.resize(font.len().next_multiple_of(3), 0);
+    let base64: String = font
+        .chunks(3)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .fold(0, |all, &byte| all << 8 | usize::from(byte))
+        })
+        .flat_map(|all| [18, 12, 6, 0].map(|place| char::from(ALPHABET[all >> place & 63])))
+        .collect();
+    let glyphs = |settings: &str| -> Vec<u32> {
+        let src = format!(
+            "%PMD-0.1\n%PMD:meta\ntitle: Test\n%PMD:body\naaa\n%PMD:style\n\
+             @font-face {{ font-family: \"F\"; src: url(asset:f); font-weight: 400; font-style: normal; }}\n\
+             body {{ font-family: \"F\"; font-feature-settings: {settings}; }}\n\
+             %PMD:asset f font/ttf base64\n{base64}\n%PMD:end\n"
+        );
+        let layout = try_layout(&src).unwrap();
+        let glyphs = &run(&layout, "aaa").glyphs;
+        glyphs.iter().map(|glyph| glyph.id).collect()
+    };
+    assert_eq!(glyphs("normal"), [1, 1, 1]);
+    // A style can name one of them by its number, and no number stands for
+    // any of them.
+    assert_eq!(glyphs("\"rand\" 2"), [3, 3, 3]);
+    assert_eq!(glyphs("\"rand\" 255"), [1, 1, 1]);
+    assert_eq!(glyphs("\"rand\" 4294967295"), [1, 1, 1]);
+}
+
 #[test]
 fn spaces_collapse_and_a_hard_break_ends_the_line() {
     let layout = lay("one   two\\\nthree", "");

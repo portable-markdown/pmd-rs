@@ -1,6 +1,7 @@
 //! Text layout: sections 6.1 to 6.8 of `LAYOUT.md`, for left-to-right text.
 
 use std::collections::{HashMap, HashSet};
+use std::iter;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -540,10 +541,17 @@ impl Shaper {
         if let Some(shaped) = self.cache.get(&key).and_then(|strings| strings.get(text)) {
             return Ok(shaped.clone());
         }
-        let features: Vec<Feature> = features
-            .iter()
-            .map(|(tag, value)| Feature::new(Tag::new(tag), *value, ..))
-            .collect();
+        // By itself the library turns `rand` on as well, with its highest
+        // value, 255, for which it chooses a glyph at random. Section 6.4
+        // does not turn it on, and a style that does names a glyph by its
+        // number.
+        let random = Tag::new(b"rand");
+        let set = features.iter().map(|(tag, value)| {
+            let tag = Tag::new(tag);
+            let highest = if tag == random { 254 } else { u32::MAX };
+            Feature::new(tag, (*value).min(highest), ..)
+        });
+        let features: Vec<Feature> = iter::once(Feature::new(random, 0, ..)).chain(set).collect();
 
         let buffer = &mut self.buffer;
         buffer.reset();
