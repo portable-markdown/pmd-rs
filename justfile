@@ -18,9 +18,10 @@ fmt-check:
 lint:
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Run every test in the workspace
+# Run every test in the workspace, and the examples in the documentation, which nextest leaves out
 test:
-    cargo test --workspace --locked
+    cargo nextest run --workspace --locked
+    cargo test --doc --workspace --locked
 
 # Check the dependencies' advisories, licences, bans and sources with cargo-deny (deny.toml)
 deny:

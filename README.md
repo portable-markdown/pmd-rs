@@ -97,7 +97,7 @@ The repository of the same name, [`pmd-web`](https://github.com/portable-markdow
 just check
 ```
 
-That checks the formatting with `cargo fmt --all --check`, runs clippy with `cargo clippy --workspace --all-targets --locked -- -D warnings`, the tests with `cargo test --workspace --locked`, and `cargo deny check` on the dependencies (`deny.toml`), builds the WebAssembly module, and stops at the first that fails. `just --list` gives a recipe for each, such as `just test`. It needs [`just`](https://github.com/casey/just) and [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny). `rust-toolchain.toml` pins the Rust that cargo uses here, 1.100.1, with clippy and rustfmt. GitHub runs the same check on every push and pull request (`.github/workflows/check.yml`).
+That checks the formatting with `cargo fmt --all --check`, runs clippy with `cargo clippy --workspace --all-targets --locked -- -D warnings`, the tests with `cargo nextest run --workspace --locked`, the examples in the documentation with `cargo test --doc --workspace --locked`, and `cargo deny check` on the dependencies (`deny.toml`), builds the WebAssembly module, and stops at the first that fails. `just --list` gives a recipe for each, such as `just test`. It needs [`just`](https://github.com/casey/just), [`cargo-nextest`](https://nexte.st) and [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny). `rust-toolchain.toml` pins the Rust that cargo uses here, 1.100.1, with clippy and rustfmt. GitHub runs the same check on every push and pull request (`.github/workflows/check.yml`).
 
 The layout of each sample is recorded in `crates/pmd-layout/tests/recorded`. After a deliberate change to the layout rules, record them again with `PMD_BLESS=1 cargo test -p pmd-layout recorded_layout`.
 
