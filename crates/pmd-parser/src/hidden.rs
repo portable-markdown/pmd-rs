@@ -289,7 +289,12 @@ impl Read<'_, '_> {
                     content,
                 } => {
                     self.inlines(content);
-                    self.others(&[target, title]);
+                    // The target of an address is its text, which is looked
+                    // at already: both are one place in the file.
+                    if !matches!(&content[..], [Inline::Text(text)] if text == target) {
+                        self.others(&[target]);
+                    }
+                    self.others(&[title]);
                 }
                 Inline::Image {
                     target, title, alt, ..
@@ -507,6 +512,8 @@ mod tests {
             ("[a](b:c '_')", 4),
             ("[a]\n\n[a]: b:_ 'c'", 4),
             ("<b:c>\n\n![a_](asset:d)", 6),
+            // An address is the text and the target, and one place.
+            ("a <bc:_>", 4),
             // In a value, of a directive with its own line too.
             ("a\n\n# b {c='d_'}", 6),
             (":b[c]{d=_e}", 4),
@@ -613,6 +620,7 @@ mod tests {
             ("[a](b:c '_')", 4),
             ("[a]\n\n[a]: b:_ 'c'", 4),
             ("<b:c>\n\n![a_](asset:d)", 6),
+            ("a <bc:_>", 4),
             ("a\n\n# b {c='d_'}", 6),
             (":field{name=b c='_'}", 4),
             ("a\n\n::: b {c='_'}\nd\n\ne\n:::", 6),

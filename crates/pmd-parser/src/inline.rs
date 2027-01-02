@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::ast::{Attrs, Inline};
 use crate::attrs::parse_attrs_at;
 use crate::definitions::{Definitions, label_at};
-use crate::entities::reference;
+use crate::entities::{decode_references, reference};
 use crate::html;
 use crate::unicode::{is_letter_or_digit, is_punctuation, is_whitespace};
 
@@ -390,12 +390,11 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
                 }
             },
             b'<' => match address(&src[pos..]) {
-                Some((target, len)) => {
+                Some((shown, target, len)) => {
                     around = read.brackets.len();
                     let end = pos + len;
-                    let shown = Inline::Text(src[pos + 1..end - 1].to_string());
                     read.push(Piece::Start(&src[pos..pos + 1]));
-                    read.push(Piece::Leaf(shown));
+                    read.push(Piece::Leaf(Inline::Text(shown)));
                     let link = Closed::Link(Goal {
                         target,
                         ..Goal::default()
@@ -447,10 +446,11 @@ pub(crate) fn parse_inlines(src: &str, named: &Definitions) -> Vec<Inline> {
 }
 
 /// An address between `<` and `>` at the start of `s`, as CommonMark's
-/// autolinks are: its target, and the length of it all. The address is a
-/// scheme, a colon and what follows, or an e-mail address, whose target
-/// begins with `mailto:`.
-fn address(s: &str) -> Option<(String, usize)> {
+/// autolinks are: its text, its target, and the length of it all. The
+/// address is a scheme, a colon and what follows, or an e-mail address,
+/// whose target begins with `mailto:`. It is found by what is written, and
+/// the character references in it are read after that.
+fn address(s: &str) -> Option<(String, String, usize)> {
     let stop = |c: char| matches!(c, '<' | '>' | ' ') || c.is_ascii_control();
     let end = 1 + s[1..].find(stop)?;
     let inner = &s[1..end];
@@ -463,7 +463,8 @@ fn address(s: &str) -> Option<(String, usize)> {
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
         .count();
     if (2..=32).contains(&scheme) && b[0].is_ascii_alphabetic() && b.get(scheme) == Some(&b':') {
-        return Some((inner.to_string(), end + 1));
+        let text = decode_references(inner);
+        return Some((text.clone(), text, end + 1));
     }
     let (name, host) = inner.split_once('@')?;
     let in_name = |c: u8| c.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&c);
@@ -475,7 +476,8 @@ fn address(s: &str) -> Option<(String, usize)> {
             && b[b.len() - 1] != b'-'
     };
     let email = !name.is_empty() && name.bytes().all(in_name) && host.split('.').all(label);
-    email.then(|| (format!("mailto:{inner}"), end + 1))
+    // There is no semicolon in one, and so no character reference.
+    email.then(|| (inner.to_string(), format!("mailto:{inner}"), end + 1))
 }
 
 /// The length of the directive name that `b` starts with: `[a-z][a-z0-9-]*`.
@@ -1356,6 +1358,28 @@ mod tests {
     }
 
     #[test]
+    fn a_character_by_name_is_read_in_an_address() {
+        let to = |address: &str| [link(address, vec![t(address)])];
+        assert_eq!(
+            parse_inlines("<https://example.org/?a=1&amp;b=&eacute;&#38;c>"),
+            to("https://example.org/?a=1&b=é&c")
+        );
+        // What it gives is not read again, and a backslash is a character of
+        // the address.
+        assert_eq!(
+            parse_inlines(r"<to:&amp;amp;\&amp;\*>"),
+            to(r"to:&amp;\&\*")
+        );
+        assert_eq!(parse_inlines("<to:&b;&amp&>"), to("to:&b;&amp&"));
+        // The address is found by what is written.
+        assert_eq!(parse_inlines("<to:b&#32;&gt;c>"), to("to:b >c"));
+        assert_eq!(
+            parse_inlines("<to&colon;b> <a&amp;b@c.d>"),
+            [t("<to:b> <a&b@c.d>")]
+        );
+    }
+
+    #[test]
     fn brackets_without_a_target_are_text() {
         assert_eq!(
             parse_inlines("[a] and [b](has space) ![c]"),
@@ -1651,6 +1675,8 @@ mod tests {
             "&CounterClockwiseContourIntegra".repeat(n),
             "<ab:c".repeat(n),
             "[a <ab:c> ".repeat(n),
+            "<ab:&amp;".repeat(n),
+            format!("<ab:{}>", "&amp;".repeat(n)),
             "[a [b](c:d) ".repeat(n),
             // HTML that does not end, or ends far away.
             "<!--".repeat(n),

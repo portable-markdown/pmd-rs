@@ -77,6 +77,23 @@ fn named(name: &str) -> Option<String> {
     None
 }
 
+/// `s` with each character reference, such as `&amp;`, replaced by what it
+/// stands for. A backslash is a character like any other, as it is in an
+/// address between `<` and `>`.
+pub fn decode_references(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (text, len) = reference(rest).unwrap_or_else(|| ("&".to_string(), 1));
+        out.push_str(&text);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `s` with each backslash escape and each character reference replaced by
 /// what it stands for, as in the info string of a code block.
 pub(crate) fn unescaped(s: &str) -> String {
