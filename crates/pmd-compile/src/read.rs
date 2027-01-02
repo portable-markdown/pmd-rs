@@ -4,7 +4,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
-use pmd_parser::{Align, Attrs, Block, BlockKind, Cell, Inline, TableRow, split_trailing_attrs};
+use pmd_parser::{
+    Align, Attrs, Block, BlockKind, Cell, Inline, TableRow, decode_references, split_trailing_attrs,
+};
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, RefDefs, Tag,
     TagEnd,
@@ -791,10 +793,16 @@ impl<'a> Reader<'a> {
                 }) => {
                     let target = match link_type {
                         LinkType::Email if !dest_url.contains(':') => format!("mailto:{dest_url}"),
+                        // A character reference in an address is left as it
+                        // is written, where GitHub and `cmark` read it.
+                        LinkType::Autolink => decode_references(&dest_url),
                         _ => dest_url.to_string(),
                     };
                     self.target(&target, line);
-                    let content = self.inlines();
+                    let mut content = self.inlines();
+                    if link_type == LinkType::Autolink {
+                        content = vec![Inline::Text(target.clone())];
+                    }
                     self.end();
                     let title = title.to_string();
                     out.push(Inline::Link {

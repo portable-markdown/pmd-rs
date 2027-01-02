@@ -1374,6 +1374,44 @@ fn what_pmd_cannot_say_is_an_error_at_its_line() {
     assert!(deep.text.ends_with("[too-deep]"), "{deep}");
 }
 
+/// The reader of Markdown leaves such a character as it is written. GitHub
+/// reads it, and so does `cmark`.
+#[test]
+fn a_character_by_name_is_read_in_an_address() {
+    for (address, target) in [
+        ("https://x.test/?a=1&amp;b=2", "https://x.test/?a=1&b=2"),
+        ("https://x.test/&eacute;", "https://x.test/é"),
+        // What is read there is not read again, and a backslash is a
+        // character of the address.
+        ("https://x.test/&amp;amp;", r"https://x.test/\&amp;"),
+        (r"https://x.test/\&amp;b", r"https://x.test/\\&b"),
+        ("https://x.test/?a&b;", r"https://x.test/?a\&b;"),
+    ] {
+        let markdown = format!("# A <{address}>");
+        assert_eq!(body(&markdown), format!("# A [{target}]({target})"));
+        assert!(notes(&markdown).is_empty());
+    }
+    // One whose characters are all plain is written between `<` and `>`.
+    assert_eq!(body("<https://x.test/&#x61;>"), "<https://x.test/a>");
+    assert_eq!(
+        body("| a |\n|---|\n| <https://x.test/?a&#124;b> |"),
+        "| a |\n|---|\n| [https://x.test/?a\\|b](https://x.test/?a\\|b) |"
+    );
+    // What a target cannot hold is gone from it, as from any other.
+    for markdown in [
+        "<https://x.test/a&#32;b&#10;c>",
+        "[https://x.test/a b&#10;c](<https://x.test/a b&#10;c>)",
+    ] {
+        let expected = "[https://x.test/a b c](https://x.test/a%20bc)";
+        assert_eq!(body(markdown), expected);
+    }
+    let control = "<https://x.test/&#8;>";
+    let expected = "[https://x.test/\u{fffd}](https://x.test/\u{fffd})";
+    assert_eq!(body(control), expected);
+    let noted = "1: 2 control characters, such as U+0008, are written as `\u{fffd}`";
+    assert_eq!(notes(control), [noted]);
+}
+
 #[test]
 fn a_pipe_in_a_cell_is_written_as_it_is_read() {
     // As GitHub reads them, a pipe with a backslash before it ends no cell,

@@ -42,6 +42,7 @@ pub use block::is_directive_name;
 pub use check::{check, is_language_tag};
 pub use container::{parse, with_field, with_layout};
 pub use edit::recalculated;
+pub use entities::decode_references;
 pub use error::Error;
 pub use hidden::{control_message, has_control, hidden_message, hidden_text, is_control};
 pub use inline::flanking;
